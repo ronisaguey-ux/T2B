@@ -1,140 +1,103 @@
-"""
-Migration script: Move user state from user_state.json → SQLite.
-Run once before deploying the updated state_store.py.
+"""Database Schema Migration Runner.
+
+Tracks applied migrations in the schema_version table.
+Handles v1 (legacy JSON/SQLite) -> v2 (channel + channel_key).
 """
 
-import json
+import logging
 import sqlite3
 import os
-import shutil
-from datetime import datetime
+import time
 
-logger = None
+logger = logging.getLogger('migrate_state')
 
-def setup_logging():
-    import logging
-    global logger
+def get_current_version(conn: sqlite3.Connection) -> int:
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS schema_version (
+            version INTEGER PRIMARY KEY,
+            applied_at TEXT DEFAULT (datetime('now'))
+        )"""
+    )
+    conn.commit()
+    row = conn.execute("SELECT MAX(version) FROM schema_version").fetchone()
+    return row[0] if (row and row[0] is not None) else 0
+
+def migrate(db_path: str = None) -> None:
     logging.basicConfig(level=logging.INFO)
-    logger = logging.getLogger("migrate_state")
+    logger.info('Running database migrations...')
 
-def migrate():
-    setup_logging()
-    
-    json_file = "user_state.json"
-    db_file = "user_state.db"
-    backup_file = f"user_state.json.backup.{datetime.now().strftime('%Y%m%d_%H%M%S')}"
-    
-    logger.info("=" * 60)
-    logger.info("STATE MIGRATION: JSON → SQLite")
-    logger.info("=" * 60)
-    
-    # Pre-migration Validation: Check if SQLite DB already exists
-    if os.path.exists(db_file):
-        logger.error(f"ERROR: {db_file} already exists. Remove it first or rollback previous migration.")
-        return
-        
-    # Pre-migration Validation: Check if JSON file exists
-    if not os.path.exists(json_file):
-        logger.warning(f"No {json_file} found. Creating empty SQLite DB.")
-        json_data = {}
-    else:
-        # Step 1: Back up JSON file
-        logger.info(f"Step 1: Backing up {json_file} to {backup_file}...")
-        try:
-            shutil.copy(json_file, backup_file)
-            logger.info(f"   ✅ Backup created: {os.path.abspath(backup_file)}")
-        except Exception as e:
-            logger.error(f"   ❌ Failed to create backup: {e}")
-            return
+    from state_store import DB_FILE, _get_conn
+    conn = _get_conn()
 
-        # Step 2: Load JSON data
-        logger.info(f"Step 2: Loading data from {json_file}...")
-        try:
-            with open(json_file, 'r') as f:
-                json_data = json.load(f)
-            logger.info(f"   ✅ Loaded {len(json_data)} user records")
-        except Exception as e:
-            logger.error(f"   ❌ Failed to load JSON: {e}")
-            return
-    
-    # Step 3: Create/connect to SQLite
-    logger.info(f"Step 3: Initializing SQLite database ({db_file})...")
-    try:
-        conn = sqlite3.connect(db_file)
-        conn.execute("PRAGMA journal_mode=WAL;")
-        conn.execute("PRAGMA synchronous=NORMAL;")
+    current_v = get_current_version(conn)
+    logger.info(f'Current schema version: {current_v}')
+
+    # Migration v1: Ensure base tables
+    if current_v < 1:
+        logger.info('Applying migration v1: Base schema...')
         conn.execute(
-            "CREATE TABLE IF NOT EXISTS user_state ("
-            "  user_number TEXT PRIMARY KEY,"
-            "  state_json TEXT NOT NULL,"
-            "  updated_at TEXT DEFAULT (datetime('now'))"
-            ")"
+            """CREATE TABLE IF NOT EXISTS user_state (
+                channel_key TEXT PRIMARY KEY,
+                channel TEXT DEFAULT 'sms',
+                state_json TEXT NOT NULL,
+                updated_at TEXT DEFAULT (datetime('now'))
+            )"""
         )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_user_state_updated_at ON user_state(updated_at)")
+        conn.execute("INSERT OR IGNORE INTO schema_version (version) VALUES (1)")
         conn.commit()
-        logger.info(f"   ✅ Database initialized")
-    except Exception as e:
-        logger.error(f"   ❌ Failed to create database: {e}")
-        return
-    
-    if json_data:
-        # Step 4: Insert data
-        logger.info(f"Step 4: Inserting {len(json_data)} user records into SQLite...")
-        try:
-            for user_number, user_data in json_data.items():
-                conn.execute(
-                    "INSERT OR REPLACE INTO user_state (user_number, state_json, updated_at) "
-                    "VALUES (?, ?, datetime('now'))",
-                    (user_number, json.dumps(user_data))
-                )
+        current_v = 1
+
+    # Migration v2: channel + channel_key support
+    if current_v < 2:
+        logger.info('Applying migration v2: channel + channel_key migration...')
+        cols = [r[1] for r in conn.execute("PRAGMA table_info(user_state)").fetchall()]
+
+        if 'user_number' in cols and ('channel_key' not in cols or 'channel' not in cols):
+            # Migrate legacy user_number table to channel_key + channel
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                """CREATE TABLE IF NOT EXISTS user_state_v2 (
+                    channel_key TEXT PRIMARY KEY,
+                    channel TEXT DEFAULT 'sms',
+                    state_json TEXT NOT NULL,
+                    updated_at TEXT DEFAULT (datetime('now'))
+                )"""
+            )
+            conn.execute(
+                """INSERT OR REPLACE INTO user_state_v2 (channel_key, channel, state_json, updated_at)
+                   SELECT user_number, 'sms', state_json, updated_at FROM user_state"""
+            )
+            conn.execute("DROP TABLE user_state")
+            conn.execute("ALTER TABLE user_state_v2 RENAME TO user_state")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_user_state_updated_at ON user_state(updated_at)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_user_state_channel ON user_state(channel)")
             conn.commit()
-            logger.info(f"   ✅ Inserted {len(json_data)} records")
-        except Exception as e:
-            logger.error(f"   ❌ Failed to insert data: {e}")
-            conn.rollback()
-            conn.close()
-            return
-        
-        # Step 5: Verify
-        logger.info(f"Step 5: Verifying migration...")
-        try:
-            cursor = conn.execute("SELECT COUNT(*) FROM user_state")
-            db_count = cursor.fetchone()[0]
-            
-            if db_count == len(json_data):
-                logger.info(f"   ✅ Verification passed: {db_count} rows in SQLite")
-            else:
-                logger.error(f"   ❌ Mismatch: {len(json_data)} in JSON, {db_count} in SQLite")
-                conn.close()
-                return
-        except Exception as e:
-            logger.error(f"   ❌ Verification failed: {e}")
-            conn.close()
-            return
-        
-        # Step 6: Sample check
-        logger.info(f"Step 6: Spot-checking random user records...")
-        try:
-            cursor = conn.execute("SELECT user_number, state_json FROM user_state LIMIT 3")
-            for user_number, state_json in cursor.fetchall():
-                state = json.loads(state_json)
-                keys_info = list(state.keys()) if isinstance(state, dict) else state
-                logger.info(f"   ✅ User {user_number}: {keys_info}")
-        except Exception as e:
-            logger.error(f"   ❌ Spot-check failed: {e}")
-            conn.close()
-            return
-    else:
-        logger.info("Step 4-6: Skipped (empty JSON data)")
+        else:
+            # Ensure columns exist if created dynamically
+            if 'channel' not in cols:
+                conn.execute("ALTER TABLE user_state ADD COLUMN channel TEXT DEFAULT 'sms'")
+            if 'channel_key' not in cols:
+                conn.execute("ALTER TABLE user_state ADD COLUMN channel_key TEXT")
+                conn.execute("UPDATE user_state SET channel_key = user_number WHERE channel_key IS NULL")
+            conn.commit()
 
-    conn.close()
-    
-    logger.info("=" * 60)
-    logger.info("✅ MIGRATION COMPLETE")
-    if json_data:
-        logger.info(f"   - Backup: {os.path.abspath(backup_file)}")
-    logger.info(f"   - Database: {os.path.abspath(db_file)}")
-    logger.info(f"   - Records: {len(json_data)}")
-    logger.info("=" * 60)
+        # Idempotency table
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS processed_events (
+                event_id TEXT PRIMARY KEY,
+                source TEXT,
+                processed_at REAL
+            )"""
+        )
+        # Hot column indexes for leads
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_lead_contractor_status ON lead(tenant_id, status, created_at)")
 
-if __name__ == "__main__":
+        conn.execute("INSERT OR IGNORE INTO schema_version (version) VALUES (2)")
+        conn.commit()
+        logger.info('Migration v2 applied successfully.')
+
+    logger.info('All migrations up to date.')
+
+if __name__ == '__main__':
     migrate()

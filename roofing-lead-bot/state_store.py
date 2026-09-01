@@ -50,16 +50,40 @@ def _get_conn() -> sqlite3.Connection:
         conn.execute("PRAGMA synchronous=NORMAL;")
         conn.execute("PRAGMA busy_timeout=5000;")  # 5-second busy timeout
         conn.execute(
-            "CREATE TABLE IF NOT EXISTS user_state ("
-            "  user_number TEXT PRIMARY KEY,"
-            "  state_json TEXT NOT NULL,"
-            "  updated_at TEXT DEFAULT (datetime('now'))"
-            ")"
+            """CREATE TABLE IF NOT EXISTS schema_version (
+                version INTEGER PRIMARY KEY,
+                applied_at TEXT DEFAULT (datetime('now'))
+            )"""
         )
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS user_state (
+                channel_key TEXT PRIMARY KEY,
+                channel TEXT DEFAULT 'sms',
+                user_number TEXT,
+                state_json TEXT NOT NULL,
+                updated_at TEXT DEFAULT (datetime('now'))
+            )"""
+        )
+        # Migrate columns if existing table missing channel/channel_key
+        cols = [r[1] for r in conn.execute("PRAGMA table_info(user_state)").fetchall()]
+        if 'channel' not in cols:
+            conn.execute("ALTER TABLE user_state ADD COLUMN channel TEXT DEFAULT 'sms'")
+        if 'channel_key' not in cols:
+            conn.execute("ALTER TABLE user_state ADD COLUMN channel_key TEXT")
+            conn.execute("UPDATE user_state SET channel_key = user_number WHERE channel_key IS NULL")
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_user_state_updated_at ON user_state(updated_at)"
         )
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS processed_events (
+                event_id TEXT PRIMARY KEY,
+                source TEXT,
+                processed_at REAL
+            )"""
+        )
         conn.commit()
+        _ensure_outbound_table(conn)
+        _ensure_tenant_tables(conn)
         _local.conn = conn
         logger.info(f"Database connection established (file: {DB_FILE})")
         _start_checkpoint_thread()
@@ -81,8 +105,10 @@ def load_state() -> dict:
     """Load all user state from SQLite."""
     try:
         conn = _get_conn()
-        cursor = conn.execute("SELECT user_number, state_json FROM user_state")
-        result = {row[0]: json.loads(row[1]) for row in cursor.fetchall()}
+        cols = [r[1] for r in conn.execute("PRAGMA table_info(user_state)").fetchall()]
+        key_col = "channel_key" if "channel_key" in cols else "user_number"
+        cursor = conn.execute(f"SELECT COALESCE({key_col}, user_number), state_json FROM user_state")
+        result = {row[0]: json.loads(row[1]) for row in cursor.fetchall() if row[0]}
         logger.info(f"Loaded persistent state for {len(result)} users from SQLite.")
         return result
     except Exception as e:
@@ -90,22 +116,22 @@ def load_state() -> dict:
         return {}
 
 
-def get_user_state(user_number: str) -> dict:
+def get_user_state(channel_key: str, channel: str = "sms") -> dict:
     """Load a single user's state via indexed primary-key lookup."""
     try:
         conn = _get_conn()
         cursor = conn.execute(
-            "SELECT state_json FROM user_state WHERE user_number = ?",
-            (user_number,)
+            "SELECT state_json FROM user_state WHERE channel_key = ? OR user_number = ?",
+            (channel_key, channel_key)
         )
         row = cursor.fetchone()
         return json.loads(row[0]) if row else {}
     except Exception as e:
-        logger.error(f"Error loading state for {user_number}: {e}")
+        logger.error(f"Error loading state for {channel_key}: {e}")
         return {}
 
 
-def save_user_state(user_number: str, user_data: dict) -> None:
+def save_user_state(channel_key: str, user_data: dict, channel: str = "sms") -> None:
     """Save a single user's state without rewriting the entire table.
     
     Uses BEGIN IMMEDIATE to reserve the write lock upfront, preventing
@@ -116,14 +142,14 @@ def save_user_state(user_number: str, user_data: dict) -> None:
         conn = _get_conn()
         conn.execute("BEGIN IMMEDIATE")
         conn.execute(
-            "INSERT OR REPLACE INTO user_state (user_number, state_json, updated_at) "
-            "VALUES (?, ?, datetime('now'))",
-            (user_number, json.dumps(user_data))
+            "INSERT OR REPLACE INTO user_state (channel_key, channel, user_number, state_json, updated_at) "
+            "VALUES (?, ?, ?, ?, datetime('now'))",
+            (channel_key, channel, channel_key, json.dumps(user_data))
         )
         conn.commit()
-        logger.info(f"Persisted state for user {user_number} to SQLite.")
+        logger.info(f"Persisted state for user {channel_key} to SQLite.")
     except Exception as e:
-        logger.error(f"Error saving state for {user_number}: {e}")
+        logger.error(f"Error saving state for {channel_key}: {e}")
         if conn:
             try:
                 conn.rollback()
@@ -141,9 +167,9 @@ def save_state(state: dict):
         
         for user_number, user_data in state.items():
             conn.execute(
-                "INSERT OR REPLACE INTO user_state (user_number, state_json, updated_at) "
-                "VALUES (?, ?, datetime('now'))",
-                (user_number, json.dumps(user_data))
+                "INSERT OR REPLACE INTO user_state (channel_key, channel, user_number, state_json, updated_at) "
+                "VALUES (?, 'sms', ?, ?, datetime('now'))",
+                (user_number, user_number, json.dumps(user_data))
             )
         
         conn.commit()
@@ -154,9 +180,46 @@ def save_state(state: dict):
             conn.rollback()
 
 
-def _ensure_outbound_table() -> None:
-    """Create the outbound_messages table if it doesn't exist."""
+def check_and_record_event(event_id: str, source: str, conn: sqlite3.Connection = None) -> bool:
+    """Idempotency check: insert event_id into processed_events table.
+    Returns True if event is NEW and recorded. Returns False if duplicate.
+    """
+    if not event_id:
+        return True
+    if conn is None:
+        conn = _get_conn()
+    try:
+        cursor = conn.execute(
+            "INSERT OR IGNORE INTO processed_events (event_id, source, processed_at) VALUES (?, ?, ?)",
+            (event_id, source, time.time())
+        )
+        conn.commit()
+        return cursor.rowcount > 0
+    except Exception as e:
+        logger.error(f"Error recording event {event_id}: {e}")
+        return True
+
+
+def upgrade_lead_to_telegram(lead_token: str, chat_id: str) -> bool:
+    """Upgrade lead key from lead_token/phone to Telegram chat_id."""
     conn = _get_conn()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            "UPDATE user_state SET channel = 'telegram', channel_key = ? WHERE channel_key = ? OR state_json LIKE ?",
+            (chat_id, lead_token, f"%{lead_token}%")
+        )
+        conn.commit()
+        return True
+    except Exception as e:
+        logger.error(f"Error upgrading lead to telegram: {e}")
+        return False
+
+
+def _ensure_outbound_table(conn: sqlite3.Connection = None) -> None:
+    """Create the outbound_messages table if it doesn't exist."""
+    if conn is None:
+        conn = _get_conn()
     conn.execute(
         "CREATE TABLE IF NOT EXISTS outbound_messages ("
         "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
@@ -220,9 +283,10 @@ def mark_message_failed(message_id: int, error: str) -> None:
 
 # === MULTI-TENANT SCHEMA EXPANSION ===
 
-def _ensure_tenant_tables() -> None:
+def _ensure_tenant_tables(conn: sqlite3.Connection = None) -> None:
     """Create multi-tenant tables: tenant, lead, subscription, referral, audit_log."""
-    conn = _get_conn()
+    if conn is None:
+        conn = _get_conn()
     
     conn.execute(
         "CREATE TABLE IF NOT EXISTS tenant ("
@@ -291,6 +355,25 @@ def _ensure_tenant_tables() -> None:
         ")"
     )
     
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS contractor_account ("
+        "  contractor_id TEXT PRIMARY KEY,"
+        "  email TEXT UNIQUE,"
+        "  password_hash TEXT,"
+        "  phone TEXT,"
+        "  business_name TEXT,"
+        "  credit_balance INTEGER DEFAULT 5,"
+        "  created_at TEXT DEFAULT (datetime('now'))"
+        ")"
+    )
+
+    lead_cols = [r[1] for r in conn.execute("PRAGMA table_info(lead)").fetchall()]
+    if "is_unlocked" not in lead_cols:
+        conn.execute("ALTER TABLE lead ADD COLUMN is_unlocked INTEGER DEFAULT 0")
+    if "contractor_id" not in lead_cols:
+        conn.execute("ALTER TABLE lead ADD COLUMN contractor_id TEXT")
+        conn.execute("UPDATE lead SET contractor_id = tenant_id WHERE contractor_id IS NULL")
+
     conn.commit()
     logger.info("Multi-tenant schema tables ensured")
 

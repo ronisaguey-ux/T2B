@@ -2,16 +2,30 @@ import os
 import logging
 import hmac
 import hashlib
-from flask import Flask, request, jsonify
+import time
+from flask import Flask, request, jsonify, make_response, g
 from ai_conversation import generate_response_sync
 from closing import create_stripe_payment_link, get_calendly_booking_link
-from state_store import get_user_state, save_user_state, cleanup_connections
-from config import KEYS
+from state_store import (
+    get_user_state,
+    save_user_state,
+    cleanup_connections,
+    check_and_record_event,
+)
+from config import settings, KEYS
 from monitor import set_trace_id, clear_trace_id
 from supervisor_handoff import trigger_supervisor_handoff, run_discovery_session
-from state_store import enqueue_outbound_message
 from rate_limiter import TokenBucketRateLimiter
-import whatsapp_messaging
+from src.channels import get_channel, SmsAdapter, TelegramAdapter
+
+from api import (
+    auth_bp,
+    leads_bp,
+    usage_bp,
+    subscription_bp,
+    settings_bp,
+    plans_bp,
+)
 
 app = Flask(__name__)
 logger = logging.getLogger("app")
@@ -20,9 +34,8 @@ MAX_CONTEXT_LENGTH = 2048
 MAX_MESSAGE_LENGTH = 2000
 
 # Per-user rate limiter: 10 burst messages, refill 1 token/second
-# Each user gets their own token bucket, checked per webhook invocation
 _user_rate_limiters: dict = {}
-_user_rate_limiter_lock = __import__('threading').Lock()
+_user_rate_limiter_lock = __import__("threading").Lock()
 MAX_BURST = 10
 REFILL_RATE = 1.0  # tokens per second
 
@@ -38,93 +51,63 @@ def _get_user_rate_limiter(user_number: str) -> TokenBucketRateLimiter:
     return _user_rate_limiters[user_number]
 
 
-def _extract_whapi_message(payload: dict) -> tuple[str, str]:
-    """Extract sender JID and text body from a Whapi inbound-message payload."""
-    messages = payload.get("messages", []) if isinstance(payload, dict) else []
-    if not messages:
-        return "", ""
-    msg = messages[0]
-    from_jid = msg.get("from", "")
-    # Whapi JIDs look like "1234567890@s.whatsapp.net"
-    user_number = from_jid.split("@")[0] if "@" in from_jid else from_jid
-    text = ""
-    if isinstance(msg.get("text"), dict):
-        text = msg["text"].get("body", "")
-    elif isinstance(msg.get("text"), str):
-        text = msg["text"]
-    return user_number, text.strip().lower()[:MAX_MESSAGE_LENGTH]
-
-
-def _is_valid_whapi_request(request) -> bool:
-    """Validate Whapi webhook HMAC signature if WHAPI_TOKEN is configured."""
-    if not KEYS.whapi_token:
-        logger.error("WHAPI_TOKEN not set — webhook validation IMPOSSIBLE. Blocking all requests.")
-        return False
-    signature = request.headers.get("X-Whapi-Signature", "")
-    if not signature:
-        return False
-    expected = hmac.new(
-        KEYS.whapi_token.encode(),
-        request.get_data(),
-        hashlib.sha256,
-    ).hexdigest()
-    return hmac.compare_digest(expected, signature)
-
-
 def _append_context(existing: str, entry: str) -> str:
-    """Append a new entry to rolling conversation context.
-    
-    Takes the LAST MAX_CONTEXT_LENGTH characters (newest context).
-    Older conversation history is dropped. This is intentional for a
-    rolling-window memory model: recent turns are more relevant.
-    """
+    """Append a new entry to rolling conversation context."""
     combined = f"{existing}\n{entry}".strip()
     return combined[-MAX_CONTEXT_LENGTH:]
 
 
-@app.route('/whatsapp-webhook', methods=['POST'])
-def webhook():
-    # Clear trace ID for a fresh request thread (mitigate ThreadPool reuse leaks)
+# Register API blueprints
+app.register_blueprint(auth_bp, url_prefix="/api")
+app.register_blueprint(leads_bp, url_prefix="/api")
+app.register_blueprint(usage_bp, url_prefix="/api")
+app.register_blueprint(subscription_bp, url_prefix="/api")
+app.register_blueprint(settings_bp, url_prefix="/api")
+app.register_blueprint(plans_bp, url_prefix="/api")
+
+
+@app.after_request
+def add_security_headers(response):
+    """Enforce strict security headers (CSP, HSTS, anti-clickjacking, CORS)."""
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; script-src 'self' 'unsafe-inline'; "
+        "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+        "font-src 'self'; connect-src 'self'; frame-ancestors 'none';"
+    )
+    response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+
+    # Strict CORS configuration
+    origin = request.headers.get("Origin", "")
+    allowed = [o.strip() for o in settings.allowed_origins.split(",") if o.strip()]
+    if origin in allowed:
+        response.headers["Access-Control-Allow-Origin"] = origin
+        response.headers["Access-Control-Allow-Credentials"] = "true"
+        response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS"
+        response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, X-CSRF-Token"
+
+    return response
+
+
+def handle_inbound_message(channel: str, channel_key: str, incoming_msg: str, user_number: str = None) -> tuple[dict, int]:
+    """Shared channel-agnostic qualification engine across SMS and Telegram."""
+    user_number = user_number or channel_key
     clear_trace_id()
-
-    # === WHAPI WEBHOOK VALIDATION ===
-    if not _is_valid_whapi_request(request):
-        logger.warning(
-            f"🔴 SECURITY: Invalid Whapi signature from {request.remote_addr}. Rejecting request."
-        )
-        return jsonify({"error": "Forbidden: Invalid signature"}), 403
-
-    # === PARSE INBOUND MESSAGE ===
-    try:
-        payload = request.get_json(silent=False)
-    except Exception:
-        logger.error(f"Malformed JSON body from {request.remote_addr}")
-        return jsonify({"error": "Bad Request: Invalid JSON"}), 400
-
-    if not isinstance(payload, dict):
-        payload = {}
-
-    user_number, incoming_msg = _extract_whapi_message(payload)
-
-    if not user_number:
-        logger.warning("Received Whapi webhook with no identifiable sender.")
-        return jsonify({"status": "ignored"}), 200
-
-    logger.info(f"Received webhook message from {user_number}: {incoming_msg}")
 
     # === PER-USER RATE LIMITING ===
     user_limiter = _get_user_rate_limiter(user_number)
     if not user_limiter.consume(1):
         logger.warning(f"Rate limit exceeded for user {user_number} — rejecting message")
-        return jsonify({"status": "rate_limited", "retry_after_seconds": 1}), 429
+        return {"status": "rate_limited", "retry_after_seconds": 1}, 429
 
-    # Load persistent state for this user only
-    user_data = get_user_state(user_number)
-    context = user_data.get('context', '')
-    lead_name = user_data.get('name', '') or 'there'
+    # Load persistent state
+    user_data = get_user_state(user_number, channel=channel)
+    context = user_data.get("context", "")
+    lead_name = user_data.get("name", "") or "there"
 
     try:
-        # Use LLM intent classification instead of substring matching
         reply_data = generate_response_sync(incoming_msg, context)
         intent = reply_data.get("intent", "unknown")
 
@@ -138,63 +121,172 @@ def webhook():
                     "Please try again in a moment or contact support."
                 )
         elif intent == "schedule":
-            email = user_data.get('email', '')
+            email = user_data.get("email", "")
             calendly_url = get_calendly_booking_link(lead_name, email)
             reply = f"Perfect! Book a time here: {calendly_url}"
         else:
-            # General conversation, question, interest, or unknown
-            reply = reply_data.get("response", "Thanks for your message. Would you like:\n1. Buy now\n2. Schedule a call")
+            reply = reply_data.get(
+                "response",
+                "Thanks for your message. Would you like:\n1. Buy now\n2. Schedule a call"
+            )
 
         # Update and save state
-        user_data['context'] = _append_context(
-            context, f"Lead {lead_name}: {incoming_msg}"
-        )
-        user_data['name'] = lead_name
-        user_data['email'] = user_data.get('email', '')
+        user_data["context"] = _append_context(context, f"Lead {lead_name}: {incoming_msg}")
+        user_data["name"] = lead_name
+        user_data["email"] = user_data.get("email", "")
+        user_data["channel"] = channel
+
         try:
-            save_user_state(user_number, user_data)
+            save_user_state(user_number, user_data, channel=channel)
         except Exception as state_err:
             logger.error(
                 f"CRITICAL: Failed to persist state for {user_number}: {state_err}. "
                 "User received a valid reply but conversation context is NOT persisted. "
                 "Next webhook call will see stale state."
             )
-        
-        # Check if user is in a discovery session
-        if user_data.get('handoff_status') == 'in_discovery':
-            # Continue the discovery session
-            collected = user_data.get('handoff_collected_fields', {})
-            # Process the message as part of discovery
-            from supervisor_handoff import DISCOVERY_SYSTEM_PROMPT
-            # ... discovery continuation logic ...
 
-        whatsapp_messaging.start_outbound_worker()
+        # Check if user is in a discovery session
+        if user_data.get("handoff_status") == "in_discovery":
+            collected = user_data.get("handoff_collected_fields", {})
+            try:
+                import asyncio
+                disc_res = asyncio.run(run_discovery_session(user_number, initial_message=incoming_msg))
+                if disc_res.get("collected_fields"):
+                    collected.update(disc_res["collected_fields"])
+                    user_data["handoff_collected_fields"] = collected
+                if disc_res.get("handoff_message"):
+                    reply = disc_res["handoff_message"]
+                    user_data["handoff_status"] = "pending_operator_review"
+                save_user_state(user_number, user_data, channel=channel)
+            except Exception as disc_err:
+                logger.error(f"Discovery continuation error for {user_number}: {disc_err}")
 
     except Exception as e:
-        logger.error(f"Error processing webhook for {user_number}: {e}")
+        logger.error(f"Error processing inbound message for {user_number}: {e}")
         reply = "Sorry, I encountered an issue processing your request. Please try again."
 
-    # Whapi does not require TwiML; return a JSON acknowledgement
-    return jsonify({"status": "ok", "to": user_number, "reply": reply}), 200
+    return {"status": "ok", "channel": channel, "to": user_number, "reply": reply}, 200
 
 
-@app.route('/health', methods=['GET'])
-def health_check():
-    """Simple health check endpoint for load balancers."""
-    return jsonify({"status": "healthy"}), 200
+@app.route("/webhooks/twilio-sms", methods=["POST"])
+def webhook_twilio_sms():
+    """Inbound Twilio SMS webhook with signature validation and deduplication."""
+    adapter = SmsAdapter()
+    
+    # Signature verification
+    sig = request.headers.get("X-Twilio-Signature", "")
+    if settings.twilio_auth_token and not adapter.verify_signature(request.url, request.form.to_dict(), sig):
+        logger.warning(f"🔴 SECURITY: Invalid Twilio signature from {request.remote_addr}")
+        return jsonify({"error": "Forbidden: Invalid signature"}), 403
+
+    from_phone, body, extra = adapter.parse_inbound(request.form.to_dict())
+    if not from_phone:
+        return jsonify({"status": "ignored"}), 200
+
+    # Idempotency check
+    msg_id = extra.get("message_sid") or f"sms_{from_phone}_{hash(body)}"
+    if not check_and_record_event(msg_id, "twilio_sms"):
+        logger.info(f"Duplicate SMS event {msg_id} ignored.")
+        return jsonify({"status": "duplicate"}), 200
+
+    result, status_code = handle_inbound_message("sms", from_phone, body)
+    
+    # If successful, reply via SMS adapter or return TwiML
+    reply_text = result.get("reply", "")
+    if reply_text and status_code == 200:
+        adapter.send_text(from_phone, reply_text)
+
+    return jsonify(result), status_code
 
 
-@app.teardown_appcontext
-def cleanup(exc):
-    cleanup_connections()
+@app.route("/webhooks/telegram", methods=["POST"])
+def webhook_telegram():
+    """Inbound Telegram webhook with secret-token validation."""
+    adapter = TelegramAdapter()
+    
+    # Secret-token header verification
+    if settings.telegram_webhook_secret:
+        if not adapter.verify_signature(request.headers, settings.telegram_webhook_secret):
+            logger.warning(f"🔴 SECURITY: Invalid Telegram secret token from {request.remote_addr}")
+            return jsonify({"error": "Forbidden: Invalid secret token"}), 403
+
+    payload = request.get_json(silent=True) or {}
+    chat_id, text, extra = adapter.parse_inbound(payload)
+
+    if not chat_id:
+        return jsonify({"status": "ignored"}), 200
+
+    # Idempotency check
+    msg_id = str(extra.get("message_id") or f"tg_{chat_id}_{hash(text)}")
+    if not check_and_record_event(msg_id, "telegram"):
+        logger.info(f"Duplicate Telegram update {msg_id} ignored.")
+        return jsonify({"status": "duplicate"}), 200
+
+    # Deep-link conversion check: /start <lead_token>
+    lead_token = extra.get("lead_token")
+    if lead_token:
+        adapter.handle_start_payload(chat_id, lead_token)
+        welcome_msg = (
+            "👋 Welcome to T2B Engine! Your roofing lead profile is verified.\n\n"
+            "I'm your AI estimator. How can I help with your roofing project today?"
+        )
+        adapter.send_text(chat_id, welcome_msg)
+        return jsonify({"status": "ok", "converted": True}), 200
+
+    result, status_code = handle_inbound_message("telegram", chat_id, text)
+    reply_text = result.get("reply", "")
+    if reply_text and status_code == 200:
+        adapter.send_text(chat_id, reply_text)
+
+    return jsonify(result), status_code
 
 
-if __name__ == '__main__':
-    is_production = os.getenv("FLASK_ENV", "development") == "production"
-    if is_production:
-        from waitress import serve
-        logger.info("Starting production server on 0.0.0.0:5000 with Waitress...")
-        serve(app, host="0.0.0.0", port=5000, threads=8)
+@app.route("/webhooks/twilio-email", methods=["POST"])
+def webhook_twilio_email():
+    """Twilio Verify / Sendgrid email event webhook."""
+    payload = request.get_json(silent=True) or {}
+    logger.info(f"Received email event webhook: {payload}")
+    return jsonify({"status": "received"}), 200
+
+
+@app.route("/webhooks/stripe", methods=["POST"])
+def webhook_stripe():
+    """Stripe webhook with signature verification and idempotency."""
+    import stripe
+    payload = request.get_data()
+    sig_header = request.headers.get("Stripe-Signature", "")
+
+    if not settings.stripe_webhook_secret or settings.stripe_webhook_secret.startswith("whsec_placeholder"):
+        # Simulated webhook in test mode
+        event = request.get_json(silent=True) or {"id": f"evt_mock_{int(time.time())}", "type": "checkout.session.completed"}
     else:
-        logger.info("Starting Flask development server...")
-        app.run(port=5000, debug=True)
+        try:
+            event = stripe.Webhook.construct_event(
+                payload, sig_header, settings.stripe_webhook_secret
+            )
+        except Exception as e:
+            logger.warning(f"Stripe signature verification failed: {e}")
+            return jsonify({"error": "Invalid signature"}), 400
+
+    event_id = event.get("id", "")
+    if not check_and_record_event(event_id, "stripe"):
+        logger.info(f"Duplicate Stripe event {event_id} ignored.")
+        return jsonify({"status": "duplicate"}), 200
+
+    event_type = event.get("type", "")
+    logger.info(f"Processing Stripe event: {event_type} ({event_id})")
+
+    if event_type in ("checkout.session.completed", "invoice.payment_succeeded"):
+        # Credit / subscription renewal logic
+        data_obj = event.get("data", {}).get("object", {})
+        customer_id = data_obj.get("customer", "")
+        logger.info(f"Payment confirmed for customer {customer_id}")
+
+    return jsonify({"status": "success", "event_id": event_id}), 200
+
+
+@app.route("/health", methods=["GET"])
+@app.route("/api/health", methods=["GET"])
+def health_check():
+    """Health check endpoint for reverse proxies and load balancers."""
+    return jsonify({"status": "healthy", "service": "t2b-engine"}), 200

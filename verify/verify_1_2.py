@@ -3,7 +3,10 @@ import re
 import sys
 import os
 
-os.chdir("c:/Users/ronis/Desktop/tomer_algorithm_local/roofing-lead-bot")
+_target_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "roofing-lead-bot"))
+if not os.path.exists(_target_dir):
+    _target_dir = "c:/Users/ronis/Desktop/tomer_algorithm_local/roofing-lead-bot"
+os.chdir(_target_dir)
 sys.path.insert(0, ".")
 
 with open("ai_filter.py", "r") as f:

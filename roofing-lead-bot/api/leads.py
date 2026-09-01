@@ -1,0 +1,238 @@
+import json
+import logging
+import uuid
+import time
+from flask import Blueprint, request, jsonify, g
+from security.sessions import auth_required
+from state_store import _get_conn
+
+logger = logging.getLogger("api.leads")
+leads_bp = Blueprint("leads", __name__)
+
+
+def mask_phone(phone: str) -> str:
+    """Mask phone number for locked leads teaser view (e.g. +19545551234 -> +1•••1234)."""
+    if not phone:
+        return "•••"
+    s = str(phone).strip()
+    if len(s) <= 4:
+        return "•••" + s[-2:]
+    return f"{s[:2]}•••{s[-4:]}"
+
+
+def mask_email(email: str) -> str:
+    """Mask email for locked leads."""
+    if not email or "@" not in email:
+        return "•••@•••.com"
+    parts = email.split("@", 1)
+    name = parts[0]
+    return f"{name[0]}•••@{parts[1]}"
+
+
+def mask_name(name: str) -> str:
+    """Mask full name (e.g. David Miller -> D. Miller)."""
+    if not name:
+        return "Anonymous Lead"
+    parts = name.split()
+    if len(parts) > 1:
+        return f"{parts[0][0]}. {' '.join(parts[1:])}"
+    return name
+
+
+def format_lead_payload(row, is_unlocked_bool: bool) -> dict:
+    lid, tid, vert, raw_data, score, status, tier, created_at, unlocked = row[:9]
+    try:
+        data = json.loads(raw_data) if isinstance(raw_data, str) else (raw_data or {})
+    except Exception:
+        data = {"details": raw_data}
+
+    if is_unlocked_bool:
+        return {
+            "lead_id": lid,
+            "tenant_id": tid,
+            "vertical": vert,
+            "quality_score": score,
+            "status": status,
+            "price_tier": tier,
+            "created_at": created_at,
+            "is_unlocked": True,
+            "lead_data": data,
+            "phone": data.get("phone", ""),
+            "email": data.get("email", ""),
+            "contact": data.get("contact", ""),
+            "company": data.get("company", ""),
+            "service": data.get("service", ""),
+            "urgency": data.get("urgency", "Standard"),
+        }
+    else:
+        # Masked teaser view (Paywall Protected)
+        return {
+            "lead_id": lid,
+            "tenant_id": tid,
+            "vertical": vert,
+            "quality_score": score,
+            "status": status,
+            "price_tier": tier,
+            "created_at": created_at,
+            "is_unlocked": False,
+            "phone": mask_phone(data.get("phone", "")),
+            "email": mask_email(data.get("email", "")),
+            "contact": mask_name(data.get("contact", "")),
+            "company": data.get("company", "Verified Commercial Entity"),
+            "service": data.get("service", ""),
+            "urgency": data.get("urgency", "Standard"),
+            "teaser": True,
+        }
+
+
+@leads_bp.route("/leads", methods=["GET"])
+@auth_required
+def list_leads():
+    contractor_id = g.contractor_id or "demo_contractor_1"
+    status_filter = request.args.get("status")
+    search_query = request.args.get("q", "").lower()
+
+    conn = _get_conn()
+    query = """SELECT lead_id, tenant_id, vertical, lead_data, quality_score, status, price_tier, created_at, is_unlocked 
+               FROM lead WHERE (tenant_id = ? OR contractor_id = ? OR tenant_id = 'default')"""
+    params = [contractor_id, contractor_id]
+
+    if status_filter:
+        query += " AND status = ?"
+        params.append(status_filter)
+
+    query += " ORDER BY created_at DESC"
+    rows = conn.execute(query, params).fetchall()
+
+    leads = []
+    for r in rows:
+        is_unlocked = bool(r[8])
+        item = format_lead_payload(r, is_unlocked)
+        if search_query:
+            text = f"{item.get('company', '')} {item.get('service', '')} {item.get('contact', '')}".lower()
+            if search_query not in text:
+                continue
+        leads.append(item)
+
+    return jsonify({"leads": leads, "count": len(leads)}), 200
+
+
+@leads_bp.route("/leads/<lead_id>", methods=["GET"])
+@auth_required
+def get_lead(lead_id: str):
+    contractor_id = g.contractor_id or "demo_contractor_1"
+    conn = _get_conn()
+    row = conn.execute(
+        """SELECT lead_id, tenant_id, vertical, lead_data, quality_score, status, price_tier, created_at, is_unlocked 
+           FROM lead WHERE lead_id = ? AND (tenant_id = ? OR contractor_id = ? OR tenant_id = 'default')""",
+        (lead_id, contractor_id, contractor_id)
+    ).fetchone()
+
+    if not row:
+        return jsonify({"error": "Lead not found"}), 404
+
+    is_unlocked = bool(row[8])
+    return jsonify(format_lead_payload(row, is_unlocked)), 200
+
+
+@leads_bp.route("/leads/<lead_id>/unlock", methods=["POST"])
+@auth_required
+def unlock_lead(lead_id: str):
+    """Server-side Paywall: Atomically deduct credits and flip is_unlocked."""
+    contractor_id = g.contractor_id or "demo_contractor_1"
+    credit_cost = 1
+
+    conn = _get_conn()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+
+        # 1. Verify lead exists and belongs to tenant
+        row = conn.execute(
+            """SELECT lead_id, tenant_id, vertical, lead_data, quality_score, status, price_tier, created_at, is_unlocked 
+               FROM lead WHERE lead_id = ? AND (tenant_id = ? OR contractor_id = ? OR tenant_id = 'default')""",
+            (lead_id, contractor_id, contractor_id)
+        ).fetchone()
+
+        if not row:
+            conn.rollback()
+            return jsonify({"error": "Lead not found"}), 404
+
+        if row[8]:  # Already unlocked
+            conn.rollback()
+            return jsonify({
+                "message": "Lead already unlocked",
+                "lead": format_lead_payload(row, True)
+            }), 200
+
+        # 2. Atomic credit deduction with rowcount guard
+        cur = conn.execute(
+            """UPDATE contractor_account 
+               SET credit_balance = credit_balance - ? 
+               WHERE contractor_id = ? AND credit_balance >= ?""",
+            (credit_cost, contractor_id, credit_cost)
+        )
+        if cur.rowcount == 0:
+            conn.rollback()
+            return jsonify({
+                "error": "Insufficient credits",
+                "required": credit_cost,
+                "code": "PAYWALL_CREDITS_EXHAUSTED"
+            }), 402
+
+        # 3. Flip is_unlocked in the SAME transaction
+        conn.execute(
+            "UPDATE lead SET is_unlocked = 1, status = 'unlocked' WHERE lead_id = ?",
+            (lead_id,)
+        )
+
+        # 4. Write audit log
+        conn.execute(
+            """INSERT INTO audit_log (log_id, tenant_id, action, amount_cents) 
+               VALUES (?, ?, 'lead_unlock', 0)""",
+            (str(uuid.uuid4())[:8], contractor_id)
+        )
+
+        conn.commit()
+
+        # Fetch updated unlocked lead
+        updated_row = conn.execute(
+            """SELECT lead_id, tenant_id, vertical, lead_data, quality_score, status, price_tier, created_at, is_unlocked 
+               FROM lead WHERE lead_id = ?""",
+            (lead_id,)
+        ).fetchone()
+
+        return jsonify({
+            "success": True,
+            "message": "Lead unlocked successfully",
+            "lead": format_lead_payload(updated_row, True)
+        }), 200
+
+    except Exception as e:
+        conn.rollback()
+        logger.error(f"Error unlocking lead {lead_id}: {e}")
+        return jsonify({"error": "Failed to unlock lead"}), 500
+
+
+@leads_bp.route("/leads/<lead_id>/action", methods=["POST"])
+@auth_required
+def lead_action(lead_id: str):
+    contractor_id = g.contractor_id or "demo_contractor_1"
+    body = request.get_json(silent=True) or {}
+    action = body.get("action", "").lower()
+
+    if action not in ("hot", "export", "delete", "archive"):
+        return jsonify({"error": "Invalid action. Choose hot, export, archive, or delete."}), 400
+
+    conn = _get_conn()
+    with conn:
+        if action == "delete":
+            conn.execute("DELETE FROM lead WHERE lead_id = ? AND (tenant_id = ? OR contractor_id = ?)", (lead_id, contractor_id, contractor_id))
+            return jsonify({"success": True, "action": "deleted", "lead_id": lead_id}), 200
+        elif action == "hot":
+            conn.execute("UPDATE lead SET status = 'hot' WHERE lead_id = ? AND (tenant_id = ? OR contractor_id = ?)", (lead_id, contractor_id, contractor_id))
+            return jsonify({"success": True, "action": "marked_hot", "lead_id": lead_id}), 200
+        elif action == "export":
+            return jsonify({"success": True, "action": "exported", "lead_id": lead_id}), 200
+        else:
+            conn.execute("UPDATE lead SET status = 'archived' WHERE lead_id = ? AND (tenant_id = ? OR contractor_id = ?)", (lead_id, contractor_id, contractor_id))
+            return jsonify({"success": True, "action": "archived", "lead_id": lead_id}), 200

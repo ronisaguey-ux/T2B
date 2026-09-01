@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>T2B Engine — Autonomous B2B Lead Conversion & Roofing Estimator</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/assets/styles.css">
+</head>
+<body>
+
+  <!-- Navigation -->
+  <header class="navbar">
+    <div class="container nav-content">
+      <a href="/" style="display: flex; align-items: center; gap: 8px;">
+        <img src="/assets/logo.svg" alt="T2B Engine" height="42">
+      </a>
+      <nav class="nav-links">
+        <a href="/" class="nav-item active">Overview</a>
+        <a href="/how-it-works.html" class="nav-item">How It Works</a>
+        <a href="/pricing.html" class="nav-item">Pricing</a>
+        <a href="/contact.html" class="nav-item">Enterprise</a>
+      </nav>
+      <div class="nav-actions">
+        <a href="/auth/" class="btn btn-secondary btn-sm">Sign In</a>
+        <a href="/app/" class="btn btn-primary btn-sm">Launch App</a>
+      </div>
+    </div>
+  </header>
+
+  <!-- Hero Section -->
+  <main>
+    <section style="padding: var(--space-3xl) 0 var(--space-2xl); text-align: center; position: relative;">
+      <div class="container">
+        <div style="display: inline-flex; margin-bottom: var(--space-md);">
+          <span class="badge badge-emerald">● Signal Engine v2.4 Live</span>
+        </div>
+        <h1 style="font-size: clamp(36px, 5vw, 60px); max-width: 960px; margin: 0 auto var(--space-lg); letter-spacing: -0.02em;">
+          Turn Inbound Inquiries Into <span style="color: var(--color-secondary);">Signed Roofing Contracts</span> Automatically.
+        </h1>
+        <p style="font-size: 18px; color: var(--color-on-surface-variant); max-width: 720px; margin: 0 auto var(--space-2xl);">
+          T2B Engine combines Twilio SMS outreach with high-converting Telegram Bot qualification. Pre-qualify commercial and residential roofing leads, collect property specs, and close deposits without human intervention.
+        </p>
+
+        <div style="display: flex; justify-content: center; gap: var(--space-md); flex-wrap: wrap;">
+          <a href="/app/" class="btn btn-primary btn-lg">Explore Lead Pipeline</a>
+          <a href="/how-it-works.html" class="btn btn-outline btn-lg">See Live Walkthrough</a>
+        </div>
+
+        <!-- Live Conversion Pipeline Visualizer -->
+        <div class="card" style="margin-top: var(--space-3xl); text-align: left; background: var(--color-surface-container-low); border: 1px solid var(--color-border); padding: var(--space-2xl);">
+          <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--color-border); padding-bottom: var(--space-md); margin-bottom: var(--space-xl); flex-wrap: wrap; gap: var(--space-sm);">
+            <div>
+              <span class="badge badge-slate">Real-Time Funnel</span>
+              <h3 style="margin-top: 8px;">Autonomous SMS → Telegram Conversion Engine</h3>
+            </div>
+            <div style="display: flex; gap: var(--space-md);">
+              <span style="font-size: 13px; color: var(--color-secondary);">● Outbound Rate Limiter: Active (1 msg/s)</span>
+              <span style="font-size: 13px; color: var(--color-primary);">● Bot Global Cap: 20 msg/s</span>
+            </div>
+          </div>
+
+          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: var(--space-lg);">
+            <!-- Stage 1 -->
+            <div style="background: var(--color-surface-container); padding: var(--space-lg); border-radius: var(--radius-sm); border-left: 3px solid var(--color-primary);">
+              <span style="font-size: 11px; font-weight: 700; color: var(--color-primary); text-transform: uppercase;">01 / Outreach</span>
+              <h4 style="margin: 6px 0 10px; font-size: 16px;">Twilio Verified SMS</h4>
+              <p style="font-size: 13px; color: var(--color-on-surface-variant); margin-bottom: 12px;">
+                Personalized lead outreach containing an authenticated <code>t.me</code> deep link with lead token.
+              </p>
+              <div style="font-family: var(--font-mono); font-size: 11px; background: rgba(0,0,0,0.4); padding: 8px; border-radius: 4px; color: #a0c4df;">
+                https://t.me/roof_bot?start=tok_89a1
+              </div>
+            </div>
+
+            <!-- Stage 2 -->
+            <div style="background: var(--color-surface-container); padding: var(--space-lg); border-radius: var(--radius-sm); border-left: 3px solid var(--color-secondary);">
+              <span style="font-size: 11px; font-weight: 700; color: var(--color-secondary); text-transform: uppercase;">02 / Conversion</span>
+              <h4 style="margin: 6px 0 10px; font-size: 16px;">Telegram Bot Upgrade</h4>
+              <p style="font-size: 13px; color: var(--color-on-surface-variant); margin-bottom: 12px;">
+                Zero per-message fees. Instant interactive lead qualification with zero lag and rich UI buttons.
+              </p>
+              <div style="display: flex; gap: 6px;">
+                <span class="badge badge-emerald" style="font-size: 10px;">78.5% Upgrade Rate</span>
+              </div>
+            </div>
+
+            <!-- Stage 3 -->
+            <div style="background: var(--color-surface-container); padding: var(--space-lg); border-radius: var(--radius-sm); border-left: 3px solid var(--color-tertiary);">
+              <span style="font-size: 11px; font-weight: 700; color: var(--color-tertiary); text-transform: uppercase;">03 / AI Scope & Price</span>
+              <h4 style="margin: 6px 0 10px; font-size: 16px;">Technical Discovery</h4>
+              <p style="font-size: 13px; color: var(--color-on-surface-variant); margin-bottom: 12px;">
+                LLM router extracts square footage, membrane type, slope, and budget before closing.
+              </p>
+              <div style="display: flex; gap: 6px;">
+                <span class="badge badge-copper" style="font-size: 10px;">DeepSeek 350-token Clamp</span>
+              </div>
+            </div>
+
+            <!-- Stage 4 -->
+            <div style="background: var(--color-surface-container); padding: var(--space-lg); border-radius: var(--radius-sm); border-left: 3px solid var(--color-secondary);">
+              <span style="font-size: 11px; font-weight: 700; color: var(--color-secondary); text-transform: uppercase;">04 / Monetization</span>
+              <h4 style="margin: 6px 0 10px; font-size: 16px;">Stripe / Calendly Close</h4>
+              <p style="font-size: 13px; color: var(--color-on-surface-variant); margin-bottom: 12px;">
+                Generates instant Stripe deposit checkout links or books directly on your estimator's calendar.
+              </p>
+              <div style="display: flex; gap: 6px;">
+                <span class="badge badge-emerald" style="font-size: 10px;">3.4x Faster Revenue</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Metrics Banner -->
+    <section style="background: var(--color-surface-container-lowest); border-top: 1px solid var(--color-border); border-bottom: 1px solid var(--color-border); padding: var(--space-2xl) 0;">
+      <div class="container" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: var(--space-xl); text-align: center;">
+        <div>
+          <div style="font-family: var(--font-display); font-size: 40px; font-weight: 700; color: var(--color-secondary);">78.5%</div>
+          <div style="font-size: 13px; color: var(--color-on-surface-variant); text-transform: uppercase; margin-top: 4px;">SMS → Telegram Upgrade</div>
+        </div>
+        <div>
+          <div style="font-family: var(--font-display); font-size: 40px; font-weight: 700; color: var(--color-primary);">&lt; 15s</div>
+          <div style="font-size: 13px; color: var(--color-on-surface-variant); text-transform: uppercase; margin-top: 4px;">Avg Response Latency</div>
+        </div>
+        <div>
+          <div style="font-family: var(--font-display); font-size: 40px; font-weight: 700; color: var(--color-tertiary);">92.4%</div>
+          <div style="font-size: 13px; color: var(--color-on-surface-variant); text-transform: uppercase; margin-top: 4px;">Lead Qualification Accuracy</div>
+        </div>
+        <div>
+          <div style="font-family: var(--font-display); font-size: 40px; font-weight: 700; color: #fff;">$0.00</div>
+          <div style="font-size: 13px; color: var(--color-on-surface-variant); text-transform: uppercase; margin-top: 4px;">Telegram Per-Msg Cost</div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Footer -->
+  <footer class="footer">
+    <div class="container footer-content">
+      <div>
+        <img src="/assets/logo.svg" alt="T2B Engine" height="32">
+        <p style="font-size: 12px; margin-top: 8px; color: var(--color-on-surface-variant);">
+          © 2026 T2B Engine. Autonomous B2B Lead Engine & Trade Automation.
+        </p>
+      </div>
+      <div style="display: flex; gap: var(--space-xl); font-size: 13px;">
+        <a href="/pricing.html">Pricing</a>
+        <a href="/how-it-works.html">How It Works</a>
+        <a href="/contact.html">Contact</a>
+        <a href="/auth/">Contractor Portal</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="/assets/api.js"></script>
+</body>
+</html>

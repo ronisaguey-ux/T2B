@@ -64,3 +64,56 @@ class FreeTierManager:
 
         price_paid_cents = 2000 if quality == LeadQuality.PREMIUM else 0
         return {"success": True, "price_paid_cents": price_paid_cents}
+
+
+class TenantBudgetManager:
+    """Enforces daily abuse budgets per tenant: LLM tokens, outbound SMS, and Telegram."""
+    MAX_DAILY_LLM_TOKENS = 50_000
+    MAX_DAILY_SMS = 100
+    MAX_DAILY_TELEGRAM = 500
+
+    @staticmethod
+    def _get_today_key() -> str:
+        return datetime.now().strftime("%Y-%m-%d")
+
+    @classmethod
+    def check_and_consume_llm_tokens(cls, tenant_id: str, estimated_tokens: int = 400) -> tuple[bool, int]:
+        """Check daily LLM budget. Returns (allowed: bool, retry_after_seconds: int)."""
+        state = get_user_state(f"budget:{tenant_id}")
+        today = cls._get_today_key()
+        usage = state.get(today, {})
+        used = usage.get("llm_tokens", 0)
+
+        if used + estimated_tokens > cls.MAX_DAILY_LLM_TOKENS:
+            now = datetime.now()
+            midnight = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+            retry_after = int((midnight - now).total_seconds())
+            return False, max(retry_after, 60)
+
+        usage["llm_tokens"] = used + estimated_tokens
+        state[today] = usage
+        save_user_state(f"budget:{tenant_id}", state)
+        return True, 0
+
+    @classmethod
+    def check_and_consume_channel_budget(cls, tenant_id: str, channel: str) -> tuple[bool, int]:
+        """Check daily channel send budget. Returns (allowed: bool, retry_after_seconds: int)."""
+        state = get_user_state(f"budget:{tenant_id}")
+        today = cls._get_today_key()
+        usage = state.get(today, {})
+
+        max_limit = cls.MAX_DAILY_TELEGRAM if channel == 'telegram' else cls.MAX_DAILY_SMS
+        counter_key = f"{channel}_sends"
+        used = usage.get(counter_key, 0)
+
+        if used + 1 > max_limit:
+            now = datetime.now()
+            midnight = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+            retry_after = int((midnight - now).total_seconds())
+            return False, max(retry_after, 60)
+
+        usage[counter_key] = used + 1
+        state[today] = usage
+        save_user_state(f"budget:{tenant_id}", state)
+        return True, 0
+

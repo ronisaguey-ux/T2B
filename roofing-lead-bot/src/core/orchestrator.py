@@ -3,28 +3,26 @@ import json
 import logging
 import uuid
 from typing import Dict, List
-import redis.asyncio as redis
 from src.config.api_control_center import API_CONFIG
 from src.llm.router import generate_candidates, evaluate_and_decide
-from src.modules.whapi import send_whatsapp_message
 
 logger = logging.getLogger("orchestrator")
 
 redis_client = redis.from_url(API_CONFIG.REDIS_URL, decode_responses=True)
 
-async def process_incoming_message(wa_id: str, message_text: str):
-    """Process an incoming WhatsApp message end-to-end.
+async def process_incoming_message(channel_key: str, message_text: str, channel: str = "telegram"):
+    """Process an incoming channel message end-to-end.
 
     Reads conversation history from Redis, generates a response via the
     multi-model LLM pipeline, updates history, and sends the reply.
     All steps are time-boxed and failures are isolated.
     """
     trace_id = str(uuid.uuid4())[:8]
-    logger.info(f"[{trace_id}] Processing message from {wa_id}: {message_text[:80]}")
+    logger.info(f"[{trace_id}] Processing message from {channel_key}: {message_text[:80]}")
 
     # --- 1. Load history (time-boxed, graceful fallback) ---
     try:
-        history_json = await asyncio.wait_for(redis_client.get(wa_id), timeout=2.0)
+        history_json = await asyncio.wait_for(redis_client.get(channel_key), timeout=2.0)
         history: List[Dict] = json.loads(history_json or "[]")
     except Exception as e:
         logger.error(f"[{trace_id}] Redis read failed: {type(e).__name__}: {e}")
@@ -58,13 +56,15 @@ async def process_incoming_message(wa_id: str, message_text: str):
     # --- 3. Save history (best-effort) ---
     try:
         await asyncio.wait_for(
-            redis_client.setex(wa_id, 86400, json.dumps(history)), timeout=2.0
+            redis_client.setex(channel_key, 86400, json.dumps(history)), timeout=2.0
         )
     except Exception as e:
         logger.error(f"[{trace_id}] Redis write failed: {type(e).__name__}: {e}")
 
     # --- 4. Send reply ---
     try:
-        await send_whatsapp_message(wa_id, response_text)
+        from src.channels import get_channel
+        adapter = get_channel(channel)
+        adapter.send_text(channel_key, response_text)
     except Exception as e:
-        logger.error(f"[{trace_id}] WhatsApp send failed: {type(e).__name__}: {e}")
+        logger.error(f"[{trace_id}] Channel send failed: {type(e).__name__}: {e}")
