@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+
+<html class="dark" lang="en"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>T2B Engine - Pricing</title>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&amp;family=JetBrains+Mono:wght@400&amp;family=Space+Grotesk:wght@600;700&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script id="tailwind-config">
+        tailwind.config = {
+            darkMode: "class",
+            theme: {
+                extend: {
+                    "colors": {
+                        "secondary": "#41e575",
+                        "on-secondary": "#003915",
+                        "on-secondary-container": "#004d1f",
+                        "surface-variant": "#343536",
+                        "tertiary-fixed": "#ffdcc1",
+                        "on-background": "#e4e2e3",
+                        "primary-fixed": "#d1e5f5",
+                        "secondary-fixed-dim": "#3de273",
+                        "on-primary": "#20333e",
+                        "primary-container": "#0b1f2a",
+                        "tertiary": "#e3c0a4",
+                        "primary-fixed-dim": "#b5c9d8",
+                        "tertiary-fixed-dim": "#e3c0a4",
+                        "error-container": "#93000a",
+                        "surface-container-low": "#1b1c1c",
+                        "on-secondary-fixed": "#002109",
+                        "inverse-on-surface": "#303031",
+                        "on-primary-fixed-variant": "#364955",
+                        "outline-variant": "#43474b",
+                        "surface-container-lowest": "#0d0e0f",
+                        "surface-container": "#1f2020",
+                        "surface-container-high": "#292a2b",
+                        "on-tertiary-fixed-variant": "#5a422c",
+                        "outline": "#8d9195",
+                        "tertiary-container": "#2c1907",
+                        "on-tertiary-container": "#9e7f66",
+                        "secondary-fixed": "#66ff8e",
+                        "primary": "#b5c9d8",
+                        "on-tertiary-fixed": "#2a1706",
+                        "on-surface": "#e4e2e3",
+                        "surface-dim": "#131314",
+                        "on-secondary-fixed-variant": "#005322",
+                        "on-error": "#690005",
+                        "on-primary-fixed": "#091e29",
+                        "secondary-container": "#06c85d",
+                        "on-tertiary": "#422c18",
+                        "inverse-primary": "#4e616e",
+                        "on-primary-container": "#748895",
+                        "inverse-surface": "#e4e2e3",
+                        "surface-bright": "#39393a",
+                        "on-surface-variant": "#c3c7cb",
+                        "surface": "#131314",
+                        "background": "#131314",
+                        "surface-tint": "#b5c9d8",
+                        "error": "#ffb4ab",
+                        "surface-container-highest": "#343536",
+                        "on-error-container": "#ffdad6"
+                    },
+                    "borderRadius": {
+                        "DEFAULT": "0.25rem",
+                        "lg": "0.5rem",
+                        "xl": "0.75rem",
+                        "full": "9999px"
+                    },
+                    "spacing": {
+                        "xs": "4px",
+                        "xl": "32px",
+                        "sm": "8px",
+                        "container-margin": "40px",
+                        "lg": "24px",
+                        "md": "16px",
+                        "base": "4px",
+                        "gutter": "16px"
+                    },
+                    "fontFamily": {
+                        "display-lg-mobile": ["Space Grotesk"],
+                        "body-md": ["Inter"],
+                        "body-lg": ["Inter"],
+                        "code-sm": ["JetBrains Mono"],
+                        "body-sm": ["Inter"],
+                        "display-lg": ["Space Grotesk"],
+                        "label-caps": ["Inter"],
+                        "headline-md": ["Space Grotesk"]
+                    },
+                    "fontSize": {
+                        "display-lg-mobile": ["32px", { "lineHeight": "40px", "letterSpacing": "-0.02em", "fontWeight": "700" }],
+                        "body-md": ["16px", { "lineHeight": "24px", "fontWeight": "400" }],
+                        "body-lg": ["18px", { "lineHeight": "28px", "fontWeight": "400" }],
+                        "code-sm": ["13px", { "lineHeight": "18px", "fontWeight": "400" }],
+                        "body-sm": ["14px", { "lineHeight": "20px", "fontWeight": "400" }],
+                        "display-lg": ["48px", { "lineHeight": "56px", "letterSpacing": "-0.02em", "fontWeight": "700" }],
+                        "label-caps": ["12px", { "lineHeight": "16px", "letterSpacing": "0.05em", "fontWeight": "600" }],
+                        "headline-md": ["24px", { "lineHeight": "32px", "letterSpacing": "-0.01em", "fontWeight": "600" }]
+                    }
+                }
+            }
+        }
+    </script>
+<style>
+        .material-symbols-outlined {
+            font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
+        }
+        .bg-surface-low { background-color: #112936; }
+        .border-surface-high { border-color: #244352; }
+        .teal-glow { box-shadow: 0 0 15px rgba(65, 229, 117, 0.3); }
+    </style>
+</head>
+<body class="bg-primary-container text-on-surface font-body-md antialiased min-h-screen flex flex-col">
+<!-- TopNavBar -->
+<nav class="fixed top-0 w-full z-50 bg-surface/80 backdrop-blur-md border-b border-surface-variant flex justify-between items-center px-container-margin py-md max-w-7xl mx-auto hidden md:flex">
+<div class="flex items-center gap-xl">
+<span class="font-display-lg-mobile text-display-lg-mobile font-bold text-on-surface">T2B Engine</span>
+<div class="flex gap-lg">
+<a class="text-on-surface-variant font-body-md text-body-md hover:text-secondary transition-colors" href="#">Product</a>
+<a class="text-on-surface-variant font-body-md text-body-md hover:text-secondary transition-colors" href="#">How it works</a>
+<a class="text-secondary font-bold border-b-2 border-secondary font-body-md text-body-md hover:text-secondary transition-colors active:scale-95 duration-100" href="#">Pricing</a>
+<a class="text-on-surface-variant font-body-md text-body-md hover:text-secondary transition-colors" href="#">Verticals</a>
+</div>
+</div>
+<div class="flex items-center gap-md">
+<a class="text-on-surface border border-surface-high rounded px-md py-sm font-label-caps hover:text-secondary transition-colors" href="#">Sign in</a>
+<a class="bg-secondary text-primary-container font-label-caps px-md py-sm rounded hover:bg-secondary-fixed transition-colors" href="#">Get leads</a>
+</div>
+</nav>
+<!-- Main Content -->
+<main class="flex-grow pt-32 px-md md:px-container-margin max-w-7xl mx-auto w-full">
+<!-- Header -->
+<header class="text-center mb-xl">
+<h1 class="font-display-lg-mobile md:font-display-lg text-display-lg-mobile md:text-display-lg text-on-surface mb-md">Honest, performance-based pricing</h1>
+<p class="font-body-lg text-body-lg text-on-surface-variant max-w-2xl mx-auto">1 free lead to start, 75% off first premium lead.</p>
+</header>
+<!-- Toggle -->
+<div class="flex justify-center mb-xl">
+<div class="bg-surface-low border border-surface-high rounded-full p-1 flex">
+<button class="px-lg py-sm rounded-full bg-secondary text-primary-container font-label-caps transition-all shadow-sm">Pay-per-lead</button>
+<button class="px-lg py-sm rounded-full text-on-surface-variant font-label-caps hover:text-on-surface transition-all">Subscription</button>
+</div>
+</div>
+<!-- Pricing Cards -->
+<div class="grid grid-cols-1 md:grid-cols-3 gap-lg mb-24">
+<!-- Budget -->
+<div class="bg-surface-low border border-surface-high rounded-lg p-lg flex flex-col hover:teal-glow transition-shadow duration-300">
+<h3 class="font-headline-md text-headline-md text-on-surface mb-sm">Budget</h3>
+<div class="mb-lg pb-lg border-b border-surface-high">
+<span class="font-display-lg text-display-lg text-on-surface">$10</span><span class="text-on-surface-variant">/lead</span>
+</div>
+<ul class="flex-col gap-sm flex-grow mb-xl">
+<li class="flex items-start gap-sm"><span class="material-symbols-outlined text-secondary" data-icon="check" data-weight="fill">check</span><span class="font-body-sm text-body-sm text-on-surface-variant">Verified email</span></li>
+<li class="flex items-start gap-sm"><span class="material-symbols-outlined text-secondary" data-icon="check" data-weight="fill">check</span><span class="font-body-sm text-body-sm text-on-surface-variant">Basic enrichment</span></li>
+</ul>
+<div class="mt-auto">
+<div class="bg-surface-variant rounded p-sm mb-md text-center">
+<span class="font-label-caps text-label-caps text-secondary block mb-xs">Starter Plan</span>
+<span class="font-code-sm text-code-sm text-on-surface">5x pack: $20/mo</span>
+</div>
+<button class="w-full border border-surface-high text-on-surface font-label-caps py-sm rounded hover:border-secondary hover:text-secondary transition-colors">Select Budget</button>
+</div>
+</div>
+<!-- Standard -->
+<div class="bg-surface-low border border-secondary rounded-lg p-lg flex flex-col relative teal-glow transform md:-translate-y-4">
+<div class="absolute -top-3 left-1/2 transform -translate-x-1/2 bg-secondary text-primary-container font-label-caps px-sm py-xs rounded">Most Popular</div>
+<h3 class="font-headline-md text-headline-md text-on-surface mb-sm">Standard</h3>
+<div class="mb-lg pb-lg border-b border-surface-high">
+<span class="font-display-lg text-display-lg text-on-surface">$30</span><span class="text-on-surface-variant">/lead</span>
+</div>
+<ul class="flex-col gap-sm flex-grow mb-xl">
+<li class="flex items-start gap-sm"><span class="material-symbols-outlined text-secondary" data-icon="check" data-weight="fill">check</span><span class="font-body-sm text-body-sm text-on-surface-variant">Phone verified</span></li>
+<li class="flex items-start gap-sm"><span class="material-symbols-outlined text-secondary" data-icon="check" data-weight="fill">check</span><span class="font-body-sm text-body-sm text-on-surface-variant">AI qualification</span></li>
+<li class="flex items-start gap-sm"><span class="material-symbols-outlined text-secondary" data-icon="check" data-weight="fill">check</span><span class="font-body-sm text-body-sm text-on-surface-variant">Decision-maker info</span></li>
+</ul>
+<div class="mt-auto">
+<div class="bg-surface-variant rounded p-sm mb-md text-center">
+<span class="font-label-caps text-label-caps text-secondary block mb-xs">Starter Plan</span>
+<span class="font-code-sm text-code-sm text-on-surface">5x pack: $40/mo</span>
+</div>
+<button class="w-full bg-secondary text-primary-container font-label-caps py-sm rounded hover:bg-secondary-fixed transition-colors">Select Standard</button>
+</div>
+</div>
+<!-- Premium -->
+<div class="bg-surface-low border border-surface-high rounded-lg p-lg flex flex-col hover:teal-glow transition-shadow duration-300">
+<h3 class="font-headline-md text-headline-md text-on-surface mb-sm">Premium</h3>
+<div class="mb-lg pb-lg border-b border-surface-high">
+<span class="font-display-lg text-display-lg text-on-surface">$80</span><span class="text-on-surface-variant">/lead</span>
+</div>
+<ul class="flex-col gap-sm flex-grow mb-xl">
+<li class="flex items-start gap-sm"><span class="material-symbols-outlined text-secondary" data-icon="check" data-weight="fill">check</span><span class="font-body-sm text-body-sm text-on-surface-variant">High-intent</span></li>
+<li class="flex items-start gap-sm"><span class="material-symbols-outlined text-secondary" data-icon="check" data-weight="fill">check</span><span class="font-body-sm text-body-sm text-on-surface-variant">Success-verified</span></li>
+<li class="flex items-start gap-sm"><span class="material-symbols-outlined text-secondary" data-icon="check" data-weight="fill">check</span><span class="font-body-sm text-body-sm text-on-surface-variant">Supervisor handoff</span></li>
+</ul>
+<div class="mt-auto">
+<div class="bg-surface-variant rounded p-sm mb-md text-center">
+<span class="font-label-caps text-label-caps text-secondary block mb-xs">Starter Plan</span>
+<span class="font-code-sm text-code-sm text-on-surface">5x pack: $100/mo</span>
+</div>
+<button class="w-full border border-surface-high text-on-surface font-label-caps py-sm rounded hover:border-secondary hover:text-secondary transition-colors">Select Premium</button>
+</div>
+</div>
+</div>
+</main>
+<!-- Footer -->
+<footer class="bg-surface-container-lowest w-full py-xl border-t border-surface-variant mt-auto">
+<div class="grid grid-cols-1 md:grid-cols-4 gap-lg px-container-margin max-w-7xl mx-auto">
+<div>
+<span class="font-display-lg-mobile text-display-lg-mobile font-bold text-secondary mb-md block">T2B Engine</span>
+<p class="font-body-sm text-body-sm text-on-surface-variant">© 2024 T2B Engine. All rights reserved.</p>
+</div>
+<div class="flex flex-col gap-sm">
+<a class="font-body-sm text-body-sm text-on-surface-variant hover:text-on-surface transition-opacity duration-200" href="#">Pricing</a>
+<a class="font-body-sm text-body-sm text-on-surface-variant hover:text-on-surface transition-opacity duration-200" href="#">Terms</a>
+</div>
+<div class="flex flex-col gap-sm">
+<a class="font-body-sm text-body-sm text-on-surface-variant hover:text-on-surface transition-opacity duration-200" href="#">Privacy</a>
+<a class="font-body-sm text-body-sm text-on-surface-variant hover:text-on-surface transition-opacity duration-200" href="#">Contact</a>
+</div>
+</div>
+</footer>
+</body></html>

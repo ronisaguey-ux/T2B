@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+
+<html class="dark" lang="en"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" name="viewport"/>
+<title>T2B Engine - Qualified Roofing Leads</title>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&amp;family=Space+Grotesk:wght@600;700&amp;family=JetBrains+Mono:wght@400&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script id="tailwind-config">
+        tailwind.config = {
+          darkMode: "class",
+          theme: {
+            extend: {
+              "colors": {
+                      "on-tertiary-fixed-variant": "#5a422c",
+                      "on-error": "#690005",
+                      "on-tertiary-container": "#9e7f66",
+                      "tertiary-fixed-dim": "#e3c0a4",
+                      "primary-fixed": "#d1e5f5",
+                      "on-surface-variant": "#c3c7cb",
+                      "on-primary-fixed": "#091e29",
+                      "secondary": "#41e575",
+                      "surface-container-high": "#292a2b",
+                      "secondary-fixed-dim": "#3de273",
+                      "on-secondary-container": "#004d1f",
+                      "on-tertiary-fixed": "#2a1706",
+                      "outline": "#8d9195",
+                      "primary": "#b5c9d8",
+                      "on-secondary": "#003915",
+                      "on-primary-container": "#748895",
+                      "inverse-on-surface": "#303031",
+                      "on-secondary-fixed-variant": "#005322",
+                      "on-background": "#e4e2e3",
+                      "error": "#ffb4ab",
+                      "surface-variant": "#343536",
+                      "outline-variant": "#43474b",
+                      "secondary-container": "#06c85d",
+                      "on-primary-fixed-variant": "#364955",
+                      "on-secondary-fixed": "#002109",
+                      "surface-container-lowest": "#0d0e0f",
+                      "primary-container": "#0b1f2a",
+                      "surface-bright": "#39393a",
+                      "surface": "#131314",
+                      "error-container": "#93000a",
+                      "surface-container": "#1f2020",
+                      "primary-fixed-dim": "#b5c9d8",
+                      "on-surface": "#e4e2e3",
+                      "tertiary-container": "#2c1907",
+                      "tertiary-fixed": "#ffdcc1",
+                      "inverse-surface": "#e4e2e3",
+                      "surface-container-highest": "#343536",
+                      "tertiary": "#e3c0a4",
+                      "background": "#131314",
+                      "surface-tint": "#b5c9d8",
+                      "on-tertiary": "#422c18",
+                      "on-error-container": "#ffdad6",
+                      "surface-container-low": "#1b1c1c",
+                      "surface-dim": "#131314",
+                      "secondary-fixed": "#66ff8e",
+                      "inverse-primary": "#4e616e",
+                      "on-primary": "#20333e"
+              },
+              "borderRadius": {
+                      "DEFAULT": "0.25rem",
+                      "lg": "0.5rem",
+                      "xl": "0.75rem",
+                      "full": "9999px"
+              },
+              "spacing": {
+                      "base": "4px",
+                      "md": "16px",
+                      "gutter": "16px",
+                      "xs": "4px",
+                      "lg": "24px",
+                      "sm": "8px",
+                      "xl": "32px",
+                      "container-margin": "40px"
+              },
+              "fontFamily": {
+                      "body-md": ["Inter"],
+                      "label-caps": ["Inter"],
+                      "body-lg": ["Inter"],
+                      "display-lg-mobile": ["Space Grotesk"],
+                      "code-sm": ["JetBrains Mono"],
+                      "headline-md": ["Space Grotesk"],
+                      "display-lg": ["Space Grotesk"],
+                      "body-sm": ["Inter"]
+              },
+              "fontSize": {
+                      "body-md": ["16px", {"lineHeight": "24px", "fontWeight": "400"}],
+                      "label-caps": ["12px", {"lineHeight": "16px", "letterSpacing": "0.05em", "fontWeight": "600"}],
+                      "body-lg": ["18px", {"lineHeight": "28px", "fontWeight": "400"}],
+                      "display-lg-mobile": ["32px", {"lineHeight": "40px", "letterSpacing": "-0.02em", "fontWeight": "700"}],
+                      "code-sm": ["13px", {"lineHeight": "18px", "fontWeight": "400"}],
+                      "headline-md": ["24px", {"lineHeight": "32px", "letterSpacing": "-0.01em", "fontWeight": "600"}],
+                      "display-lg": ["48px", {"lineHeight": "56px", "letterSpacing": "-0.02em", "fontWeight": "700"}],
+                      "body-sm": ["14px", {"lineHeight": "20px", "fontWeight": "400"}]
+              }
+            }
+          }
+        }
+    </script>
+<style>
+        body { max-width: 390px; margin: 0 auto; overflow-x: hidden; }
+        .teal-glow { box-shadow: 0 0 12px 0 rgba(65, 229, 117, 0.3); }
+        .teal-glow-hover:hover { box-shadow: 0 0 16px 0 rgba(65, 229, 117, 0.4); }
+    </style>
+</head>
+<body class="bg-primary-container text-on-surface font-body-md antialiased relative selection:bg-secondary selection:text-primary-container">
+<!-- TopNavBar -->
+<header class="bg-surface/80 backdrop-blur-md fixed top-0 w-full z-50 border-b border-surface-variant max-w-[390px]">
+<div class="flex justify-between items-center px-md py-md w-full">
+<div class="font-display-lg-mobile text-display-lg-mobile font-bold text-on-surface">T2B Engine</div>
+<button class="text-on-surface md:hidden" id="mobile-menu-btn">
+<span class="material-symbols-outlined" data-icon="menu">menu</span>
+</button>
+<!-- Desktop Nav (Hidden on Mobile) -->
+<nav class="hidden md:flex gap-lg items-center">
+<!-- Suppressed for mobile view as per instructions, keeping structure for integrity -->
+</nav>
+</div>
+<!-- Mobile Menu Overlay -->
+<div class="hidden absolute top-full left-0 w-full bg-surface-container-high border-b border-surface-variant flex-col p-md gap-md shadow-lg" id="mobile-menu">
+<a class="text-on-surface-variant font-body-md py-sm border-b border-surface-variant/50 hover:text-secondary transition-colors" href="#">Product</a>
+<a class="text-on-surface-variant font-body-md py-sm border-b border-surface-variant/50 hover:text-secondary transition-colors" href="#">How it works</a>
+<a class="text-on-surface-variant font-body-md py-sm border-b border-surface-variant/50 hover:text-secondary transition-colors" href="#">Pricing</a>
+<a class="text-on-surface-variant font-body-md py-sm border-b border-surface-variant/50 hover:text-secondary transition-colors" href="#">Verticals</a>
+<div class="flex flex-col gap-sm mt-sm">
+<button class="w-full py-sm px-md border border-surface-variant text-on-surface rounded font-label-caps hover:border-surface-variant/80 transition-colors">Sign in</button>
+<button class="w-full py-sm px-md bg-secondary text-primary-container rounded font-label-caps font-bold teal-glow-hover transition-all">Get leads</button>
+</div>
+</div>
+</header>
+<main class="pt-[80px]">
+<!-- Hero Section -->
+<section class="px-md py-xl flex flex-col items-center text-center relative overflow-hidden">
+<div class="absolute inset-0 bg-gradient-to-b from-secondary/5 to-transparent pointer-events-none"></div>
+<div class="inline-flex items-center gap-xs bg-surface-container-high border border-surface-variant rounded-full px-md py-sm mb-lg">
+<span class="material-symbols-outlined text-secondary text-sm" data-icon="bolt">bolt</span>
+<span class="font-label-caps text-on-surface-variant">New: AI-Powered Qualification</span>
+</div>
+<h1 class="font-display-lg-mobile text-display-lg-mobile text-on-surface mb-md">
+                Qualified roofing leads, <span class="text-secondary">delivered daily.</span>
+</h1>
+<p class="font-body-md text-on-surface-variant mb-xl max-w-sm mx-auto">
+                Stop wasting time on tire-kickers. T2B Engine validates intent and budget before they reach your CRM.
+            </p>
+<div class="flex flex-col w-full gap-md">
+<button class="w-full bg-secondary text-primary-container font-label-caps py-md rounded teal-glow active:scale-95 transition-transform font-bold">
+                    Start getting leads
+                </button>
+<button class="w-full border border-surface-variant text-on-surface font-label-caps py-md rounded hover:bg-surface-container-high transition-colors">
+                    View Pricing
+                </button>
+</div>
+</section>
+<!-- Dashboard Mockup (Simplified for Mobile) -->
+<section class="px-md pb-xl">
+<div class="bg-surface-container-low border border-surface-variant rounded-lg overflow-hidden relative">
+<!-- Mockup Header -->
+<div class="bg-surface-container-high border-b border-surface-variant p-sm flex items-center justify-between">
+<div class="flex gap-xs">
+<div class="w-2 h-2 rounded-full bg-error"></div>
+<div class="w-2 h-2 rounded-full bg-outline"></div>
+<div class="w-2 h-2 rounded-full bg-secondary"></div>
+</div>
+<div class="font-code-sm text-on-surface-variant text-xs">t2b-engine-dashboard</div>
+</div>
+<!-- Mockup Content -->
+<div class="p-md bg-surface-dim">
+<div class="flex justify-between items-center mb-md pb-sm border-b border-surface-high">
+<span class="font-label-caps text-on-surface-variant">Incoming Leads</span>
+<span class="material-symbols-outlined text-secondary text-sm" data-icon="sync">sync</span>
+</div>
+<!-- Lead Item 1 -->
+<div class="bg-surface-container-high border border-surface-variant p-sm rounded mb-sm flex justify-between items-start">
+<div>
+<div class="font-body-sm text-on-surface font-semibold mb-xs">John D. - Roof Replacement</div>
+<div class="font-code-sm text-on-surface-variant text-xs">Budget: $15k-$20k</div>
+</div>
+<div class="bg-secondary/10 border-l-2 border-secondary px-xs py-xs text-[10px] text-secondary font-code-sm uppercase tracking-wider">High Intent</div>
+</div>
+<!-- Lead Item 2 -->
+<div class="bg-surface-container-high border border-surface-variant p-sm rounded flex justify-between items-start">
+<div>
+<div class="font-body-sm text-on-surface font-semibold mb-xs">Sarah M. - Repair</div>
+<div class="font-code-sm text-on-surface-variant text-xs">Budget: $2k-$5k</div>
+</div>
+<div class="bg-outline/10 border-l-2 border-outline px-xs py-xs text-[10px] text-on-surface-variant font-code-sm uppercase tracking-wider">Verified</div>
+</div>
+</div>
+</div>
+</section>
+<!-- Features (Stacked for Mobile) -->
+<section class="px-md py-xl bg-surface-container-lowest border-t border-surface-variant">
+<h2 class="font-headline-md text-headline-md mb-lg">Built for Contractors</h2>
+<div class="flex flex-col gap-md">
+<!-- Feature 1 -->
+<div class="bg-surface-container-low border border-surface-variant p-md rounded-lg relative overflow-hidden">
+<div class="absolute -right-4 -top-4 opacity-10">
+<span class="material-symbols-outlined text-[100px]" data-icon="filter_alt">filter_alt</span>
+</div>
+<span class="material-symbols-outlined text-secondary mb-sm text-xl" data-icon="filter_alt">filter_alt</span>
+<h3 class="font-body-lg text-on-surface mb-xs font-semibold">Pre-Screened Intent</h3>
+<p class="font-body-sm text-on-surface-variant">Every lead passes through our proprietary qualification matrix before routing to you.</p>
+</div>
+<!-- Feature 2 -->
+<div class="bg-surface-container-low border border-surface-variant p-md rounded-lg relative overflow-hidden">
+<div class="absolute -right-4 -top-4 opacity-10">
+<span class="material-symbols-outlined text-[100px]" data-icon="api">api</span>
+</div>
+<span class="material-symbols-outlined text-secondary mb-sm text-xl" data-icon="api">api</span>
+<h3 class="font-body-lg text-on-surface mb-xs font-semibold">CRM Integration</h3>
+<p class="font-body-sm text-on-surface-variant">Push leads directly into JobNimbus, AccuLynx, or your custom CRM via webhooks.</p>
+</div>
+<!-- Feature 3 -->
+<div class="bg-surface-container-low border border-surface-variant p-md rounded-lg relative overflow-hidden">
+<div class="absolute -right-4 -top-4 opacity-10">
+<span class="material-symbols-outlined text-[100px]" data-icon="monitoring">monitoring</span>
+</div>
+<span class="material-symbols-outlined text-secondary mb-sm text-xl" data-icon="monitoring">monitoring</span>
+<h3 class="font-body-lg text-on-surface mb-xs font-semibold">Real-Time ROI</h3>
+<p class="font-body-sm text-on-surface-variant">Track close rates and cost-per-acquisition directly within the engine dashboard.</p>
+</div>
+</div>
+</section>
+</main>
+<!-- Footer -->
+<footer class="bg-surface-container-lowest border-t border-surface-variant w-full py-xl px-md max-w-[390px]">
+<div class="flex flex-col gap-lg">
+<div>
+<div class="font-display-lg-mobile text-display-lg-mobile font-bold text-secondary mb-sm">T2B Engine</div>
+<p class="font-body-sm text-on-surface-variant">Industrial-grade lead generation for modern contractors.</p>
+</div>
+<div class="flex flex-col gap-sm">
+<a class="font-body-sm text-body-sm text-on-surface-variant hover:text-on-surface transition-opacity duration-200" href="#">Pricing</a>
+<a class="font-body-sm text-body-sm text-on-surface-variant hover:text-on-surface transition-opacity duration-200" href="#">Terms</a>
+<a class="font-body-sm text-body-sm text-on-surface-variant hover:text-on-surface transition-opacity duration-200" href="#">Privacy</a>
+<a class="font-body-sm text-body-sm text-on-surface-variant hover:text-on-surface transition-opacity duration-200" href="#">Contact</a>
+</div>
+<div class="font-body-sm text-body-sm text-on-surface-variant pt-md border-t border-surface-variant/50">
+                © 2024 T2B Engine. All rights reserved.
+            </div>
+</div>
+</footer>
+<script>
+        // Hamburger menu toggle logic
+        document.getElementById('mobile-menu-btn').addEventListener('click', function() {
+            const menu = document.getElementById('mobile-menu');
+            const icon = this.querySelector('.material-symbols-outlined');
+            
+            if (menu.classList.contains('hidden')) {
+                menu.classList.remove('hidden');
+                menu.classList.add('flex');
+                icon.textContent = 'close';
+            } else {
+                menu.classList.add('hidden');
+                menu.classList.remove('flex');
+                icon.textContent = 'menu';
+            }
+        });
+    </script>
+</body></html>

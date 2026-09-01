@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+
+<html class="dark" lang="en"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>T2B Engine - Authentication</title>
+<!-- Google Fonts -->
+<link href="https://fonts.googleapis.com" rel="preconnect"/>
+<link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect"/>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&amp;family=JetBrains+Mono:wght@400&amp;family=Space+Grotesk:wght@600;700&amp;display=swap" rel="stylesheet"/>
+<!-- Material Symbols -->
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<style>
+        .material-symbols-outlined {
+            font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
+        }
+    </style>
+<!-- Tailwind CSS -->
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<script id="tailwind-config">
+      tailwind.config = {
+        darkMode: "class",
+        theme: {
+          extend: {
+            "colors": {
+                    "secondary": "#41e575",
+                    "on-secondary": "#003915",
+                    "on-secondary-container": "#004d1f",
+                    "surface-variant": "#343536",
+                    "tertiary-fixed": "#ffdcc1",
+                    "on-background": "#e4e2e3",
+                    "primary-fixed": "#d1e5f5",
+                    "secondary-fixed-dim": "#3de273",
+                    "on-primary": "#20333e",
+                    "primary-container": "#0b1f2a",
+                    "tertiary": "#e3c0a4",
+                    "primary-fixed-dim": "#b5c9d8",
+                    "tertiary-fixed-dim": "#e3c0a4",
+                    "error-container": "#93000a",
+                    "surface-container-low": "#1b1c1c",
+                    "on-secondary-fixed": "#002109",
+                    "inverse-on-surface": "#303031",
+                    "on-primary-fixed-variant": "#364955",
+                    "outline-variant": "#43474b",
+                    "surface-container-lowest": "#0d0e0f",
+                    "surface-container": "#1f2020",
+                    "surface-container-high": "#292a2b",
+                    "on-tertiary-fixed-variant": "#5a422c",
+                    "outline": "#8d9195",
+                    "tertiary-container": "#2c1907",
+                    "on-tertiary-container": "#9e7f66",
+                    "secondary-fixed": "#66ff8e",
+                    "primary": "#b5c9d8",
+                    "on-tertiary-fixed": "#2a1706",
+                    "on-surface": "#e4e2e3",
+                    "surface-dim": "#131314",
+                    "on-secondary-fixed-variant": "#005322",
+                    "on-error": "#690005",
+                    "on-primary-fixed": "#091e29",
+                    "secondary-container": "#06c85d",
+                    "on-tertiary": "#422c18",
+                    "inverse-primary": "#4e616e",
+                    "on-primary-container": "#748895",
+                    "inverse-surface": "#e4e2e3",
+                    "surface-bright": "#39393a",
+                    "on-surface-variant": "#c3c7cb",
+                    "surface": "#131314",
+                    "background": "#131314",
+                    "surface-tint": "#b5c9d8",
+                    "error": "#ffb4ab",
+                    "surface-container-highest": "#343536",
+                    "on-error-container": "#ffdad6"
+            },
+            "borderRadius": {
+                    "DEFAULT": "0.25rem",
+                    "lg": "0.5rem",
+                    "xl": "0.75rem",
+                    "full": "9999px"
+            },
+            "spacing": {
+                    "xs": "4px",
+                    "xl": "32px",
+                    "sm": "8px",
+                    "container-margin": "40px",
+                    "lg": "24px",
+                    "md": "16px",
+                    "base": "4px",
+                    "gutter": "16px"
+            },
+            "fontFamily": {
+                    "display-lg-mobile": [
+                            "Space Grotesk"
+                    ],
+                    "body-md": [
+                            "Inter"
+                    ],
+                    "body-lg": [
+                            "Inter"
+                    ],
+                    "code-sm": [
+                            "JetBrains Mono"
+                    ],
+                    "body-sm": [
+                            "Inter"
+                    ],
+                    "display-lg": [
+                            "Space Grotesk"
+                    ],
+                    "label-caps": [
+                            "Inter"
+                    ],
+                    "headline-md": [
+                            "Space Grotesk"
+                    ]
+            },
+            "fontSize": {
+                    "display-lg-mobile": [
+                            "32px",
+                            {
+                                    "lineHeight": "40px",
+                                    "letterSpacing": "-0.02em",
+                                    "fontWeight": "700"
+                            }
+                    ],
+                    "body-md": [
+                            "16px",
+                            {
+                                    "lineHeight": "24px",
+                                    "fontWeight": "400"
+                            }
+                    ],
+                    "body-lg": [
+                            "18px",
+                            {
+                                    "lineHeight": "28px",
+                                    "fontWeight": "400"
+                            }
+                    ],
+                    "code-sm": [
+                            "13px",
+                            {
+                                    "lineHeight": "18px",
+                                    "fontWeight": "400"
+                            }
+                    ],
+                    "body-sm": [
+                            "14px",
+                            {
+                                    "lineHeight": "20px",
+                                    "fontWeight": "400"
+                            }
+                    ],
+                    "display-lg": [
+                            "48px",
+                            {
+                                    "lineHeight": "56px",
+                                    "letterSpacing": "-0.02em",
+                                    "fontWeight": "700"
+                            }
+                    ],
+                    "label-caps": [
+                            "12px",
+                            {
+                                    "lineHeight": "16px",
+                                    "letterSpacing": "0.05em",
+                                    "fontWeight": "600"
+                            }
+                    ],
+                    "headline-md": [
+                            "24px",
+                            {
+                                    "lineHeight": "32px",
+                                    "letterSpacing": "-0.01em",
+                                    "fontWeight": "600"
+                            }
+                    ]
+            }
+          },
+        },
+      }
+    </script>
+<style>
+        /* Base input styling to match design system */
+        .auth-input {
+            @apply w-full bg-surface border border-outline-variant rounded px-md py-sm text-on-surface font-body-md text-body-md transition-all duration-200 outline-none;
+        }
+        .auth-input:focus {
+            @apply border-secondary shadow-[0_0_12px_rgba(65,229,117,0.15)];
+        }
+        .auth-label {
+            @apply block mb-xs font-label-caps text-label-caps text-on-surface-variant;
+        }
+    </style>
+</head>
+<body class="bg-primary-container min-h-screen flex items-center justify-center p-md relative overflow-hidden">
+<!-- Atmospheric Background Element -->
+<div class="absolute inset-0 z-0 pointer-events-none opacity-20" style="background-image: radial-gradient(circle at 50% -20%, #41e575 0%, transparent 60%);"></div>
+<!-- Auth Card Container -->
+<div class="w-full max-w-[440px] bg-surface-container-low border border-surface-variant rounded z-10 flex flex-col">
+<!-- Header -->
+<div class="p-xl border-b border-surface-variant text-center">
+<h1 class="font-display-lg-mobile text-display-lg-mobile text-secondary tracking-tight">T2B Engine</h1>
+<p class="font-body-sm text-body-sm text-on-surface-variant mt-sm">Industrial-grade lead generation</p>
+</div>
+<!-- Tabs -->
+<div class="flex border-b border-surface-variant">
+<button class="flex-1 py-md text-center font-label-caps text-label-caps text-secondary border-b-2 border-secondary bg-surface-container-low transition-colors uppercase" id="tab-login" onclick="switchTab('login')">
+                Login
+            </button>
+<button class="flex-1 py-md text-center font-label-caps text-label-caps text-on-surface-variant border-b-2 border-transparent hover:text-on-surface hover:bg-surface-variant transition-colors uppercase" id="tab-signup" onclick="switchTab('signup')">
+                Sign Up
+            </button>
+</div>
+<!-- Form Area -->
+<div class="p-xl relative">
+<!-- Login Form -->
+<form class="flex flex-col gap-md transition-opacity duration-300" id="form-login">
+<div>
+<label class="auth-label uppercase" for="login-email">Email Address</label>
+<input class="auth-input" id="login-email" placeholder="name@company.com" required="" type="email"/>
+</div>
+<div>
+<div class="flex justify-between items-center mb-xs">
+<label class="auth-label uppercase !mb-0" for="login-password">Password</label>
+<a class="font-body-sm text-body-sm text-secondary hover:text-secondary-fixed transition-colors" href="#">Forgot password?</a>
+</div>
+<input class="auth-input" id="login-password" placeholder="••••••••" required="" type="password"/>
+</div>
+<div class="flex items-center gap-sm mt-xs">
+<input class="w-4 h-4 bg-surface border-outline-variant rounded text-secondary focus:ring-secondary focus:ring-offset-primary-container" id="remember-me" type="checkbox"/>
+<label class="font-body-sm text-body-sm text-on-surface-variant cursor-pointer" for="remember-me">Remember me for 30 days</label>
+</div>
+<button class="w-full mt-sm py-md bg-secondary text-on-secondary font-label-caps text-label-caps rounded uppercase hover:bg-secondary-fixed transition-colors" type="submit">
+                    Sign In
+                </button>
+<div class="relative flex items-center py-md">
+<div class="flex-grow border-t border-surface-variant"></div>
+<span class="flex-shrink-0 mx-md font-body-sm text-body-sm text-on-surface-variant">or</span>
+<div class="flex-grow border-t border-surface-variant"></div>
+</div>
+<button class="w-full flex items-center justify-center gap-sm py-md bg-transparent border border-outline-variant text-on-surface font-label-caps text-label-caps rounded uppercase hover:bg-surface-variant transition-colors" type="button">
+<span class="material-symbols-outlined text-[18px]">account_circle</span>
+                    Sign in with Google
+                </button>
+</form>
+<!-- Signup Form (Hidden by default) -->
+<form class="flex flex-col gap-md transition-opacity duration-300 hidden" id="form-signup">
+<div class="grid grid-cols-2 gap-md">
+<div class="col-span-2">
+<label class="auth-label uppercase" for="signup-company">Company Name</label>
+<input class="auth-input" id="signup-company" placeholder="Acme Corp" required="" type="text"/>
+</div>
+<div class="col-span-2">
+<label class="auth-label uppercase" for="signup-vertical">Primary Vertical</label>
+<div class="relative">
+<select class="auth-input appearance-none pr-xl cursor-pointer" id="signup-vertical" required="">
+<option class="text-on-surface-variant" disabled="" selected="" value="">Select an industry</option>
+<option class="bg-surface-container text-on-surface" value="roofing">Roofing</option>
+<option class="bg-surface-container text-on-surface" value="hvac">HVAC</option>
+<option class="bg-surface-container text-on-surface" value="solar">Solar</option>
+<option class="bg-surface-container text-on-surface" value="other">Other</option>
+</select>
+<span class="material-symbols-outlined absolute right-md top-1/2 -translate-y-1/2 pointer-events-none text-on-surface-variant">expand_more</span>
+</div>
+</div>
+<div class="col-span-2">
+<label class="auth-label uppercase" for="signup-email">Work Email</label>
+<input class="auth-input" id="signup-email" placeholder="name@company.com" required="" type="email"/>
+</div>
+<div class="col-span-2">
+<label class="auth-label uppercase" for="signup-password">Create Password</label>
+<input class="auth-input" id="signup-password" placeholder="At least 8 characters" required="" type="password"/>
+</div>
+</div>
+<button class="w-full mt-sm py-md bg-secondary text-on-secondary font-label-caps text-label-caps rounded uppercase hover:bg-secondary-fixed transition-colors" type="submit">
+                    Create Account
+                </button>
+<p class="text-center font-body-sm text-body-sm text-on-surface-variant mt-sm">
+                    By signing up, you agree to our <a class="text-secondary hover:underline" href="#">Terms</a> and <a class="text-secondary hover:underline" href="#">Privacy Policy</a>.
+                </p>
+</form>
+</div>
+</div>
+<!-- Script for Tab Switching -->
+<script>
+        function switchTab(tab) {
+            const loginForm = document.getElementById('form-login');
+            const signupForm = document.getElementById('form-signup');
+            const tabLogin = document.getElementById('tab-login');
+            const tabSignup = document.getElementById('tab-signup');
+
+            if (tab === 'login') {
+                // Show Login
+                loginForm.classList.remove('hidden');
+                signupForm.classList.add('hidden');
+                
+                // Update Tab Styles
+                tabLogin.className = 'flex-1 py-md text-center font-label-caps text-label-caps text-secondary border-b-2 border-secondary bg-surface-container-low transition-colors uppercase';
+                tabSignup.className = 'flex-1 py-md text-center font-label-caps text-label-caps text-on-surface-variant border-b-2 border-transparent hover:text-on-surface hover:bg-surface-variant transition-colors uppercase';
+            } else {
+                // Show Signup
+                signupForm.classList.remove('hidden');
+                loginForm.classList.add('hidden');
+                
+                // Update Tab Styles
+                tabSignup.className = 'flex-1 py-md text-center font-label-caps text-label-caps text-secondary border-b-2 border-secondary bg-surface-container-low transition-colors uppercase';
+                tabLogin.className = 'flex-1 py-md text-center font-label-caps text-label-caps text-on-surface-variant border-b-2 border-transparent hover:text-on-surface hover:bg-surface-variant transition-colors uppercase';
+            }
+        }
+    </script>
+</body></html>
