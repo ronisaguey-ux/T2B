@@ -1,0 +1,470 @@
+<!DOCTYPE html>
+
+<html class="dark" lang="en"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>T2B Engine - How it Works</title>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<link href="https://fonts.googleapis.com" rel="preconnect"/>
+<link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect"/>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&amp;family=JetBrains+Mono:wght@400&amp;family=Space+Grotesk:wght@600;700&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script id="tailwind-config">
+        tailwind.config = {
+            darkMode: "class",
+            theme: {
+                extend: {
+                    "colors": {
+                        "on-tertiary-fixed-variant": "#5a422c",
+                        "on-error": "#690005",
+                        "on-tertiary-container": "#9e7f66",
+                        "tertiary-fixed-dim": "#e3c0a4",
+                        "primary-fixed": "#d1e5f5",
+                        "on-surface-variant": "#c3c7cb",
+                        "on-primary-fixed": "#091e29",
+                        "secondary": "#41e575",
+                        "surface-container-high": "#292a2b",
+                        "secondary-fixed-dim": "#3de273",
+                        "on-secondary-container": "#004d1f",
+                        "on-tertiary-fixed": "#2a1706",
+                        "outline": "#8d9195",
+                        "primary": "#b5c9d8",
+                        "on-secondary": "#003915",
+                        "on-primary-container": "#748895",
+                        "inverse-on-surface": "#303031",
+                        "on-secondary-fixed-variant": "#005322",
+                        "on-background": "#e4e2e3",
+                        "error": "#ffb4ab",
+                        "surface-variant": "#343536",
+                        "outline-variant": "#43474b",
+                        "secondary-container": "#06c85d",
+                        "on-primary-fixed-variant": "#364955",
+                        "on-secondary-fixed": "#002109",
+                        "surface-container-lowest": "#0d0e0f",
+                        "primary-container": "#0b1f2a",
+                        "surface-bright": "#39393a",
+                        "surface": "#131314",
+                        "error-container": "#93000a",
+                        "surface-container": "#1f2020",
+                        "primary-fixed-dim": "#b5c9d8",
+                        "on-surface": "#e4e2e3",
+                        "tertiary-container": "#2c1907",
+                        "tertiary-fixed": "#ffdcc1",
+                        "inverse-surface": "#e4e2e3",
+                        "surface-container-highest": "#343536",
+                        "tertiary": "#e3c0a4",
+                        "background": "#131314",
+                        "surface-tint": "#b5c9d8",
+                        "on-tertiary": "#422c18",
+                        "on-error-container": "#ffdad6",
+                        "surface-container-low": "#1b1c1c",
+                        "surface-dim": "#131314",
+                        "secondary-fixed": "#66ff8e",
+                        "inverse-primary": "#4e616e",
+                        "on-primary": "#20333e"
+                    },
+                    "borderRadius": {
+                        "DEFAULT": "0.25rem",
+                        "lg": "0.5rem",
+                        "xl": "0.75rem",
+                        "full": "9999px"
+                    },
+                    "spacing": {
+                        "base": "4px",
+                        "md": "16px",
+                        "gutter": "16px",
+                        "xs": "4px",
+                        "lg": "24px",
+                        "sm": "8px",
+                        "xl": "32px",
+                        "container-margin": "40px"
+                    },
+                    "fontFamily": {
+                        "body-md": ["Inter"],
+                        "label-caps": ["Inter"],
+                        "body-lg": ["Inter"],
+                        "display-lg-mobile": ["Space Grotesk"],
+                        "code-sm": ["JetBrains Mono"],
+                        "headline-md": ["Space Grotesk"],
+                        "display-lg": ["Space Grotesk"],
+                        "body-sm": ["Inter"]
+                    },
+                    "fontSize": {
+                        "body-md": ["16px", { "lineHeight": "24px", "fontWeight": "400" }],
+                        "label-caps": ["12px", { "lineHeight": "16px", "letterSpacing": "0.05em", "fontWeight": "600" }],
+                        "body-lg": ["18px", { "lineHeight": "28px", "fontWeight": "400" }],
+                        "display-lg-mobile": ["32px", { "lineHeight": "40px", "letterSpacing": "-0.02em", "fontWeight": "700" }],
+                        "code-sm": ["13px", { "lineHeight": "18px", "fontWeight": "400" }],
+                        "headline-md": ["24px", { "lineHeight": "32px", "letterSpacing": "-0.01em", "fontWeight": "600" }],
+                        "display-lg": ["48px", { "lineHeight": "56px", "letterSpacing": "-0.02em", "fontWeight": "700" }],
+                        "body-sm": ["14px", { "lineHeight": "20px", "fontWeight": "400" }]
+                    }
+                }
+            }
+        }
+    </script>
+<style>
+        .material-symbols-outlined {
+            font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
+        }
+        .teal-glow {
+            box-shadow: 0 0 15px rgba(65, 229, 117, 0.3);
+        }
+        
+        /* New Animations */
+        .fade-in-section {
+            opacity: 0;
+            transform: translateY(20px);
+            transition: opacity 0.8s ease-out, transform 0.8s ease-out;
+            will-change: opacity, transform;
+        }
+        
+        .fade-in-section.is-visible {
+            opacity: 1;
+            transform: none;
+        }
+
+        .chat-bubble {
+            opacity: 0;
+            transform: scale(0.95);
+            transition: opacity 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275), transform 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+        }
+
+        .chat-bubble.is-visible {
+            opacity: 1;
+            transform: scale(1);
+        }
+
+        @keyframes pulse-dot {
+            0% {
+                transform: scale(0.95);
+                box-shadow: 0 0 0 0 rgba(65, 229, 117, 0.7);
+            }
+            70% {
+                transform: scale(1);
+                box-shadow: 0 0 0 6px rgba(65, 229, 117, 0);
+            }
+            100% {
+                transform: scale(0.95);
+                box-shadow: 0 0 0 0 rgba(65, 229, 117, 0);
+            }
+        }
+
+        .status-dot {
+            animation: pulse-dot 2s infinite;
+        }
+    </style>
+</head>
+<body class="bg-background text-on-surface font-body-md antialiased min-h-screen flex flex-col selection:bg-secondary selection:text-on-secondary">
+<!-- TopNavBar -->
+<nav class="fixed top-0 w-full z-50 bg-surface/80 backdrop-blur-md border-b border-surface-variant transition-transform duration-300" id="navbar">
+<div class="flex justify-between items-center px-container-margin py-md w-full max-w-7xl mx-auto">
+<!-- Brand -->
+<div class="flex items-center gap-sm">
+<span class="material-symbols-outlined text-secondary" style="font-variation-settings: 'FILL' 1;">bolt</span>
+<span class="font-display-lg-mobile text-display-lg-mobile md:font-display-lg md:text-display-lg font-bold text-on-surface">T2B Engine</span>
+</div>
+<!-- Navigation Links (Desktop) -->
+<div class="hidden md:flex items-center gap-lg">
+<a class="text-on-surface-variant font-body-md text-body-md hover:text-secondary transition-colors duration-200" href="#">Product</a>
+<!-- Active Navigation Item -->
+<a class="text-secondary font-body-md text-body-md font-bold border-b-2 border-secondary pb-1 hover:text-secondary transition-colors duration-200 scale-95 duration-100" href="#">How it works</a>
+<a class="text-on-surface-variant font-body-md text-body-md hover:text-secondary transition-colors duration-200" href="#">Pricing</a>
+<a class="text-on-surface-variant font-body-md text-body-md hover:text-secondary transition-colors duration-200" href="#">Verticals</a>
+</div>
+<!-- Actions -->
+<div class="flex items-center gap-md">
+<a class="hidden md:inline-flex text-on-surface hover:text-secondary transition-colors font-body-sm text-body-sm px-md py-sm border border-transparent" href="#">Sign in</a>
+<a class="bg-secondary text-primary-container px-md py-sm rounded font-body-sm text-body-sm font-bold hover:bg-secondary-fixed transition-colors teal-glow" href="#">Get leads</a>
+</div>
+</div>
+</nav>
+<!-- Main Content -->
+<main class="flex-grow pt-[100px]">
+<!-- 1. Hero Section -->
+<section class="relative px-container-margin py-24 max-w-7xl mx-auto flex flex-col items-center text-center overflow-hidden">
+<!-- Background Accent -->
+<div class="absolute inset-0 z-0 opacity-20 pointer-events-none bg-[radial-gradient(ellipse_at_center,_var(--tw-gradient-stops))] from-primary-container via-background to-background"></div>
+<div class="relative z-10 max-w-3xl">
+<div class="inline-flex items-center gap-xs px-sm py-xs border border-surface-variant rounded-full bg-surface-container-low mb-lg">
+<span class="material-symbols-outlined text-secondary text-[16px]">psychology</span>
+<span class="font-label-caps text-label-caps text-on-surface-variant">THE AI LEAD ENGINE</span>
+</div>
+<h1 class="font-display-lg-mobile text-display-lg-mobile md:font-display-lg md:text-display-lg font-bold text-on-surface mb-md">From Tap to Buy:<br/><span class="text-primary">The AI Lead Engine.</span></h1>
+<p class="font-body-lg text-body-lg text-on-surface-variant mb-xl max-w-2xl mx-auto">Discover how T2B Engine transforms raw data into qualified conversations. A high-performance, developer-centric pipeline designed for absolute reliability.</p>
+<div class="flex flex-col sm:flex-row gap-md justify-center">
+<button class="bg-secondary text-primary-container px-lg py-md rounded font-label-caps text-label-caps font-bold hover:bg-secondary-fixed transition-colors teal-glow inline-flex items-center gap-sm justify-center">
+                        START BUILDING
+                        <span class="material-symbols-outlined text-[18px]">arrow_forward</span>
+</button>
+<button class="border border-surface-variant bg-transparent text-on-surface px-lg py-md rounded font-label-caps text-label-caps font-bold hover:border-secondary hover:text-secondary transition-colors inline-flex items-center gap-sm justify-center">
+<span class="material-symbols-outlined text-[18px]">code</span>
+                        VIEW DOCS
+                    </button>
+</div>
+</div>
+</section>
+<!-- 2. Sourcing Section -->
+<section class="fade-in-section px-container-margin py-xl max-w-7xl mx-auto">
+<div class="grid grid-cols-1 lg:grid-cols-2 gap-lg items-center">
+<div class="order-2 lg:order-1">
+<div class="font-label-caps text-label-caps text-secondary mb-sm tracking-widest">PHASE 1</div>
+<h2 class="font-headline-md text-headline-md font-bold mb-md">Sourcing &amp; Discovery</h2>
+<p class="font-body-md text-body-md text-on-surface-variant mb-lg">Our distributed crawler network ingests data across the web, identifying high-intent signals before they hit mainstream databases. We map the entire landscape to find your ideal targets.</p>
+<div class="space-y-sm">
+<div class="flex items-start gap-md p-md bg-surface-container-low border border-surface-variant rounded">
+<span class="material-symbols-outlined text-primary">radar</span>
+<div>
+<h3 class="font-label-caps text-label-caps text-on-surface mb-xs">GLOBAL SIGNAL DETECTION</h3>
+<p class="font-body-sm text-body-sm text-on-surface-variant">Monitoring thousands of endpoints for buying intent.</p>
+</div>
+</div>
+<div class="flex items-start gap-md p-md bg-surface-container-low border border-surface-variant rounded">
+<span class="material-symbols-outlined text-primary">database</span>
+<div>
+<h3 class="font-label-caps text-label-caps text-on-surface mb-xs">REAL-TIME INGESTION</h3>
+<p class="font-body-sm text-body-sm text-on-surface-variant">Processing gigabytes of unstructured data continuously.</p>
+</div>
+</div>
+</div>
+</div>
+<div class="order-1 lg:order-2 bg-surface-container-low border border-surface-variant rounded-lg p-sm relative h-96 overflow-hidden">
+<!-- Abstract Map/Grid Visualization -->
+<div class="absolute inset-0 bg-[url('data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI0MCIgaGVpZ2h0PSI0MCI+CjxyZWN0IHdpZHRoPSI0MCIgaGVpZ2h0PSI0MCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjMjQ0MzUyIiBzdHJva2Utd2lkdGg9IjAuNSIvPgo8L3N2Zz4=')] opacity-30"></div>
+<!-- Placeholder Map Image with detailed prompt -->
+<div class="relative w-full h-full rounded border border-surface-variant overflow-hidden">
+<img class="w-full h-full object-cover opacity-80 mix-blend-screen" data-alt="A highly technical, abstract digital map interface representing global data points and lead discovery. The aesthetic is dark mode first, utilizing a deep blue-black background (#0B1F2A) with a sharp, geometric grid overlay in muted grey (#244352). Scattered across the map are glowing nodes and connection lines in intense electric teal (#41E575) indicating high-value data signals. The visual style resembles a sophisticated blueprint or an advanced radar system, conveying precision, industrial-grade power, and hyper-efficient data ingestion." data-location="Global" src="https://lh3.googleusercontent.com/aida-public/AB6AXuBA0xXLQMZP5hbgbBHREFTOOtNaNmSC_O0iVgoev01NujMg7pauiEB0lSM7CM2dWIRsaSScvgWI4H9AcsnrHH-rXdtPSgTaCn98M_tpS-EXq_BZOR-oXM2zH7ck2tnoLE8rQfPWui5eyY-ZdNOUWAnetqaGtfvGQwwFrv7BQEnuBwSzovFEAom7bdhUbpyIp6slifl28Ark-T0e1snWbfYMxdiMPn5bMRKi8c35EHBpyVUn5MiZQ5R1mQ"/>
+<!-- Overlay elements -->
+<div class="absolute top-1/4 left-1/4 w-3 h-3 bg-secondary rounded-full teal-glow animate-pulse"></div>
+<div class="absolute top-1/2 right-1/3 w-2 h-2 bg-primary rounded-full animate-ping"></div>
+<div class="absolute bottom-1/3 left-1/2 w-4 h-4 bg-secondary rounded-full opacity-50 blur-sm"></div>
+</div>
+</div>
+</div>
+</section>
+<!-- 3. Enrichment Section -->
+<section class="fade-in-section px-container-margin py-xl max-w-7xl mx-auto bg-surface-container-low border-y border-surface-variant">
+<div class="text-center mb-xl max-w-3xl mx-auto">
+<div class="font-label-caps text-label-caps text-secondary mb-sm tracking-widest">PHASE 2</div>
+<h2 class="font-headline-md text-headline-md font-bold mb-md">Deep Enrichment</h2>
+<p class="font-body-md text-body-md text-on-surface-variant">Raw data is insufficient. We run a deterministic matching algorithm against multiple proprietary graphs to identify the exact decision-maker and their verified contact channels.</p>
+</div>
+<div class="grid grid-cols-1 md:grid-cols-3 gap-md">
+<!-- Data Node Card 1 -->
+<div class="bg-background border border-surface-variant rounded p-lg hover:border-secondary transition-colors group">
+<div class="flex items-center justify-between mb-md border-b border-surface-variant pb-sm">
+<span class="font-label-caps text-label-caps text-on-surface group-hover:text-secondary transition-colors">IDENTITY RESOLUTION</span>
+<span class="material-symbols-outlined text-on-surface-variant text-[20px]">fingerprint</span>
+</div>
+<div class="font-code-sm text-code-sm text-primary-fixed mb-sm">Match Confidence: 99.8%</div>
+<p class="font-body-sm text-body-sm text-on-surface-variant">Cross-referencing professional profiles with corporate registries to pinpoint exact roles and tenure.</p>
+</div>
+<!-- Data Node Card 2 -->
+<div class="bg-background border border-surface-variant rounded p-lg hover:border-secondary transition-colors group relative overflow-hidden">
+<div class="absolute top-0 right-0 w-1 h-full bg-secondary"></div>
+<div class="flex items-center justify-between mb-md border-b border-surface-variant pb-sm">
+<span class="font-label-caps text-label-caps text-on-surface group-hover:text-secondary transition-colors">CONTACT VERIFICATION</span>
+<span class="material-symbols-outlined text-on-surface-variant text-[20px]">mark_email_read</span>
+</div>
+<div class="font-code-sm text-code-sm text-secondary mb-sm">Status: Verified Direct</div>
+<p class="font-body-sm text-body-sm text-on-surface-variant">Real-time pinging of mobile numbers and corporate inboxes to ensure zero bounce rates.</p>
+</div>
+<!-- Data Node Card 3 -->
+<div class="bg-background border border-surface-variant rounded p-lg hover:border-secondary transition-colors group">
+<div class="flex items-center justify-between mb-md border-b border-surface-variant pb-sm">
+<span class="font-label-caps text-label-caps text-on-surface group-hover:text-secondary transition-colors">INTENT SCORING</span>
+<span class="material-symbols-outlined text-on-surface-variant text-[20px]">trending_up</span>
+</div>
+<div class="font-code-sm text-code-sm text-primary-fixed mb-sm">Propensity: High</div>
+<p class="font-body-sm text-body-sm text-on-surface-variant">Analyzing recent technological deployments, hiring trends, and funding rounds to gauge readiness.</p>
+</div>
+</div>
+</section>
+<!-- 4. WhatsApp AI Sales Agent -->
+<section class="fade-in-section px-container-margin py-xl max-w-7xl mx-auto" id="outreach-section">
+<div class="flex flex-col lg:flex-row gap-xl items-start">
+<div class="lg:w-1/3 sticky top-32">
+<div class="font-label-caps text-label-caps text-secondary mb-sm tracking-widest">PHASE 3</div>
+<h2 class="font-headline-md text-headline-md font-bold mb-md">Autonomous Outreach</h2>
+<p class="font-body-md text-body-md text-on-surface-variant mb-lg">Our WhatsApp-native AI agent initiates context-aware conversations. It handles objections, answers technical queries, and qualifies leads autonomously before they ever reach your team.</p>
+<div class="inline-flex items-center gap-sm bg-surface-container-low border border-surface-variant rounded-full px-md py-sm">
+<div class="w-2 h-2 rounded-full bg-secondary status-dot teal-glow"></div>
+<span class="font-code-sm text-code-sm text-on-surface">Agent Status: Active</span>
+</div>
+</div>
+<div class="lg:w-2/3 w-full bg-surface-container-lowest border border-surface-variant rounded-lg p-md md:p-lg relative">
+<!-- Chat Flow Interface -->
+<div class="space-y-md">
+<!-- Step 1: Greeting -->
+<div class="flex flex-col gap-xs">
+<span class="font-code-sm text-code-sm text-on-surface-variant text-center opacity-50">INITIATING PROTOCOL: GREETING</span>
+<div class="flex justify-start">
+<div class="chat-bubble max-w-[80%] bg-surface-container-low border border-surface-variant rounded-lg rounded-tl-none p-sm flex gap-sm items-start relative overflow-hidden" data-delay="100">
+<div class="absolute left-0 top-0 w-1 h-full bg-[#25D366] opacity-80"></div>
+<span class="material-symbols-outlined text-on-surface-variant text-[20px] mt-xs">smart_toy</span>
+<div>
+<p class="font-body-sm text-body-sm text-on-surface">Hi Sarah, noticed Acme Corp recently scaled its data infra. T2B Engine could reduce your pipeline latency by 40%. Open to a quick benchmark?</p>
+<span class="text-[10px] text-on-surface-variant mt-1 block font-code-sm">10:02 AM • Sent by AI</span>
+</div>
+</div>
+</div>
+</div>
+<!-- Step 2: Intent -->
+<div class="flex flex-col gap-xs pt-sm">
+<div class="flex justify-end">
+<div class="chat-bubble max-w-[80%] bg-primary-container border border-primary/20 rounded-lg rounded-tr-none p-sm" data-delay="600">
+<p class="font-body-sm text-body-sm text-on-surface">We are looking into solutions, but integration is usually a pain. How long does setup take?</p>
+<span class="text-[10px] text-on-surface-variant mt-1 block text-right font-code-sm">10:45 AM • Lead</span>
+</div>
+</div>
+<div class="flex justify-start mt-sm">
+<div class="chat-bubble max-w-[80%] bg-surface-container-low border border-surface-variant rounded-lg rounded-tl-none p-sm flex gap-sm items-start relative overflow-hidden" data-delay="1200">
+<div class="absolute left-0 top-0 w-1 h-full bg-[#25D366] opacity-80"></div>
+<span class="material-symbols-outlined text-on-surface-variant text-[20px] mt-xs">smart_toy</span>
+<div>
+<p class="font-body-sm text-body-sm text-on-surface">Integration is via a single REST API endpoint. Most teams deploy in under 2 hours. I can send over the technical docs, or we can schedule a quick 10-min technical review?</p>
+<span class="text-[10px] text-on-surface-variant mt-1 block font-code-sm">10:46 AM • Objection Handled</span>
+</div>
+</div>
+</div>
+</div>
+<!-- Step 3: Schedule -->
+<div class="flex flex-col gap-xs pt-sm">
+<span class="font-code-sm text-code-sm text-secondary text-center opacity-70">INTENT DETECTED: HIGH</span>
+<div class="flex justify-end">
+<div class="chat-bubble max-w-[80%] bg-primary-container border border-primary/20 rounded-lg rounded-tr-none p-sm" data-delay="1800">
+<p class="font-body-sm text-body-sm text-on-surface">Let's do the technical review. Tomorrow at 2 PM PST?</p>
+</div>
+</div>
+<div class="flex justify-start mt-sm">
+<div class="chat-bubble max-w-[80%] bg-surface-container-low border border-surface-variant rounded-lg rounded-tl-none p-sm flex gap-sm items-start relative overflow-hidden" data-delay="2400">
+<div class="absolute left-0 top-0 w-1 h-full bg-[#25D366] opacity-80"></div>
+<span class="material-symbols-outlined text-on-surface-variant text-[20px] mt-xs">event_available</span>
+<div>
+<div class="bg-surface border border-surface-variant rounded p-xs mb-xs flex items-center gap-xs">
+<span class="material-symbols-outlined text-secondary text-[16px]">check_circle</span>
+<span class="font-code-sm text-code-sm text-on-surface">Calendar Invite Sent</span>
+</div>
+<p class="font-body-sm text-body-sm text-on-surface">Perfect. I've sent the calendar invite to sarah@acme.com with the meet link. Looking forward to it!</p>
+</div>
+</div>
+</div>
+</div>
+</div>
+</div>
+</div>
+</section>
+<!-- 5. Supervisor Handoff -->
+<section class="fade-in-section px-container-margin py-xl max-w-7xl mx-auto mb-xl">
+<div class="bg-surface-container-high border border-surface-variant rounded-lg p-lg relative overflow-hidden flex flex-col md:flex-row items-center justify-between gap-lg">
+<!-- Blueprint accent -->
+<div class="absolute inset-0 bg-[url('data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyMCIgaGVpZ2h0PSIyMCI+CjxyZWN0IHdpZHRoPSIyMCIgaGVpZ2h0PSIyMCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjMjQ0MzUyIiBzdHJva2Utd2lkdGg9IjAuMiIvPgo8L3N2Zz4=')] opacity-20 pointer-events-none"></div>
+<div class="relative z-10 md:w-1/2">
+<div class="inline-flex items-center gap-xs mb-sm">
+<div class="w-1 h-4 bg-tertiary rounded-full"></div>
+<span class="font-label-caps text-label-caps text-tertiary tracking-widest">FAILSAFE PROTOCOL</span>
+</div>
+<h2 class="font-headline-md text-headline-md font-bold mb-sm text-on-surface">Human-in-the-Loop Handoff</h2>
+<p class="font-body-md text-body-md text-on-surface-variant mb-md">If a conversation complexity exceeds the AI's confidence threshold, the session is silently routed to a human supervisor interface. Context is preserved perfectly.</p>
+<a class="inline-flex items-center gap-sm text-secondary hover:text-secondary-fixed transition-colors font-label-caps text-label-caps font-bold" href="#">
+                        VIEW ROUTING RULES
+                        <span class="material-symbols-outlined text-[16px]">arrow_outward</span>
+</a>
+</div>
+<div class="relative z-10 md:w-1/2 w-full">
+<div class="bg-background border border-surface-variant rounded-md shadow-lg p-sm">
+<div class="flex items-center justify-between border-b border-surface-variant pb-xs mb-sm">
+<span class="font-code-sm text-code-sm text-on-surface-variant">Active Sessions</span>
+<span class="material-symbols-outlined text-error text-[18px]">warning</span>
+</div>
+<div class="space-y-xs">
+<div class="flex items-center justify-between bg-surface-container-low p-xs rounded border border-surface-variant opacity-50">
+<div class="flex items-center gap-xs">
+<span class="material-symbols-outlined text-[14px]">smart_toy</span>
+<span class="font-code-sm text-code-sm">Thread_992</span>
+</div>
+<span class="font-code-sm text-code-sm text-secondary">Auto</span>
+</div>
+<div class="flex items-center justify-between bg-surface-container-high p-xs rounded border border-error/50 relative overflow-hidden">
+<div class="absolute left-0 top-0 w-[2px] h-full bg-error"></div>
+<div class="flex items-center gap-xs ml-xs">
+<span class="material-symbols-outlined text-[14px] text-error animate-pulse">support_agent</span>
+<span class="font-code-sm text-code-sm text-on-surface">Thread_993 - Escalated</span>
+</div>
+<button class="bg-surface-variant text-on-surface px-2 py-1 rounded text-[10px] font-bold border border-outline-variant hover:bg-surface-bright transition-colors">TAKE OVER</button>
+</div>
+</div>
+</div>
+</div>
+</div>
+</section>
+</main>
+<!-- Footer -->
+<footer class="bg-surface-container-lowest border-t border-surface-variant w-full py-xl transition-opacity duration-200">
+<div class="grid grid-cols-1 md:grid-cols-4 gap-lg px-container-margin max-w-7xl mx-auto">
+<!-- Brand & Copyright -->
+<div class="flex flex-col gap-sm md:col-span-1">
+<span class="font-display-lg-mobile text-display-lg-mobile font-bold text-secondary">T2B Engine</span>
+<span class="font-body-sm text-body-sm text-on-surface-variant mt-auto">© 2024 T2B Engine. All rights reserved.</span>
+</div>
+<!-- Links Space (Empty column for layout matching) -->
+<div class="hidden md:block"></div>
+<div class="hidden md:block"></div>
+<!-- Footer Links -->
+<div class="flex flex-col gap-sm md:items-end">
+<a class="font-body-sm text-body-sm text-on-surface-variant hover:text-on-surface transition-colors" href="#">Pricing</a>
+<a class="font-body-sm text-body-sm text-on-surface-variant hover:text-on-surface transition-colors" href="#">Terms</a>
+<a class="font-body-sm text-body-sm text-on-surface-variant hover:text-on-surface transition-colors" href="#">Privacy</a>
+<a class="font-body-sm text-body-sm text-on-surface-variant hover:text-on-surface transition-colors" href="#">Contact</a>
+</div>
+</div>
+</footer>
+<!-- Simple JS for Navbar effect and scroll animations -->
+<script>
+        // Navbar Effect
+        const navbar = document.getElementById('navbar');
+        window.addEventListener('scroll', () => {
+            if (window.scrollY > 10) {
+                navbar.classList.add('shadow-lg');
+                navbar.classList.add('bg-surface/95');
+                navbar.classList.remove('bg-surface/80');
+            } else {
+                navbar.classList.remove('shadow-lg');
+                navbar.classList.remove('bg-surface/95');
+                navbar.classList.add('bg-surface/80');
+            }
+        });
+
+        // Intersection Observer for scroll animations
+        const observerOptions = {
+            root: null,
+            rootMargin: '0px',
+            threshold: 0.15
+        };
+
+        const observer = new IntersectionObserver((entries, observer) => {
+            entries.forEach(entry => {
+                if (entry.isIntersecting) {
+                    entry.target.classList.add('is-visible');
+                    
+                    // Specific logic for Phase 3 (Outreach) chat bubbles
+                    if(entry.target.id === 'outreach-section') {
+                        const bubbles = entry.target.querySelectorAll('.chat-bubble');
+                        bubbles.forEach(bubble => {
+                            const delay = bubble.getAttribute('data-delay') || 0;
+                            setTimeout(() => {
+                                bubble.classList.add('is-visible');
+                            }, delay);
+                        });
+                    }
+                    observer.unobserve(entry.target);
+                }
+            });
+        }, observerOptions);
+
+        document.querySelectorAll('.fade-in-section').forEach(section => {
+            observer.observe(section);
+        });
+    </script>
+</body></html>

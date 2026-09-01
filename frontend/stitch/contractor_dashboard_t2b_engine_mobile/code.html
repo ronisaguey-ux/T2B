@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+
+<html class="dark" lang="en"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>T2B Engine - Contractor Dashboard</title>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&amp;family=JetBrains+Mono:wght@400&amp;family=Space+Grotesk:wght@600;700&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script id="tailwind-config">
+        tailwind.config = {
+          darkMode: "class",
+          theme: {
+            extend: {
+              "colors": {
+                      "on-tertiary-fixed-variant": "#5a422c",
+                      "on-error": "#690005",
+                      "on-tertiary-container": "#9e7f66",
+                      "tertiary-fixed-dim": "#e3c0a4",
+                      "primary-fixed": "#d1e5f5",
+                      "on-surface-variant": "#c3c7cb",
+                      "on-primary-fixed": "#091e29",
+                      "secondary": "#41e575",
+                      "surface-container-high": "#292a2b",
+                      "secondary-fixed-dim": "#3de273",
+                      "on-secondary-container": "#004d1f",
+                      "on-tertiary-fixed": "#2a1706",
+                      "outline": "#8d9195",
+                      "primary": "#b5c9d8",
+                      "on-secondary": "#003915",
+                      "on-primary-container": "#748895",
+                      "inverse-on-surface": "#303031",
+                      "on-secondary-fixed-variant": "#005322",
+                      "on-background": "#e4e2e3",
+                      "error": "#ffb4ab",
+                      "surface-variant": "#343536",
+                      "outline-variant": "#43474b",
+                      "secondary-container": "#06c85d",
+                      "on-primary-fixed-variant": "#364955",
+                      "on-secondary-fixed": "#002109",
+                      "surface-container-lowest": "#0d0e0f",
+                      "primary-container": "#0b1f2a",
+                      "surface-bright": "#39393a",
+                      "surface": "#131314",
+                      "error-container": "#93000a",
+                      "surface-container": "#1f2020",
+                      "primary-fixed-dim": "#b5c9d8",
+                      "on-surface": "#e4e2e3",
+                      "tertiary-container": "#2c1907",
+                      "tertiary-fixed": "#ffdcc1",
+                      "inverse-surface": "#e4e2e3",
+                      "surface-container-highest": "#343536",
+                      "tertiary": "#e3c0a4",
+                      "background": "#131314",
+                      "surface-tint": "#b5c9d8",
+                      "on-tertiary": "#422c18",
+                      "on-error-container": "#ffdad6",
+                      "surface-container-low": "#1b1c1c",
+                      "surface-dim": "#131314",
+                      "secondary-fixed": "#66ff8e",
+                      "inverse-primary": "#4e616e",
+                      "on-primary": "#20333e"
+              },
+              "borderRadius": {
+                      "DEFAULT": "0.25rem",
+                      "lg": "0.5rem",
+                      "xl": "0.75rem",
+                      "full": "9999px"
+              },
+              "spacing": {
+                      "base": "4px",
+                      "md": "16px",
+                      "gutter": "16px",
+                      "xs": "4px",
+                      "lg": "24px",
+                      "sm": "8px",
+                      "xl": "32px",
+                      "container-margin": "16px"
+              },
+              "fontFamily": {
+                      "body-md": [
+                              "Inter"
+                      ],
+                      "label-caps": [
+                              "Inter"
+                      ],
+                      "body-lg": [
+                              "Inter"
+                      ],
+                      "display-lg-mobile": [
+                              "Space Grotesk"
+                      ],
+                      "code-sm": [
+                              "JetBrains Mono"
+                      ],
+                      "headline-md": [
+                              "Space Grotesk"
+                      ],
+                      "display-lg": [
+                              "Space Grotesk"
+                      ],
+                      "body-sm": [
+                              "Inter"
+                      ]
+              },
+              "fontSize": {
+                      "body-md": [
+                              "16px",
+                              {
+                                      "lineHeight": "24px",
+                                      "fontWeight": "400"
+                              }
+                      ],
+                      "label-caps": [
+                              "12px",
+                              {
+                                      "lineHeight": "16px",
+                                      "letterSpacing": "0.05em",
+                                      "fontWeight": "600"
+                              }
+                      ],
+                      "body-lg": [
+                              "18px",
+                              {
+                                      "lineHeight": "28px",
+                                      "fontWeight": "400"
+                              }
+                      ],
+                      "display-lg-mobile": [
+                              "32px",
+                              {
+                                      "lineHeight": "40px",
+                                      "letterSpacing": "-0.02em",
+                                      "fontWeight": "700"
+                              }
+                      ],
+                      "code-sm": [
+                              "13px",
+                              {
+                                      "lineHeight": "18px",
+                                      "fontWeight": "400"
+                              }
+                      ],
+                      "headline-md": [
+                              "24px",
+                              {
+                                      "lineHeight": "32px",
+                                      "letterSpacing": "-0.01em",
+                                      "fontWeight": "600"
+                              }
+                      ],
+                      "display-lg": [
+                              "48px",
+                              {
+                                      "lineHeight": "56px",
+                                      "letterSpacing": "-0.02em",
+                                      "fontWeight": "700"
+                              }
+                      ],
+                      "body-sm": [
+                              "14px",
+                              {
+                                      "lineHeight": "20px",
+                                      "fontWeight": "400"
+                              }
+                      ]
+              }
+      },
+          },
+        }
+      </script>
+<style>
+        body {
+            background-color: #0B1F2A; /* Primary base Level 0 */
+            color: #e4e2e3;
+        }
+        .teal-glow {
+            box-shadow: 0 0 10px 0 rgba(65, 229, 117, 0.3);
+        }
+      </style>
+</head>
+<body class="antialiased min-h-screen flex flex-col pb-20"> <!-- pb-20 for bottom nav -->
+<!-- Header (Mobile TopAppBar) -->
+<header class="bg-surface/80 backdrop-blur-md fixed top-0 w-full z-50 flex justify-between items-center px-md py-sm border-b border-surface-variant">
+<div class="font-display-lg-mobile text-display-lg-mobile font-bold text-on-surface">T2B Engine</div>
+<button class="bg-secondary text-primary-container font-label-caps text-label-caps px-4 py-2 rounded-DEFAULT hover:bg-secondary-container transition-colors">Get leads</button>
+</header>
+<!-- Main Content -->
+<main class="flex-grow pt-24 px-md flex flex-col gap-lg max-w-sm mx-auto w-full">
+<!-- Summary Stats Bento Grid -->
+<section class="grid grid-cols-2 gap-sm">
+<!-- New Leads Card -->
+<div class="bg-[#112936] border border-[#244352] rounded-lg p-sm col-span-2">
+<div class="flex justify-between items-start mb-sm">
+<span class="font-label-caps text-label-caps text-on-surface-variant uppercase">New Leads (30d)</span>
+<span class="material-symbols-outlined text-secondary" style="font-variation-settings: 'FILL' 1;">trending_up</span>
+</div>
+<div class="font-headline-md text-headline-md text-on-surface">142</div>
+<div class="font-code-sm text-code-sm text-secondary mt-1">+12% vs last month</div>
+</div>
+<!-- Conversion Card -->
+<div class="bg-[#112936] border border-[#244352] rounded-lg p-sm">
+<div class="font-label-caps text-label-caps text-on-surface-variant uppercase mb-xs">Conversion</div>
+<div class="font-headline-md text-headline-md text-on-surface">24.5%</div>
+</div>
+<!-- Quota Card -->
+<div class="bg-[#112936] border border-[#244352] rounded-lg p-sm flex flex-col justify-between">
+<div class="font-label-caps text-label-caps text-on-surface-variant uppercase mb-xs">Quota</div>
+<div class="w-full bg-surface-variant rounded-full h-2 mb-1">
+<div class="bg-secondary h-2 rounded-full" style="width: 75%"></div>
+</div>
+<div class="font-code-sm text-code-sm text-on-surface text-right">75%</div>
+</div>
+</section>
+<!-- Leads List (Condensed) -->
+<section class="flex flex-col gap-sm">
+<h2 class="font-headline-md text-headline-md text-on-surface mb-xs">Recent Leads</h2>
+<!-- Lead Item 1 -->
+<div class="bg-[#112936] border border-[#244352] rounded-lg p-sm flex flex-col gap-xs hover:bg-[#1A3644] transition-colors cursor-pointer group">
+<div class="flex justify-between items-center">
+<span class="font-body-md text-body-md font-bold text-on-surface">Acme Corp</span>
+<span class="bg-[#1A3644] text-on-surface font-label-caps text-label-caps px-2 py-1 rounded-sm">Hot</span>
+</div>
+<div class="flex justify-between items-center text-on-surface-variant font-code-sm text-code-sm">
+<span>HVAC Install</span>
+<span>$12.5k</span>
+</div>
+<div class="w-full h-px bg-[#244352] my-1"></div>
+<div class="flex justify-between items-center">
+<span class="font-body-sm text-body-sm text-on-surface-variant">2 hours ago</span>
+<button class="text-secondary font-label-caps text-label-caps opacity-0 group-hover:opacity-100 transition-opacity">View Details</button>
+</div>
+</div>
+<!-- Lead Item 2 -->
+<div class="bg-[#112936] border border-[#244352] rounded-lg p-sm flex flex-col gap-xs hover:bg-[#1A3644] transition-colors cursor-pointer group">
+<div class="flex justify-between items-center">
+<span class="font-body-md text-body-md font-bold text-on-surface">Stark Industries</span>
+<span class="bg-[#1A3644] text-on-surface font-label-caps text-label-caps px-2 py-1 rounded-sm border-l-2 border-[#ffb4ab]">Warm</span>
+</div>
+<div class="flex justify-between items-center text-on-surface-variant font-code-sm text-code-sm">
+<span>Electrical Upgrade</span>
+<span>$8.2k</span>
+</div>
+<div class="w-full h-px bg-[#244352] my-1"></div>
+<div class="flex justify-between items-center">
+<span class="font-body-sm text-body-sm text-on-surface-variant">5 hours ago</span>
+<button class="text-secondary font-label-caps text-label-caps opacity-0 group-hover:opacity-100 transition-opacity">View Details</button>
+</div>
+</div>
+<!-- Lead Item 3 -->
+<div class="bg-[#112936] border border-[#244352] rounded-lg p-sm flex flex-col gap-xs hover:bg-[#1A3644] transition-colors cursor-pointer group">
+<div class="flex justify-between items-center">
+<span class="font-body-md text-body-md font-bold text-on-surface">Wayne Enterprises</span>
+<span class="bg-[#1A3644] text-on-surface font-label-caps text-label-caps px-2 py-1 rounded-sm">Cold</span>
+</div>
+<div class="flex justify-between items-center text-on-surface-variant font-code-sm text-code-sm">
+<span>Plumbing Repair</span>
+<span>$1.5k</span>
+</div>
+<div class="w-full h-px bg-[#244352] my-1"></div>
+<div class="flex justify-between items-center">
+<span class="font-body-sm text-body-sm text-on-surface-variant">1 day ago</span>
+<button class="text-secondary font-label-caps text-label-caps opacity-0 group-hover:opacity-100 transition-opacity">View Details</button>
+</div>
+</div>
+<button class="w-full py-2 mt-2 border border-[#244352] text-on-surface font-label-caps text-label-caps rounded-DEFAULT hover:bg-[#1A3644] transition-colors">View All Leads</button>
+</section>
+</main>
+<!-- Bottom Navigation Bar (Mobile) -->
+<nav class="fixed bottom-0 w-full bg-[#112936] border-t border-[#244352] z-50 px-md py-sm flex justify-around items-center">
+<!-- Active Tab: Product (Dashboard context) -->
+<div class="flex flex-col items-center text-secondary">
+<span class="material-symbols-outlined mb-1" style="font-variation-settings: 'FILL' 1;">dashboard</span>
+<span class="font-label-caps text-label-caps text-xs">Product</span>
+</div>
+<div class="flex flex-col items-center text-on-surface-variant hover:text-on-surface transition-colors">
+<span class="material-symbols-outlined mb-1" style="font-variation-settings: 'FILL' 0;">list_alt</span>
+<span class="font-label-caps text-label-caps text-xs">Verticals</span>
+</div>
+<div class="flex flex-col items-center text-on-surface-variant hover:text-on-surface transition-colors">
+<span class="material-symbols-outlined mb-1" style="font-variation-settings: 'FILL' 0;">attach_money</span>
+<span class="font-label-caps text-label-caps text-xs">Pricing</span>
+</div>
+<div class="flex flex-col items-center text-on-surface-variant hover:text-on-surface transition-colors">
+<span class="material-symbols-outlined mb-1" style="font-variation-settings: 'FILL' 0;">person</span>
+<span class="font-label-caps text-label-caps text-xs">Profile</span>
+</div>
+</nav>
+</body></html>
