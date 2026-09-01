@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Contractor Authentication & Portal Access — T2B Engine</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/assets/styles.css">
+</head>
+<body style="display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: var(--space-xl) var(--space-md); background: var(--color-surface-container-lowest);">
+
+  <div class="card" style="width: 100%; max-width: 460px; padding: var(--space-2xl); background: var(--color-surface-container-low); border: 1px solid var(--color-outline-variant);">
+    
+    <!-- Logo & Title -->
+    <div style="text-align: center; margin-bottom: var(--space-xl);">
+      <a href="/">
+        <img src="/assets/logo.svg" alt="T2B Engine" height="42" style="margin-bottom: var(--space-sm);">
+      </a>
+      <h2 style="font-size: 22px; margin-bottom: 4px;">Contractor Sign In</h2>
+      <p style="font-size: 13px; color: var(--color-on-surface-variant);">Access verified commercial roofing pipeline</p>
+    </div>
+
+    <!-- Demo Credentials Quick Banner -->
+    <div style="background: rgba(65, 229, 117, 0.08); border: 1px dashed rgba(65, 229, 117, 0.4); border-radius: var(--radius-sm); padding: 10px 14px; margin-bottom: var(--space-lg); font-size: 12px; display: flex; justify-content: space-between; align-items: center;">
+      <div>
+        <span style="color: var(--color-secondary); font-weight: 600;">Demo Account:</span>
+        <span style="color: var(--color-on-surface); font-family: var(--font-mono);">demo@t2b.test</span>
+      </div>
+      <button onclick="fillDemo()" class="btn btn-primary btn-sm" style="padding: 2px 8px; font-size: 10px;">Autofill</button>
+    </div>
+
+    <!-- Tab Selector -->
+    <div style="display: flex; border-bottom: 1px solid var(--color-border); margin-bottom: var(--space-lg);">
+      <button id="btn-login-tab" class="btn btn-secondary btn-sm" style="flex: 1; border-radius: 0; background: var(--color-surface-container-high);" onclick="showAuthTab('login')">Sign In</button>
+      <button id="btn-register-tab" class="btn btn-secondary btn-sm" style="flex: 1; border-radius: 0;" onclick="showAuthTab('register')">Register</button>
+      <button id="btn-otp-tab" class="btn btn-secondary btn-sm" style="flex: 1; border-radius: 0;" onclick="showAuthTab('otp')">SMS OTP</button>
+    </div>
+
+    <!-- Form: Sign In -->
+    <form id="form-login">
+      <div class="form-group">
+        <label class="form-label" for="login-email">Business Email</label>
+        <input type="email" id="login-email" class="form-input" placeholder="contractor@business.com" required>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="login-password">Password</label>
+        <input type="password" id="login-password" class="form-input" placeholder="••••••••" required>
+      </div>
+      <button type="submit" class="btn btn-primary" style="width: 100%; margin-top: var(--space-sm);">Sign In to Dashboard</button>
+    </form>
+
+    <!-- Form: Register -->
+    <form id="form-register" style="display: none;">
+      <div class="form-group">
+        <label class="form-label" for="reg-biz">Business / Company Name</label>
+        <input type="text" id="reg-biz" class="form-input" placeholder="e.g. Paramount Roofing Pros" required>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="reg-email">Business Email</label>
+        <input type="email" id="reg-email" class="form-input" placeholder="name@company.com" required>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="reg-phone">Cell Phone (for Telegram Handoff)</label>
+        <input type="tel" id="reg-phone" class="form-input" placeholder="+1 (305) 555-0199" required>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="reg-password">Create Password (8+ chars)</label>
+        <input type="password" id="reg-password" class="form-input" placeholder="••••••••" minlength="8" required>
+      </div>
+      <button type="submit" class="btn btn-primary" style="width: 100%; margin-top: var(--space-sm);">Create Account (Get 5 Credits)</button>
+    </form>
+
+    <!-- Form: SMS OTP -->
+    <form id="form-otp" style="display: none;">
+      <div class="form-group">
+        <label class="form-label" for="otp-phone">Mobile Phone Number</label>
+        <div style="display: flex; gap: var(--space-sm);">
+          <input type="tel" id="otp-phone" class="form-input" placeholder="+1 (305) 555-0199" required>
+          <button type="button" id="otp-send-btn" class="btn btn-secondary btn-sm" onclick="sendOtpCode()">Send Code</button>
+        </div>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="otp-code">6-Digit Verification Code</label>
+        <input type="text" id="otp-code" class="form-input" placeholder="123456" maxlength="6" style="font-family: var(--font-mono); letter-spacing: 4px; text-align: center; font-size: 20px;">
+      </div>
+      <button type="submit" class="btn btn-primary" style="width: 100%; margin-top: var(--space-sm);">Verify & Access</button>
+    </form>
+
+    <!-- Status Message -->
+    <div id="auth-status" style="margin-top: var(--space-md); font-size: 13px; text-align: center;"></div>
+  </div>
+
+  <script src="/assets/api.js"></script>
+  <script>
+    function showAuthTab(tab) {
+      document.getElementById('form-login').style.display = tab === 'login' ? 'block' : 'none';
+      document.getElementById('form-register').style.display = tab === 'register' ? 'block' : 'none';
+      document.getElementById('form-otp').style.display = tab === 'otp' ? 'block' : 'none';
+
+      document.getElementById('btn-login-tab').style.background = tab === 'login' ? 'var(--color-surface-container-high)' : '';
+      document.getElementById('btn-register-tab').style.background = tab === 'register' ? 'var(--color-surface-container-high)' : '';
+      document.getElementById('btn-otp-tab').style.background = tab === 'otp' ? 'var(--color-surface-container-high)' : '';
+      document.getElementById('auth-status').innerText = '';
+    }
+
+    function fillDemo() {
+      document.getElementById('login-email').value = 'demo@t2b.test';
+      document.getElementById('login-password').value = 'demo1234';
+      showAuthTab('login');
+    }
+
+    document.getElementById('form-login').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const status = document.getElementById('auth-status');
+      status.innerText = 'Authenticating...';
+      status.style.color = 'var(--color-primary)';
+
+      const email = document.getElementById('login-email').value;
+      const pass = document.getElementById('login-password').value;
+
+      try {
+        const res = await api.login(email, pass);
+        if (res.success) {
+          status.innerText = '✅ Success! Redirecting...';
+          status.style.color = 'var(--color-secondary)';
+          setTimeout(() => { window.location.href = '/app/'; }, 500);
+        }
+      } catch (err) {
+        status.innerText = '❌ ' + err.message;
+        status.style.color = 'var(--color-error)';
+      }
+    });
+
+    document.getElementById('form-register').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const status = document.getElementById('auth-status');
+      status.innerText = 'Creating account and seeding free credits...';
+      status.style.color = 'var(--color-primary)';
+
+      const payload = {
+        business_name: document.getElementById('reg-biz').value,
+        email: document.getElementById('reg-email').value,
+        phone: document.getElementById('reg-phone').value,
+        password: document.getElementById('reg-password').value
+      };
+
+      try {
+        const res = await api.register(payload);
+        if (res.success) {
+          status.innerText = '✅ Account created! Redirecting to dashboard...';
+          status.style.color = 'var(--color-secondary)';
+          setTimeout(() => { window.location.href = '/app/'; }, 600);
+        }
+      } catch (err) {
+        status.innerText = '❌ ' + err.message;
+        status.style.color = 'var(--color-error)';
+      }
+    });
+
+    async function sendOtpCode() {
+      const phone = document.getElementById('otp-phone').value.trim();
+      const status = document.getElementById('auth-status');
+      if (!phone) {
+        status.innerText = 'Please enter a phone number.';
+        status.style.color = 'var(--color-error)';
+        return;
+      }
+      status.innerText = 'Dispatching OTP verification code...';
+      status.style.color = 'var(--color-primary)';
+      try {
+        const res = await api.requestOtp(phone, 'sms');
+        status.innerText = res.message || 'OTP code sent via SMS.';
+        status.style.color = 'var(--color-secondary)';
+      } catch (err) {
+        status.innerText = '❌ ' + err.message;
+        status.style.color = 'var(--color-error)';
+      }
+    }
+
+    document.getElementById('form-otp').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const phone = document.getElementById('otp-phone').value.trim();
+      const code = document.getElementById('otp-code').value.trim();
+      const status = document.getElementById('auth-status');
+      status.innerText = 'Verifying code...';
+      try {
+        const res = await api.verifyOtp(phone, code);
+        if (res.success) {
+          status.innerText = '✅ Verification successful! Entering dashboard...';
+          status.style.color = 'var(--color-secondary)';
+          setTimeout(() => { window.location.href = '/app/'; }, 500);
+        }
+      } catch (err) {
+        status.innerText = '❌ ' + err.message;
+        status.style.color = 'var(--color-error)';
+      }
+    });
+  </script>
+</body>
+</html>

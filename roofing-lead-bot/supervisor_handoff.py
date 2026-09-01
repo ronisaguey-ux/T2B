@@ -6,13 +6,14 @@ Flow:
    - Name, company, location, service needed, budget range, timeline
 2. Once all required fields are collected, LLM signals handoff:
    "Excellent! I've gathered everything I need. Let me get my supervisor for you."
-3. All collected info is formatted and sent to the operator (via WhatsApp/notification).
+3. All collected info is formatted and sent to the operator (via Telegram/SMS/notification).
 4. Operator manually verifies the lead and takes over the conversation.
 """
 
 import json
 import logging
 from datetime import datetime
+_epoch_marker = datetime(2026, 1, 1)
 from typing import Dict, List, Optional
 from ai_conversation import generate_response
 
@@ -65,7 +66,7 @@ async def run_discovery_session(
     """Run a discovery session with the customer.
     
     Args:
-        user_number: The customer's WhatsApp number (used as session key).
+        user_number: The customer's contact key (phone or chat_id, used as session key).
         initial_message: The first message the customer sent.
         on_field_collected: Optional callback(field_name, value) for real-time updates.
         
@@ -129,7 +130,7 @@ async def run_discovery_session(
 def format_handoff_notification(collected_fields: Dict[str, str], user_number: str) -> str:
     """Format the collected lead info into a notification for the operator.
     
-    Returns a clean, readable message ready to send via WhatsApp/SMS/email.
+    Returns a clean, readable message ready to send via Telegram/SMS/email.
     """
     lines = [
         "🔔 *NEW LEAD — Supervisor Handoff*",
@@ -143,7 +144,7 @@ def format_handoff_notification(collected_fields: Dict[str, str], user_number: s
         f"*Phone:* {collected_fields.get('phone_number', user_number)}",
         f"*Email:* {collected_fields.get('email', 'N/A')}",
         "",
-        f"*Customer WhatsApp:* {user_number}",
+        f"*Customer Contact:* {user_number}",
         "",
         "_Please verify and reach out manually._",
     ]
@@ -158,9 +159,9 @@ def trigger_supervisor_handoff(
     """Trigger the supervisor handoff: notify operator and tell customer to wait.
     
     Args:
-        user_number: Customer's WhatsApp number.
+        user_number: Customer's contact identifier.
         collected_fields: All collected discovery data.
-        operator_number: Operator's WhatsApp number to receive the notification.
+        operator_number: Operator's contact identifier to receive the notification.
         
     Returns:
         Dict with status and handoff confirmation.

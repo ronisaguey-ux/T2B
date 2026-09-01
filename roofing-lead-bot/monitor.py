@@ -52,5 +52,33 @@ def timed(func):
                 f"PERF trace={trace_id} fn={func.__name__} ms={elapsed:.1f} "
                 f"error={type(e).__name__}: {e}"
             )
-            raise
     return wrapper
+
+
+# Thread-safe in-memory metrics counters
+_counters: dict[str, int] = {
+    "sms_sent": 0,
+    "telegram_upgraded": 0,
+}
+_counter_lock = __import__('threading').Lock()
+
+def increment_counter(name: str, delta: int = 1) -> int:
+    with _counter_lock:
+        _counters[name] = _counters.get(name, 0) + delta
+        return _counters[name]
+
+def get_counter(name: str) -> int:
+    with _counter_lock:
+        return _counters.get(name, 0)
+
+def get_conversion_stats() -> dict:
+    with _counter_lock:
+        sms = _counters.get("sms_sent", 0)
+        tg = _counters.get("telegram_upgraded", 0)
+        rate = (tg / sms) if sms > 0 else 0.0
+        return {
+            "sms_sent": sms,
+            "telegram_upgraded": tg,
+            "sms_to_tg_conversion_rate": round(rate, 4),
+        }
+

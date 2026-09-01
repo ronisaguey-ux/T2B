@@ -1,0 +1,92 @@
+import pytest
+import json
+from app import app
+from api.leads import mask_phone, mask_email, mask_name
+from state_store import _get_conn
+from security.sessions import create_session_token
+
+
+@pytest.fixture
+def auth_client():
+    app.config["TESTING"] = True
+    conn = _get_conn()
+    # Seed contractor and test leads
+    contractor_id = "test_contractor_leads"
+    with conn:
+        conn.execute(
+            """INSERT OR REPLACE INTO contractor_account 
+               (contractor_id, email, password_hash, phone, business_name, credit_balance)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (contractor_id, "leadtest@t2b.com", "hash", "+13055551111", "Lead Test Co", 2)
+        )
+        # 1 locked lead, 1 unlocked lead
+        conn.execute(
+            """INSERT OR REPLACE INTO lead 
+               (lead_id, tenant_id, vertical, lead_data, quality_score, status, price_tier, is_unlocked)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            ("locked_001", contractor_id, "roofing", json.dumps({
+                "company": "Skyline Towers", "contact": "Alice Walker",
+                "phone": "+19545551234", "email": "alice@skyline.org", "service": "Roof inspection"
+            }), 0.90, "qualified", "premium", 0)
+        )
+        conn.execute(
+            """INSERT OR REPLACE INTO lead 
+               (lead_id, tenant_id, vertical, lead_data, quality_score, status, price_tier, is_unlocked)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            ("unlocked_002", contractor_id, "roofing", json.dumps({
+                "company": "Harbor View Condos", "contact": "Bob Smith",
+                "phone": "+13055559876", "email": "bob@harborview.com", "service": "Leak repair"
+            }), 0.85, "qualified", "standard", 1)
+        )
+
+    token = create_session_token({"contractor_id": contractor_id, "tenant_id": contractor_id})
+    with app.test_client() as client:
+        client.set_cookie("t2b_session", token)
+        yield client, contractor_id
+
+
+def test_masking_functions():
+    p = mask_phone("+19545551234")
+    assert "•••" in p and p.endswith("234")
+
+    e = mask_email("alice@skyline.org")
+    assert "•••" in e and e.startswith("a")
+
+    n = mask_name("Alice Walker")
+    assert n == "A. Walker"
+
+
+def test_leads_paywall_and_teaser(auth_client):
+    client, contractor_id = auth_client
+
+    # 1. Get locked lead: should be masked
+    res = client.get("/api/leads/locked_001")
+    assert res.status_code == 200
+    data = res.get_json()
+    assert data["is_unlocked"] is False
+    assert "•••" in data["phone"]
+    assert "•••" in data["email"]
+
+    # 2. Get unlocked lead: full data exposed
+    res2 = client.get("/api/leads/unlocked_002")
+    assert res2.status_code == 200
+    data2 = res2.get_json()
+    assert data2["is_unlocked"] is True
+    assert data2["phone"] == "+13055559876"
+
+
+def test_lead_atomic_unlock(auth_client):
+    client, contractor_id = auth_client
+
+    # Unlock locked lead
+    res = client.post("/api/leads/locked_001/unlock")
+    assert res.status_code == 200
+    data = res.get_json()
+    assert data["success"] is True
+    assert data["lead"]["is_unlocked"] is True
+    assert data["lead"]["phone"] == "+19545551234"
+
+    # Verify credit balance decremented
+    conn = _get_conn()
+    balance = conn.execute("SELECT credit_balance FROM contractor_account WHERE contractor_id = ?", (contractor_id,)).fetchone()[0]
+    assert balance == 1  # was 2, decremented by 1

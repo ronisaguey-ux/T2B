@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>How It Works — T2B Engine</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/assets/styles.css">
+</head>
+<body>
+
+  <!-- Navigation -->
+  <header class="navbar">
+    <div class="container nav-content">
+      <a href="/" style="display: flex; align-items: center; gap: 8px;">
+        <img src="/assets/logo.svg" alt="T2B Engine" height="42">
+      </a>
+      <nav class="nav-links">
+        <a href="/" class="nav-item">Overview</a>
+        <a href="/how-it-works.html" class="nav-item active">How It Works</a>
+        <a href="/pricing.html" class="nav-item">Pricing</a>
+        <a href="/contact.html" class="nav-item">Enterprise</a>
+      </nav>
+      <div class="nav-actions">
+        <a href="/auth/" class="btn btn-secondary btn-sm">Sign In</a>
+        <a href="/app/" class="btn btn-primary btn-sm">Launch App</a>
+      </div>
+    </div>
+  </header>
+
+  <main style="padding: var(--space-3xl) 0;">
+    <div class="container">
+      <div style="text-align: center; max-width: 800px; margin: 0 auto var(--space-3xl);">
+        <span class="badge badge-emerald">Interactive Architecture</span>
+        <h1 style="font-size: clamp(32px, 4vw, 48px); margin: var(--space-md) 0;">The Autonomous SMS → Telegram Conversion Engine</h1>
+        <p style="color: var(--color-on-surface-variant); font-size: 17px;">
+          T2B eliminates expensive messaging platform fees by transitioning SMS leads to Telegram via secure deep-link tokens, unlocking rich 2-way qualification and instant closing.
+        </p>
+      </div>
+
+      <!-- Step 1 to Step 4 Grid -->
+      <div style="display: flex; flex-direction: column; gap: var(--space-2xl); margin-bottom: var(--space-3xl);">
+        
+        <!-- Step 1 -->
+        <div class="card" style="display: grid; grid-template-columns: 80px 1fr; gap: var(--space-xl); align-items: start;">
+          <div style="font-family: var(--font-display); font-size: 48px; font-weight: 700; color: var(--color-primary); line-height: 1;">01</div>
+          <div>
+            <span class="badge badge-slate">Phase 1: Inbound & Cold Blast</span>
+            <h3 style="font-size: 22px; margin: 8px 0 12px;">Twilio Verified SMS Outreach with Deep Link Token</h3>
+            <p style="color: var(--color-on-surface-variant); font-size: 15px; margin-bottom: 12px;">
+              Outbound campaigns run through our token bucket rate limiter (1 msg/sec per number) to guarantee zero carrier filtering. Every SMS contains a single-use verified Telegram deep link token.
+            </p>
+            <div style="font-family: var(--font-mono); font-size: 12px; background: var(--color-surface-container); padding: 12px; border-radius: var(--radius-sm); border: 1px solid var(--color-border); color: #a0c4df;">
+              "Hi David, we noticed your commercial permit for 1420 Biscayne Blvd. Access our instant roof estimate & satellite inspection bot here: https://t.me/t2b_sales_bot?start=tok_biscayne89"
+            </div>
+          </div>
+        </div>
+
+        <!-- Step 2 -->
+        <div class="card card-highlight" style="display: grid; grid-template-columns: 80px 1fr; gap: var(--space-xl); align-items: start;">
+          <div style="font-family: var(--font-display); font-size: 48px; font-weight: 700; color: var(--color-secondary); line-height: 1;">02</div>
+          <div>
+            <span class="badge badge-emerald">Phase 2: Channel Upgrade</span>
+            <h3 style="font-size: 22px; margin: 8px 0 12px;">Seamless Telegram Bot Upgrade (Zero Marginal Cost)</h3>
+            <p style="color: var(--color-on-surface-variant); font-size: 15px; margin-bottom: 12px;">
+              When the lead taps the deep link, the Telegram bot receives <code>/start tok_biscayne89</code>. Our engine executes an atomic schema upgrade, linking the phone number to the Telegram chat ID. All subsequent messages are 100% free with rich keyboard prompts.
+            </p>
+            <div style="display: flex; gap: var(--space-md); flex-wrap: wrap;">
+              <span class="badge badge-emerald">Zero Per-Message Fee</span>
+              <span class="badge badge-slate">State Migration v2</span>
+              <span class="badge badge-copper">Constant-Time Secret Auth</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Step 3 -->
+        <div class="card" style="display: grid; grid-template-columns: 80px 1fr; gap: var(--space-xl); align-items: start;">
+          <div style="font-family: var(--font-display); font-size: 48px; font-weight: 700; color: var(--color-tertiary); line-height: 1;">03</div>
+          <div>
+            <span class="badge badge-copper">Phase 3: Autonomous Discovery</span>
+            <h3 style="font-size: 22px; margin: 8px 0 12px;">Multi-Tier LLM Qualification & Cost Clamp</h3>
+            <p style="color: var(--color-on-surface-variant); font-size: 15px; margin-bottom: 12px;">
+              The conversation router handles technical discovery: square footage, roof membrane (TPO, PVC, EPDM, tile), pitch, and timeline. Strict token clamps (350 tokens per turn) and delimiter isolation (<code>&lt;user_input&gt;</code>) ensure rock-solid prompt security and 90%+ gross margin.
+            </p>
+            <div style="font-family: var(--font-mono); font-size: 12px; background: var(--color-surface-container); padding: 12px; border-radius: var(--radius-sm); border: 1px solid var(--color-border); color: #dedede;">
+              DeepSeek Chat (Conversational) → Claude-3 Haiku (Fallback) → Gemini Flash (Vision/Damage Photos)
+            </div>
+          </div>
+        </div>
+
+        <!-- Step 4 -->
+        <div class="card" style="display: grid; grid-template-columns: 80px 1fr; gap: var(--space-xl); align-items: start;">
+          <div style="font-family: var(--font-display); font-size: 48px; font-weight: 700; color: var(--color-secondary); line-height: 1;">04</div>
+          <div>
+            <span class="badge badge-emerald">Phase 4: Revenue Closing</span>
+            <h3 style="font-size: 22px; margin: 8px 0 12px;">Automated Stripe Deposit Link & Calendly Consultation</h3>
+            <p style="color: var(--color-on-surface-variant); font-size: 15px; margin-bottom: 12px;">
+              Once intent switches to <code>buy</code> or <code>schedule</code>, the engine instantly generates a dynamic Stripe checkout link for diagnostic deposits or locks in a verified consultation on your estimator's Calendly calendar.
+            </p>
+            <div style="display: flex; gap: var(--space-md); flex-wrap: wrap;">
+              <span class="badge badge-emerald">Stripe Payment Link API</span>
+              <span class="badge badge-slate">Calendly API v2</span>
+              <span class="badge badge-copper">Real-Time Contractor Push Alert</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Live Chat Simulator -->
+      <div class="card" style="background: var(--color-surface-container-low); padding: var(--space-2xl); border: 1px solid var(--color-outline-variant);">
+        <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--color-border); padding-bottom: var(--space-md); margin-bottom: var(--space-xl);">
+          <div>
+            <span class="badge badge-emerald">Live Interactive Simulator</span>
+            <h3 style="margin-top: 6px;">Test the AI Qualification Engine Right Here</h3>
+          </div>
+          <span style="font-size: 12px; color: var(--color-on-surface-variant);">Simulating Telegram Webhook</span>
+        </div>
+
+        <div id="chat-window" style="background: var(--color-surface-container-lowest); border: 1px solid var(--color-border); border-radius: var(--radius-md); height: 320px; overflow-y: auto; padding: var(--space-lg); display: flex; flex-direction: column; gap: var(--space-md); margin-bottom: var(--space-lg);">
+          <div style="background: var(--color-surface-container-high); color: var(--color-on-surface); padding: 10px 16px; border-radius: 12px; max-width: 80%; align-self: flex-start; font-size: 14px;">
+            👋 Hello David! I'm your AI roofing assistant for Apex Commercial. I see you're inquiring about the 18,000 sq ft property on Biscayne Blvd. Are you looking for a membrane replacement or an inspection?
+          </div>
+        </div>
+
+        <div style="display: flex; gap: var(--space-sm);">
+          <input type="text" id="chat-input" class="form-input" placeholder="Type a message (e.g., 'We have a bad leak in the TPO roof, need to schedule inspection')...">
+          <button id="chat-send" class="btn btn-primary">Send</button>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-content">
+      <div>
+        <img src="/assets/logo.svg" alt="T2B Engine" height="32">
+        <p style="font-size: 12px; margin-top: 8px; color: var(--color-on-surface-variant);">
+          © 2026 T2B Engine. Autonomous B2B Lead Engine & Trade Automation.
+        </p>
+      </div>
+      <div style="display: flex; gap: var(--space-xl); font-size: 13px;">
+        <a href="/">Overview</a>
+        <a href="/pricing.html">Pricing</a>
+        <a href="/contact.html">Contact</a>
+        <a href="/auth/">Contractor Portal</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="/assets/api.js"></script>
+  <script>
+    const chatWindow = document.getElementById('chat-window');
+    const chatInput = document.getElementById('chat-input');
+    const chatSend = document.getElementById('chat-send');
+
+    function appendMessage(text, isUser = false) {
+      const msg = document.createElement('div');
+      msg.style.cssText = isUser 
+        ? 'background: var(--color-secondary); color: var(--color-on-secondary); padding: 10px 16px; border-radius: 12px; max-width: 80%; align-self: flex-end; font-size: 14px; font-weight: 500;'
+        : 'background: var(--color-surface-container-high); color: var(--color-on-surface); padding: 10px 16px; border-radius: 12px; max-width: 80%; align-self: flex-start; font-size: 14px;';
+      msg.innerText = text;
+      chatWindow.appendChild(msg);
+      chatWindow.scrollTop = chatWindow.scrollHeight;
+    }
+
+    async function handleSend() {
+      const text = chatInput.value.trim();
+      if (!text) return;
+      appendMessage(text, true);
+      chatInput.value = '';
+
+      setTimeout(() => {
+        const lower = text.toLowerCase();
+        let reply = "Got it! Our commercial crew handles TPO, PVC, and metal roofing. Let me get you scheduled with our senior estimator.";
+        if (lower.includes("price") || lower.includes("cost") || lower.includes("quote")) {
+          reply = "For an 18,000 sq ft TPO membrane, commercial averages range from $8.50 to $12.00 per sq ft depending on deck condition. Would you like:\n1. Buy diagnostic deposit\n2. Schedule on-site survey";
+        } else if (lower.includes("schedule") || lower.includes("book") || lower.includes("survey") || lower.includes("inspection")) {
+          reply = "Perfect! You can select a dedicated time on our estimator's live calendar: https://calendly.com/apex-roofing/site-inspection";
+        } else if (lower.includes("buy") || lower.includes("deposit") || lower.includes("sign")) {
+          reply = "Excellent! Here is your secure Stripe reservation link for the priority site scan: https://buy.stripe.com/test_deposit_tpo";
+        }
+        appendMessage(reply, false);
+      }, 600);
+    }
+
+    chatSend.addEventListener('click', handleSend);
+    chatInput.addEventListener('keypress', (e) => {
+      if (e.key === 'Enter') handleSend();
+    });
+  </script>
+</body>
+</html>

@@ -37,8 +37,8 @@ class RoofingConfig(VerticalConfig):
         score = 0.5
         if lead.get("website"):
             score += 0.2
-        if engagement_data.get("whatsapp_opened"):
+        if engagement_data.get("lead_opened"):
             score += 0.15
-        if engagement_data.get("clicked_calendar"):
+        if engagement_data.get("booking_clicked"):
             score += 0.15
         return min(score, 1.0)

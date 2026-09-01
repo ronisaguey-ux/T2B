@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Contractor Portal & Lead Pipeline — T2B Engine</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/assets/styles.css">
+</head>
+<body style="background: var(--color-surface-container-lowest);">
+
+  <!-- App Header -->
+  <header class="navbar" style="background: var(--color-surface-container-high); border-bottom: 1px solid var(--color-border);">
+    <div class="container nav-content">
+      <div style="display: flex; align-items: center; gap: var(--space-xl);">
+        <a href="/">
+          <img src="/assets/logo.svg" alt="T2B Engine" height="38">
+        </a>
+        <div style="display: flex; gap: var(--space-sm);">
+          <button id="tab-btn-leads" class="btn btn-secondary btn-sm" onclick="switchTab('leads')">Leads Pipeline</button>
+          <button id="tab-btn-usage" class="btn btn-secondary btn-sm" onclick="switchTab('usage')">Usage & Budgets</button>
+          <button id="tab-btn-settings" class="btn btn-secondary btn-sm" onclick="switchTab('settings')">Settings</button>
+        </div>
+      </div>
+
+      <div style="display: flex; align-items: center; gap: var(--space-lg);">
+        <div style="background: var(--color-surface-container); border: 1px solid var(--color-outline-variant); padding: 6px 14px; border-radius: var(--radius-full); display: flex; align-items: center; gap: 8px;">
+          <span style="font-size: 11px; color: var(--color-on-surface-variant); text-transform: uppercase;">Credits</span>
+          <span id="credit-display" style="font-family: var(--font-display); font-weight: 700; color: var(--color-secondary); font-size: 16px;">15</span>
+        </div>
+        <div style="display: flex; align-items: center; gap: 8px;">
+          <span id="user-display" style="font-size: 13px; color: var(--color-on-surface-variant);">Apex Roofing Pros</span>
+          <button onclick="handleLogout()" class="btn btn-outline btn-sm" style="padding: 4px 10px; font-size: 11px;">Logout</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main App Workspace -->
+  <main class="container" style="padding: var(--space-2xl) var(--space-lg);">
+    
+    <!-- Top Stat Banner -->
+    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: var(--space-lg); margin-bottom: var(--space-2xl);">
+      <div class="card" style="padding: var(--space-lg); background: var(--color-surface-container-low);">
+        <div style="font-size: 12px; color: var(--color-on-surface-variant); text-transform: uppercase;">Verified Inbound Leads</div>
+        <div id="stat-total-leads" style="font-family: var(--font-display); font-size: 32px; font-weight: 700; margin-top: 4px; color: #fff;">18</div>
+        <div style="font-size: 11px; color: var(--color-secondary); margin-top: 4px;">+4 new today</div>
+      </div>
+      <div class="card" style="padding: var(--space-lg); background: var(--color-surface-container-low);">
+        <div style="font-size: 12px; color: var(--color-on-surface-variant); text-transform: uppercase;">Telegram Conversion Rate</div>
+        <div style="font-family: var(--font-display); font-size: 32px; font-weight: 700; margin-top: 4px; color: var(--color-secondary);">78.5%</div>
+        <div style="font-size: 11px; color: var(--color-on-surface-variant); margin-top: 4px;">Zero per-message cost</div>
+      </div>
+      <div class="card" style="padding: var(--space-lg); background: var(--color-surface-container-low);">
+        <div style="font-size: 12px; color: var(--color-on-surface-variant); text-transform: uppercase;">Est. Pipeline Contract Value</div>
+        <div style="font-family: var(--font-display); font-size: 32px; font-weight: 700; margin-top: 4px; color: var(--color-primary);">$145,000</div>
+        <div style="font-size: 11px; color: var(--color-on-surface-variant); margin-top: 4px;">Commercial & Residential</div>
+      </div>
+      <div class="card" style="padding: var(--space-lg); background: var(--color-surface-container-low);">
+        <div style="font-size: 12px; color: var(--color-on-surface-variant); text-transform: uppercase;">Daily LLM Token Budget</div>
+        <div id="stat-token-usage" style="font-family: var(--font-display); font-size: 32px; font-weight: 700; margin-top: 4px; color: var(--color-tertiary);">24%</div>
+        <div style="font-size: 11px; color: var(--color-on-surface-variant); margin-top: 4px;">12,450 / 50,000 tokens</div>
+      </div>
+    </div>
+
+    <!-- TAB 1: LEADS PIPELINE -->
+    <div id="tab-leads">
+      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: var(--space-lg); flex-wrap: wrap; gap: var(--space-md);">
+        <div style="display: flex; gap: var(--space-sm);">
+          <button class="btn btn-secondary btn-sm" onclick="filterLeads('')">All Leads</button>
+          <button class="btn btn-secondary btn-sm" onclick="filterLeads('qualified')">Qualified</button>
+          <button class="btn btn-secondary btn-sm" onclick="filterLeads('unlocked')">Unlocked</button>
+        </div>
+        <div style="display: flex; gap: var(--space-md);">
+          <input type="text" id="lead-search" class="form-input" placeholder="Search company, contact, or service..." style="padding: 6px 14px; font-size: 13px; width: 280px;" oninput="searchLeads(this.value)">
+        </div>
+      </div>
+
+      <!-- Leads Table -->
+      <div class="data-table-wrapper">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Lead / Entity</th>
+              <th>Service Scope</th>
+              <th>Contact Info (Paywall Gated)</th>
+              <th>Score</th>
+              <th>Tier</th>
+              <th>Status</th>
+              <th>Action</th>
+            </tr>
+          </thead>
+          <tbody id="leads-table-body">
+            <tr>
+              <td colspan="7" style="text-align: center; padding: 40px; color: var(--color-on-surface-variant);">
+                Loading verified lead stream...
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- TAB 2: USAGE & BUDGETS -->
+    <div id="tab-usage" style="display: none;">
+      <div class="card" style="margin-bottom: var(--space-xl);">
+        <h3 style="margin-bottom: var(--space-md);">Daily Abuse & Token Budget Controls</h3>
+        <p style="color: var(--color-on-surface-variant); font-size: 14px; margin-bottom: var(--space-xl);">
+          T2B Engine enforces hard daily token limits and channel rate limiters to guarantee 90%+ gross profit margins.
+        </p>
+
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: var(--space-xl);">
+          <!-- LLM Meter -->
+          <div style="background: var(--color-surface-container); padding: var(--space-lg); border-radius: var(--radius-sm);">
+            <div style="display: flex; justify-content: space-between; margin-bottom: 6px;">
+              <span style="font-size: 13px; font-weight: 600;">LLM Tokens (DeepSeek)</span>
+              <span id="meter-llm-label" style="font-size: 13px; color: var(--color-tertiary);">12,450 / 50,000</span>
+            </div>
+            <div style="height: 8px; background: rgba(255,255,255,0.1); border-radius: 4px; overflow: hidden;">
+              <div id="meter-llm-bar" style="height: 100%; width: 24.9%; background: var(--color-tertiary);"></div>
+            </div>
+            <div style="font-size: 11px; color: var(--color-on-surface-variant); margin-top: 8px;">Conversational clamp: 350 max tokens/turn</div>
+          </div>
+
+          <!-- SMS Meter -->
+          <div style="background: var(--color-surface-container); padding: var(--space-lg); border-radius: var(--radius-sm);">
+            <div style="display: flex; justify-content: space-between; margin-bottom: 6px;">
+              <span style="font-size: 13px; font-weight: 600;">Outbound Twilio SMS</span>
+              <span id="meter-sms-label" style="font-size: 13px; color: var(--color-primary);">42 / 100 sends</span>
+            </div>
+            <div style="height: 8px; background: rgba(255,255,255,0.1); border-radius: 4px; overflow: hidden;">
+              <div id="meter-sms-bar" style="height: 100%; width: 42%; background: var(--color-primary);"></div>
+            </div>
+            <div style="font-size: 11px; color: var(--color-on-surface-variant); margin-top: 8px;">Token Bucket: 1 msg/s per 10DLC number</div>
+          </div>
+
+          <!-- Telegram Meter -->
+          <div style="background: var(--color-surface-container); padding: var(--space-lg); border-radius: var(--radius-sm);">
+            <div style="display: flex; justify-content: space-between; margin-bottom: 6px;">
+              <span style="font-size: 13px; font-weight: 600;">Telegram Conversational Turns</span>
+              <span id="meter-tg-label" style="font-size: 13px; color: var(--color-secondary);">118 / 500 msgs</span>
+            </div>
+            <div style="height: 8px; background: rgba(255,255,255,0.1); border-radius: 4px; overflow: hidden;">
+              <div id="meter-tg-bar" style="height: 100%; width: 23.6%; background: var(--color-secondary);"></div>
+            </div>
+            <div style="font-size: 11px; color: var(--color-on-surface-variant); margin-top: 8px;">Zero carrier fees, 20 msg/s global cap</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 3: SETTINGS -->
+    <div id="tab-settings" style="display: none;">
+      <div class="card" style="max-width: 720px;">
+        <h3 style="margin-bottom: var(--space-md);">Channel & Messaging Integration Settings</h3>
+        <p style="color: var(--color-on-surface-variant); font-size: 14px; margin-bottom: var(--space-xl);">
+          Configure your connected Telegram Bot, Twilio campaign number, and AI qualification parameters.
+        </p>
+
+        <form id="settings-form">
+          <div class="form-group">
+            <label class="form-label" for="set-biz">Contractor Business Name</label>
+            <input type="text" id="set-biz" class="form-input" value="Apex Roofing Pros">
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="set-bot">Telegram Bot Handle</label>
+            <div style="display: flex; gap: var(--space-sm);">
+              <input type="text" id="set-bot" class="form-input" value="t2b_sales_bot" style="flex: 1;">
+              <span class="badge badge-emerald" style="height: 42px; display: inline-flex; align-items: center;">Connected</span>
+            </div>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="set-phone">Twilio Outbound Caller ID</label>
+            <input type="text" id="set-phone" class="form-input" value="+1 (305) 555-1234">
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="set-mode">Agent Autonomy Mode</label>
+            <select id="set-mode" class="form-input" style="background: var(--color-surface-container);">
+              <option value="auto">Full Autonomous Mode (AI Qualifies & Sends Stripe Links)</option>
+              <option value="human_review">Assisted Mode (Requires Operator Approval for Handoff)</option>
+            </select>
+          </div>
+          <button type="submit" class="btn btn-primary">Save Settings</button>
+          <span id="settings-status" style="margin-left: var(--space-md); font-size: 13px; color: var(--color-secondary);"></span>
+        </form>
+      </div>
+    </div>
+
+  </main>
+
+  <!-- Unlock Paywall Modal -->
+  <div id="unlock-modal" class="modal-backdrop">
+    <div class="modal-content">
+      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: var(--space-md);">
+        <span class="badge badge-copper">Paywall Confirmation</span>
+        <button onclick="closeModal()" style="background: none; border: none; color: var(--color-on-surface-variant); font-size: 20px; cursor: pointer;">&times;</button>
+      </div>
+      <h3 id="modal-lead-title" style="margin-bottom: var(--space-sm); font-size: 20px;">Unlock Verified Lead</h3>
+      <p id="modal-lead-desc" style="color: var(--color-on-surface-variant); font-size: 14px; margin-bottom: var(--space-lg);">
+        Unlocking this lead will atomically deduct <strong>1 credit</strong> from your balance and expose full unmasked homeowner phone number, email address, and property details.
+      </p>
+
+      <div style="background: var(--color-surface-container); padding: var(--space-md); border-radius: var(--radius-sm); border: 1px solid var(--color-border); margin-bottom: var(--space-xl);">
+        <div style="display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 4px;">
+          <span style="color: var(--color-on-surface-variant);">Current Balance:</span>
+          <span id="modal-curr-credits" style="font-weight: 700; color: #fff;">15 credits</span>
+        </div>
+        <div style="display: flex; justify-content: space-between; font-size: 13px;">
+          <span style="color: var(--color-on-surface-variant);">Balance After Unlock:</span>
+          <span id="modal-after-credits" style="font-weight: 700; color: var(--color-secondary);">14 credits</span>
+        </div>
+      </div>
+
+      <div style="display: flex; justify-content: flex-end; gap: var(--space-sm);">
+        <button onclick="closeModal()" class="btn btn-secondary">Cancel</button>
+        <button id="modal-confirm-btn" class="btn btn-primary">Confirm & Unlock Lead</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/assets/api.js"></script>
+  <script>
+    let currentLeads = [];
+    let pendingUnlockLeadId = null;
+
+    async function initApp() {
+      try {
+        const user = await api.getMe();
+        if (user && user.business_name) {
+          document.getElementById('user-display').innerText = user.business_name;
+          document.getElementById('credit-display').innerText = user.credit_balance;
+        }
+      } catch (e) {
+        console.log('Using demo profile');
+      }
+      loadLeads();
+    }
+
+    async function loadLeads(status = '') {
+      const tbody = document.getElementById('leads-table-body');
+      tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; padding:30px;">Loading leads...</td></tr>';
+      
+      const res = await api.getLeads(status);
+      currentLeads = res.leads || [];
+      renderLeads(currentLeads);
+      document.getElementById('stat-total-leads').innerText = currentLeads.length;
+    }
+
+    function renderLeads(leads) {
+      const tbody = document.getElementById('leads-table-body');
+      if (!leads.length) {
+        tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; padding:40px; color:var(--color-on-surface-variant);">No leads match the selected filter.</td></tr>';
+        return;
+      }
+
+      tbody.innerHTML = leads.map(l => {
+        const badgeColor = l.price_tier === 'premium' ? 'badge-copper' : (l.price_tier === 'standard' ? 'badge-emerald' : 'badge-slate');
+        const isUnlocked = l.is_unlocked;
+        
+        return `
+          <tr>
+            <td>
+              <div style="font-weight: 600; color: #fff;">${l.company || 'Private Entity'}</div>
+              <div style="font-size: 12px; color: var(--color-on-surface-variant);">${l.contact || 'Anonymous'}</div>
+            </td>
+            <td style="max-width: 260px;">
+              <div style="font-size: 13px;">${l.service || 'Commercial Inspection'}</div>
+              <div style="font-size: 11px; color: var(--color-tertiary);">${l.urgency || 'Standard'}</div>
+            </td>
+            <td>
+              ${isUnlocked ? `
+                <div style="color: var(--color-secondary); font-family: var(--font-mono); font-size: 13px;">${l.phone}</div>
+                <div style="font-size: 12px; color: var(--color-primary);">${l.email}</div>
+              ` : `
+                <div style="color: var(--color-on-surface-variant); font-family: var(--font-mono); font-size: 13px;">${l.phone}</div>
+                <div style="font-size: 12px; color: var(--color-outline);">${l.email}</div>
+              `}
+            </td>
+            <td>
+              <span style="font-weight: 700; color: ${l.quality_score >= 0.9 ? 'var(--color-secondary)' : 'var(--color-primary)'};">
+                ${Math.round(l.quality_score * 100)}%
+              </span>
+            </td>
+            <td>
+              <span class="badge ${badgeColor}">${l.price_tier}</span>
+            </td>
+            <td>
+              <span class="badge ${isUnlocked ? 'badge-emerald' : 'badge-slate'}">${isUnlocked ? 'Unlocked' : 'Locked'}</span>
+            </td>
+            <td>
+              ${isUnlocked ? `
+                <button class="btn btn-secondary btn-sm" onclick="exportLead('${l.lead_id}')">Export Contact</button>
+              ` : `
+                <button class="btn btn-primary btn-sm" onclick="openUnlockModal('${l.lead_id}')">Unlock (1 Credit)</button>
+              `}
+            </td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    function switchTab(tab) {
+      document.getElementById('tab-leads').style.display = tab === 'leads' ? 'block' : 'none';
+      document.getElementById('tab-usage').style.display = tab === 'usage' ? 'block' : 'none';
+      document.getElementById('tab-settings').style.display = tab === 'settings' ? 'block' : 'none';
+      
+      document.getElementById('tab-btn-leads').className = tab === 'leads' ? 'btn btn-primary btn-sm' : 'btn btn-secondary btn-sm';
+      document.getElementById('tab-btn-usage').className = tab === 'usage' ? 'btn btn-primary btn-sm' : 'btn btn-secondary btn-sm';
+      document.getElementById('tab-btn-settings').className = tab === 'settings' ? 'btn btn-primary btn-sm' : 'btn btn-secondary btn-sm';
+    }
+
+    function filterLeads(status) {
+      if (!status) {
+        renderLeads(currentLeads);
+      } else if (status === 'unlocked') {
+        renderLeads(currentLeads.filter(l => l.is_unlocked));
+      } else {
+        renderLeads(currentLeads.filter(l => l.status === status));
+      }
+    }
+
+    function searchLeads(query) {
+      const q = query.toLowerCase();
+      const filtered = currentLeads.filter(l => 
+        (l.company || '').toLowerCase().includes(q) ||
+        (l.contact || '').toLowerCase().includes(q) ||
+        (l.service || '').toLowerCase().includes(q)
+      );
+      renderLeads(filtered);
+    }
+
+    function openUnlockModal(leadId) {
+      pendingUnlockLeadId = leadId;
+      const credits = parseInt(document.getElementById('credit-display').innerText, 10);
+      document.getElementById('modal-curr-credits').innerText = credits + ' credits';
+      document.getElementById('modal-after-credits').innerText = Math.max(0, credits - 1) + ' credits';
+      document.getElementById('unlock-modal').classList.add('active');
+    }
+
+    function closeModal() {
+      document.getElementById('unlock-modal').classList.remove('active');
+      pendingUnlockLeadId = null;
+    }
+
+    document.getElementById('modal-confirm-btn').addEventListener('click', async () => {
+      if (!pendingUnlockLeadId) return;
+      try {
+        const res = await api.unlockLead(pendingUnlockLeadId);
+        if (res.success) {
+          if (res.credits_remaining !== undefined) {
+            document.getElementById('credit-display').innerText = res.credits_remaining;
+          }
+          closeModal();
+          loadLeads();
+        }
+      } catch (err) {
+        alert(err.message);
+        closeModal();
+      }
+    });
+
+    function exportLead(leadId) {
+      const lead = currentLeads.find(l => l.lead_id === leadId);
+      if (!lead) return;
+      const vcard = `BEGIN:VCARD\nVERSION:3.0\nFN:${lead.contact}\nORG:${lead.company}\nTEL:${lead.phone}\nEMAIL:${lead.email}\nEND:VCARD`;
+      const blob = new Blob([vcard], { type: 'text/vcard' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${(lead.company || 'lead').replace(/\s+/g, '_')}.vcf`;
+      a.click();
+    }
+
+    function handleLogout() {
+      api.clearToken();
+      window.location.href = '/auth/';
+    }
+
+    initApp();
+  </script>
+</body>
+</html>

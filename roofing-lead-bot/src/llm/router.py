@@ -1,13 +1,25 @@
 import asyncio
 import json
 import logging
-from typing import Dict, List
+from typing import Dict, List, Optional
 import httpx
 from src.core.clients import get_openrouter_headers
 
 logger = logging.getLogger("llm_router")
 
-# Stable, production-grade candidate models
+# Tier Models: Cost-effective tiering for maximum gross margin
+TIER_MODELS = {
+    "conversational": "deepseek/deepseek-chat",
+    "fallback": "anthropic/claude-3-haiku",
+    "vision": "google/gemini-2.0-flash-001",
+}
+
+TOKEN_CLAMPS = {
+    "conversational": 350,
+    "fallback": 350,
+    "vision": 500,
+}
+
 CANDIDATE_MODELS = [
     "openai/gpt-4o-mini",
     "anthropic/claude-3-haiku",
@@ -16,13 +28,19 @@ CANDIDATE_MODELS = [
 EVALUATOR_MODEL = "deepseek/deepseek-chat"
 
 
-async def call_openrouter(model_id: str, messages: list) -> dict:
-    """Low-level OpenRouter API call with JSON response format."""
+async def call_openrouter(
+    model_id: str,
+    messages: list,
+    max_tokens: Optional[int] = None,
+) -> dict:
+    """Low-level OpenRouter API call with JSON response format and token clamp."""
+    clamp = max_tokens or TOKEN_CLAMPS.get("conversational", 350)
     payload = {
         "model": model_id,
         "messages": messages,
         "response_format": {"type": "json_object"},
         "temperature": 0,
+        "max_tokens": clamp,
     }
     async with httpx.AsyncClient(timeout=30.0) as client:
         res = await client.post(
@@ -34,37 +52,69 @@ async def call_openrouter(model_id: str, messages: list) -> dict:
         return res.json()
 
 
+async def route_turn(
+    messages: list,
+    has_image: bool = False,
+    is_arbitration: bool = False,
+) -> dict:
+    """Route LLM turns through cost tiers:
+    1. Vision tier for images (gemini-2.0-flash)
+    2. Candidate + evaluation for high-value arbitration turns
+    3. Conversational tier (deepseek) with Claude-3 Haiku fallback
+    """
+    if has_image:
+        model = TIER_MODELS["vision"]
+        res = await call_openrouter(model, messages, max_tokens=TOKEN_CLAMPS["vision"])
+        content = res["choices"][0]["message"]["content"]
+        return json.loads(content)
+
+    if is_arbitration:
+        candidates = await generate_candidates(messages)
+        return await evaluate_and_decide(messages, candidates)
+
+    # Primary conversational tier: DeepSeek Chat
+    try:
+        res = await call_openrouter(
+            TIER_MODELS["conversational"],
+            messages,
+            max_tokens=TOKEN_CLAMPS["conversational"]
+        )
+        content = res["choices"][0]["message"]["content"]
+        return json.loads(content)
+    except Exception as e:
+        logger.warning(f"Primary tier {TIER_MODELS['conversational']} failed: {e}. Trying fallback.")
+        # Fallback tier: Claude 3 Haiku
+        res = await call_openrouter(
+            TIER_MODELS["fallback"],
+            messages,
+            max_tokens=TOKEN_CLAMPS["fallback"]
+        )
+        content = res["choices"][0]["message"]["content"]
+        return json.loads(content)
+
+
 async def generate_candidates(messages: list) -> Dict[str, dict]:
-    """Call all candidate models in parallel. Failed models are excluded."""
+    """Call candidate models in parallel for arbitration turns."""
     tasks = [call_openrouter(m, messages) for m in CANDIDATE_MODELS]
     results = await asyncio.gather(*tasks, return_exceptions=True)
 
     candidates = {}
     for model, result in zip(CANDIDATE_MODELS, results):
         if isinstance(result, Exception):
-            logger.warning(
-                f"Candidate {model} failed: {type(result).__name__}: {result}"
-            )
+            logger.warning(f"Candidate {model} failed: {type(result).__name__}: {result}")
             continue
         try:
             content = result["choices"][0]["message"]["content"]
             parsed = json.loads(content)
             candidates[model] = parsed
         except (KeyError, json.JSONDecodeError) as e:
-            logger.warning(
-                f"Candidate {model} returned invalid JSON: {type(e).__name__}: {e}"
-            )
+            logger.warning(f"Candidate {model} returned invalid JSON: {type(e).__name__}: {e}")
 
     return candidates
 
 
 async def evaluate_and_decide(context: list, candidates: dict) -> dict:
-    """Evaluate candidates and select/merge the best response.
-
-    If no candidates survived, return a graceful error response.
-    If only one candidate survived, return it directly.
-    If multiple candidates survived, ask DeepSeek to pick/merge.
-    """
+    """Evaluate candidates and select best response."""
     if not candidates:
         return {
             "response": "Sorry, I'm having trouble responding right now.",
@@ -87,8 +137,5 @@ async def evaluate_and_decide(context: list, candidates: dict) -> dict:
         content = decision_raw["choices"][0]["message"]["content"]
         return json.loads(content)
     except Exception as e:
-        logger.error(
-            f"Evaluator {EVALUATOR_MODEL} failed: {type(e).__name__}: {e}"
-        )
-        # Fallback: return the first available candidate
+        logger.error(f"Evaluator {EVALUATOR_MODEL} failed: {e}")
         return next(iter(candidates.values()))

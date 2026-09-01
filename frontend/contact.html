@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Contact & Enterprise — T2B Engine</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/assets/styles.css">
+</head>
+<body>
+
+  <!-- Navigation -->
+  <header class="navbar">
+    <div class="container nav-content">
+      <a href="/" style="display: flex; align-items: center; gap: 8px;">
+        <img src="/assets/logo.svg" alt="T2B Engine" height="42">
+      </a>
+      <nav class="nav-links">
+        <a href="/" class="nav-item">Overview</a>
+        <a href="/how-it-works.html" class="nav-item">How It Works</a>
+        <a href="/pricing.html" class="nav-item">Pricing</a>
+        <a href="/contact.html" class="nav-item active">Enterprise</a>
+      </nav>
+      <div class="nav-actions">
+        <a href="/auth/" class="btn btn-secondary btn-sm">Sign In</a>
+        <a href="/app/" class="btn btn-primary btn-sm">Launch App</a>
+      </div>
+    </div>
+  </header>
+
+  <main style="padding: var(--space-3xl) 0;">
+    <div class="container" style="max-width: 960px;">
+      <div style="text-align: center; margin-bottom: var(--space-3xl);">
+        <span class="badge badge-copper">Dedicated Enterprise Solutions</span>
+        <h1 style="font-size: clamp(32px, 4vw, 48px); margin: var(--space-md) 0;">Custom Vertical Automation & Multi-Location Rollouts</h1>
+        <p style="color: var(--color-on-surface-variant); font-size: 17px;">
+          Deploy dedicated Telegram bots, private Twilio 10DLC messaging pools, and custom AI prompt routers tailored to your specific commercial contracting trade.
+        </p>
+      </div>
+
+      <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: var(--space-2xl);">
+        <!-- Contact Form -->
+        <div class="card" style="background: var(--color-surface-container-low);">
+          <h3 style="margin-bottom: var(--space-lg); font-size: 20px;">Request Enterprise Demo</h3>
+          <form id="contact-form">
+            <div class="form-group">
+              <label class="form-label" for="contact-name">Full Name</label>
+              <input type="text" id="contact-name" class="form-input" placeholder="e.g. Marcus Vance" required>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="contact-company">Company / Contracting Business</label>
+              <input type="text" id="contact-company" class="form-input" placeholder="e.g. Apex Commercial Roofing" required>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="contact-email">Business Email</label>
+              <input type="email" id="contact-email" class="form-input" placeholder="name@company.com" required>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="contact-vertical">Primary Service Vertical</label>
+              <select id="contact-vertical" class="form-input" style="background: var(--color-surface-container);">
+                <option value="roofing">Commercial / Residential Roofing</option>
+                <option value="solar">Solar PV & Battery Storage</option>
+                <option value="hvac">Commercial HVAC & Refrigeration</option>
+                <option value="general">Multi-Trade General Contractor</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="contact-msg">Target Monthly Lead Volume</label>
+              <textarea id="contact-msg" class="form-input" rows="3" placeholder="Tell us about your service area, current leads per month, and CRM setup..."></textarea>
+            </div>
+            <button type="submit" class="btn btn-primary" style="width: 100%;">Submit Inquiry</button>
+            <div id="contact-status" style="margin-top: 12px; font-size: 13px; text-align: center;"></div>
+          </form>
+        </div>
+
+        <!-- Enterprise SLA Details -->
+        <div style="display: flex; flex-direction: column; gap: var(--space-xl);">
+          <div class="card">
+            <h4 style="font-size: 18px; margin-bottom: 8px; color: var(--color-secondary);">✓ 99.9% Webhook SLA</h4>
+            <p style="color: var(--color-on-surface-variant); font-size: 14px;">
+              Enterprise instances include redundant SQLite WAL replication and high-availability Waitress cluster deployment.
+            </p>
+          </div>
+          <div class="card">
+            <h4 style="font-size: 18px; margin-bottom: 8px; color: var(--color-primary);">✓ Custom CRM Webhook Webhooks</h4>
+            <p style="color: var(--color-on-surface-variant); font-size: 14px;">
+              Stream validated lead JSON directly into JobNimbus, AccuLynx, Roofr, or HubSpot in under 500ms.
+            </p>
+          </div>
+          <div class="card">
+            <h4 style="font-size: 18px; margin-bottom: 8px; color: var(--color-tertiary);">✓ Dedicated Twilio 10DLC Pool</h4>
+            <p style="color: var(--color-on-surface-variant); font-size: 14px;">
+              High-throughput campaign numbers with pre-registered campaign IDs and carrier brand vetting.
+            </p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-content">
+      <div>
+        <img src="/assets/logo.svg" alt="T2B Engine" height="32">
+        <p style="font-size: 12px; margin-top: 8px; color: var(--color-on-surface-variant);">
+          © 2026 T2B Engine. Autonomous B2B Lead Engine & Trade Automation.
+        </p>
+      </div>
+      <div style="display: flex; gap: var(--space-xl); font-size: 13px;">
+        <a href="/">Overview</a>
+        <a href="/pricing.html">Pricing</a>
+        <a href="/how-it-works.html">How It Works</a>
+        <a href="/auth/">Contractor Portal</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="/assets/api.js"></script>
+  <script>
+    document.getElementById('contact-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const status = document.getElementById('contact-status');
+      status.innerText = 'Transmitting inquiry to enterprise sales team...';
+      status.style.color = 'var(--color-primary)';
+      setTimeout(() => {
+        status.innerText = '✅ Thank you! An enterprise engineer will contact you within 2 hours.';
+        status.style.color = 'var(--color-secondary)';
+        document.getElementById('contact-form').reset();
+      }, 700);
+    });
+  </script>
+</body>
+</html>

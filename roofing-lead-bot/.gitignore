@@ -1,15 +1,8 @@
-venv/
-*.pyc
-__pycache__/
 .env
-leads.csv
-filtered_leads.csv
-user_state.json
-
-# Database files (local state, not committed)
-user_state.db
-user_state.db-wal
-user_state.db-shm
-
-# Backups from migration
-user_state.json.backup.*
+*.db
+*.db-wal
+*.db-shm
+__pycache__/
+*.pyc
+.pytest_cache/
+backups/

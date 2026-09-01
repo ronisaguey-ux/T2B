@@ -47,16 +47,15 @@ class ReferralManager:
             )
             total_referrals = cursor.fetchone()[0]
             discount_pct = min(total_referrals * DISCOUNT_PER_REFERRAL_PCT, MAX_DISCOUNT_PCT)
-
-            referrer_state = get_user_state(referrer_tenant_id)
-            referrer_state["cumulative_discount_pct"] = discount_pct
-            referrer_state["referral_count"] = total_referrals
-            save_user_state(referrer_tenant_id, referrer_state)
-
             conn.commit()
         except Exception:
             conn.rollback()
             raise
+
+        referrer_state = get_user_state(referrer_tenant_id)
+        referrer_state["cumulative_discount_pct"] = discount_pct
+        referrer_state["referral_count"] = total_referrals
+        save_user_state(referrer_tenant_id, referrer_state)
 
         logger.info(f"Referral claimed: {referrer_tenant_id} now has {discount_pct}% discount ({total_referrals} referrals)")
         return {"success": True, "referrer_tenant_id": referrer_tenant_id, "discount_pct": discount_pct}
