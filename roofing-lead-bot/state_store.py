@@ -6,6 +6,7 @@ import logging
 import sqlite3
 import threading
 import time
+from typing import Optional, Dict, Any, List
 
 logger = logging.getLogger("state_store")
 # Env-overridable so Docker can mount the DB on a persistent volume (T2B_DB_PATH=/app/data/user_state.db)
@@ -653,3 +654,41 @@ def _ensure_tenant_tables(conn: sqlite3.Connection = None) -> None:
 
 # Auto-create tenant tables on first connection in production
 _ensure_tenant_tables()
+
+
+def find_fuzzy_duplicate_lead(name: str, zip_code: str, days: int = 30) -> Optional[Dict[str, Any]]:
+    """Fuzzy dedupe at ingress using rapidfuzz:
+    Matches same normalized name + zip within 30 days.
+    """
+    from rapidfuzz import fuzz
+    import json
+
+    conn = _get_conn()
+    rows = conn.execute(
+        "SELECT lead_id, lead_data, created_at FROM lead WHERE created_at >= datetime('now', ? || ' days')",
+        (f"-{days}",)
+    ).fetchall()
+
+    clean_name = name.strip()
+    clean_zip = str(zip_code).strip()
+
+    for lead_id, lead_data_str, created_at in rows:
+        try:
+            data = json.loads(lead_data_str or "{}")
+            lead_name = (data.get("name") or f"{data.get('first_name', '')} {data.get('last_name', '')}").strip()
+            lead_zip = str(data.get("zip") or data.get("zip_code") or "").strip()
+
+            if clean_zip and lead_zip and clean_zip == lead_zip:
+                sim = fuzz.token_sort_ratio(clean_name, lead_name)
+                if sim >= 80.0:
+                    logger.info(f"Fuzzy duplicate detected for '{name} {zip_code}' matching lead {lead_id} ('{lead_name} {lead_zip}', sim={sim:.1f}%)")
+                    return {
+                        "lead_id": lead_id,
+                        "matched_name": lead_name,
+                        "similarity": sim,
+                        "created_at": created_at,
+                    }
+        except Exception:
+            pass
+
+    return None
