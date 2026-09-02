@@ -343,9 +343,12 @@ def serve_frontend_files(frontend_path: str):
     full = os.path.normpath(os.path.join(root, frontend_path))
     if full != root and not full.startswith(root + os.sep):
         abort(404)
+    if os.path.isdir(full):
+        # directory URLs resolve to their index.html (e.g. /app/ -> app/index.html)
+        full = os.path.join(full, "index.html")
     if not os.path.isfile(full):
         abort(404)
-    return send_from_directory(FRONTEND_DIR, frontend_path)
+    return send_from_directory(FRONTEND_DIR, os.path.relpath(full, root))
 
 
 @app.route("/health", methods=["GET"])
