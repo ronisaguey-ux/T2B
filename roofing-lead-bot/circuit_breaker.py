@@ -79,6 +79,29 @@ class CircuitBreaker:
                 self._transition_to(CircuitState.OPEN)
             raise
 
+    async def async_call(self, afunc: Callable, *args: Any, **kwargs: Any) -> Any:
+        """Execute an async function with the same circuit breaker protection as call()."""
+        if self.state == CircuitState.OPEN:
+            if time.monotonic() - self.last_failure_time > self.recovery_timeout:
+                self._transition_to(CircuitState.HALF_OPEN)
+            else:
+                raise CircuitBreakerOpenError(
+                    f"CircuitBreaker[{self.name}] is OPEN — rejecting call"
+                )
+
+        try:
+            result = await afunc(*args, **kwargs)
+            if self.state == CircuitState.HALF_OPEN:
+                self._transition_to(CircuitState.CLOSED)
+                self.failure_count = 0
+            return result
+        except Exception as e:
+            self.failure_count += 1
+            self.last_failure_time = time.monotonic()
+            if self.failure_count >= self.failure_threshold:
+                self._transition_to(CircuitState.OPEN)
+            raise
+
 
 # Module-level circuit breakers for external services
 openrouter_breaker = CircuitBreaker(

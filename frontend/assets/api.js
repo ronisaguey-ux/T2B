@@ -5,68 +5,63 @@
  * 2. Mock Preview Mode (?mock=1 or offline): Intercepts requests and serves full-fidelity demo state.
  */
 
+let _memoryToken = null;
+
 class T2BApiClient {
   constructor() {
-    const params = new URLSearchParams(window.location.search);
-    this.isMock = params.get("mock") === "1" || window.T2B_FORCE_MOCK === true;
     this.baseUrl = "/api";
-    this.tokenKey = "t2b_auth_token";
     this.userKey = "t2b_user_profile";
-    
-    // Seed mock state in localStorage if absent
-    this._initMockStorage();
+    this.isMock = new URLSearchParams(window.location.search).get("mock") === "1";
+    this._initMockData();
   }
 
-  _initMockStorage() {
+  _initMockData() {
     if (!localStorage.getItem("t2b_mock_leads")) {
       const initialLeads = [
         {
-          lead_id: "mock_lead_1",
-          tenant_id: "demo_contractor_1",
+          lead_id: "lead_001",
+          created_at: new Date(Date.now() - 1000 * 60 * 14).toISOString(),
           vertical: "roofing",
-          quality_score: 0.95,
-          status: "qualified",
-          price_tier: "premium",
-          created_at: new Date(Date.now() - 3600000).toISOString(),
+          quality_tier: "premium",
+          quality_score: 96,
           is_unlocked: false,
-          teaser: true,
-          phone: "+1•••1234",
-          email: "d•••@biscaynebay.com",
-          contact: "D. Miller",
-          company: "Biscayne Bay Commercial Facility",
-          service: "TPO Commercial Membrane Replacement (18,000 sq ft)",
-          urgency: "High - Active leak reported above server floor"
+          phone: "+1 (954) •••-1234",
+          email: "d•••••@miamibiz.com",
+          name: "David Miller",
+          address: "8400 NW 36th St, Doral, FL 33166",
+          status: "hot",
+          company: "Doral Corporate Plaza LLC",
+          service: "TPO Commercial Flat Roof (42,000 sq ft)",
+          urgency: "Active water intrusion, urgent contractor dispatch requested"
         },
         {
-          lead_id: "mock_lead_2",
-          tenant_id: "demo_contractor_1",
+          lead_id: "lead_002",
+          created_at: new Date(Date.now() - 1000 * 60 * 48).toISOString(),
           vertical: "roofing",
-          quality_score: 0.88,
-          status: "qualified",
-          price_tier: "standard",
-          created_at: new Date(Date.now() - 7200000).toISOString(),
-          is_unlocked: false,
-          teaser: true,
-          phone: "+1•••8765",
-          email: "s•••@sunsetheights.org",
-          contact: "S. Jenkins",
-          company: "Sunset Heights HOA Property Board",
-          service: "Tile Roof Assessment & Multi-Unit Repair (24 Units)",
-          urgency: "Medium - Annual storm hardening maintenance"
-        },
-        {
-          lead_id: "mock_lead_3",
-          tenant_id: "demo_contractor_1",
-          vertical: "roofing",
-          quality_score: 0.98,
-          status: "unlocked",
-          price_tier: "premium",
-          created_at: new Date(Date.now() - 18000000).toISOString(),
+          quality_tier: "standard",
+          quality_score: 88,
           is_unlocked: true,
-          teaser: false,
-          phone: "+1 (786) 555-4321",
-          email: "marcus.vance@vancedevelopment.com",
-          contact: "Marcus Vance",
+          phone: "+1 (305) 555-9876",
+          email: "sarah.jenkins@brickellapartments.com",
+          name: "Sarah Jenkins",
+          address: "1200 Brickell Bay Dr, Miami, FL 33131",
+          status: "contacted",
+          company: "Brickell Bay Condos",
+          service: "Tile Roof Repair & Gutter Restoration",
+          urgency: "Budget pre-approved ($18,500), scheduling estimate"
+        },
+        {
+          lead_id: "lead_003",
+          created_at: new Date(Date.now() - 1000 * 60 * 120).toISOString(),
+          vertical: "roofing",
+          quality_tier: "budget",
+          quality_score: 74,
+          is_unlocked: false,
+          phone: "+1 (786) •••-5544",
+          email: "m•••••@gmail.com",
+          name: "Marcus Vance",
+          address: "450 Ocean Dr, Miami Beach, FL 33139",
+          status: "new",
           company: "Vance Luxury Residential Estates",
           service: "Standing Seam Metal Roofing ($45,000 budget)",
           urgency: "Ready to sign contract upon inspection"
@@ -78,16 +73,21 @@ class T2BApiClient {
   }
 
   getToken() {
-    return localStorage.getItem(this.tokenKey);
+    return _memoryToken;
   }
 
   setToken(token) {
-    localStorage.setItem(this.tokenKey, token);
+    _memoryToken = token;
   }
 
   clearToken() {
-    localStorage.removeItem(this.tokenKey);
+    _memoryToken = null;
     localStorage.removeItem(this.userKey);
+  }
+
+  _getCsrfCookie() {
+    const match = document.cookie.match(new RegExp("(^|;\\s*)t2b_csrf=([^;]+)"));
+    return match ? decodeURIComponent(match[2]) : "";
   }
 
   async _request(endpoint, options = {}) {
@@ -105,11 +105,21 @@ class T2BApiClient {
       headers["Authorization"] = `Bearer ${token}`;
     }
 
+    const csrf = this._getCsrfCookie();
+    if (csrf && options.method && !["GET", "HEAD", "OPTIONS"].includes(options.method.toUpperCase())) {
+      headers["X-CSRF-Token"] = csrf;
+    }
+
     try {
       const response = await fetch(`${this.baseUrl}${endpoint}`, {
         ...options,
-        headers
+        headers,
+        credentials: "same-origin"
       });
+
+      if (response.status === 401) {
+        this.clearToken();
+      }
 
       if (!response.ok) {
         const errorData = await response.json().catch(() => ({}));

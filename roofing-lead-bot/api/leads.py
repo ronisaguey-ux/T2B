@@ -4,6 +4,7 @@ import uuid
 import time
 from flask import Blueprint, request, jsonify, g
 from security.sessions import auth_required
+from security.csrf import csrf_protect
 from state_store import _get_conn
 
 logger = logging.getLogger("api.leads")
@@ -137,6 +138,7 @@ def get_lead(lead_id: str):
 
 @leads_bp.route("/leads/<lead_id>/unlock", methods=["POST"])
 @auth_required
+@csrf_protect
 def unlock_lead(lead_id: str):
     """Server-side Paywall: Atomically deduct credits and flip is_unlocked."""
     contractor_id = g.contractor_id or "demo_contractor_1"
@@ -215,6 +217,7 @@ def unlock_lead(lead_id: str):
 
 @leads_bp.route("/leads/<lead_id>/action", methods=["POST"])
 @auth_required
+@csrf_protect
 def lead_action(lead_id: str):
     contractor_id = g.contractor_id or "demo_contractor_1"
     body = request.get_json(silent=True) or {}
@@ -240,6 +243,7 @@ def lead_action(lead_id: str):
 
 @leads_bp.route("/leads/<lead_id>/dispute", methods=["POST"])
 @auth_required
+@csrf_protect
 def lead_dispute(lead_id: str):
     """Dispute a bad lead (e.g. wrong number, disconnected, out of area) and auto-refund credit."""
     contractor_id = g.contractor_id or "demo_contractor_1"

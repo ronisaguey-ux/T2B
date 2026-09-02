@@ -1,5 +1,6 @@
 from flask import Blueprint, request, jsonify, g
 from security.sessions import auth_required
+from security.csrf import csrf_protect
 from state_store import _get_conn, get_user_state, save_user_state
 from config import settings
 
@@ -32,6 +33,7 @@ def get_settings():
 
 @settings_bp.route("/settings", methods=["POST"])
 @auth_required
+@csrf_protect
 def update_settings():
     contractor_id = g.contractor_id or "demo_contractor_1"
     data = request.get_json(silent=True) or {}

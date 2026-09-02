@@ -40,3 +40,29 @@ def test_referral_discount_application():
     assert price_res.get("discount_pct") == 15.0
     assert price_res.get("discount_value_cents") == 1500
     assert price_res.get("final_price_cents") == 8500
+
+
+def test_referral_discount_capped_at_ceiling():
+    """Assert discount_pct is strictly capped at ceiling (default 45%) and invoice is never $0."""
+    conn = _get_conn()
+    with conn:
+        conn.execute("INSERT OR REPLACE INTO tenant (tenant_id, business_name) VALUES ('ref_cap_owner', 'Cap Owner')")
+
+    # Simulate 10 successful referrals
+    for i in range(10):
+        referee_id = f"ref_cap_referee_{i}"
+        with conn:
+            conn.execute(f"INSERT OR REPLACE INTO tenant (tenant_id, business_name) VALUES ('{referee_id}', 'Referee {i}')")
+            code = ReferralManager.generate_referral_code("ref_cap_owner")
+            conn.execute(
+                "INSERT OR REPLACE INTO referral (referral_id, referrer_tenant_id, referral_code) VALUES (?, 'ref_cap_owner', ?)",
+                (f"ref_cap_id_{i}", code)
+            )
+        res = ReferralManager.apply_referral_code(referee_id, code)
+        assert res.get("success") is True
+
+    # After 10 referrals (150% theoretical), discount must cap at 45.0%
+    price_res = ReferralManager.calculate_final_price(10000, "ref_cap_owner")
+    assert price_res.get("discount_pct") == 45.0
+    assert price_res.get("discount_value_cents") == 4500
+    assert price_res.get("final_price_cents") == 5500  # Never zero!

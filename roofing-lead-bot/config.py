@@ -52,6 +52,7 @@ class Settings(BaseSettings):
     apollo_api_key: str = Field(default="", alias="APOLLO_API_KEY")
     findymail_api_key: str = Field(default="", alias="FINDYMAIL_API_KEY")
     calendly_base_url: str = Field(default="https://calendly.com", alias="CALENDLY_BASE_URL")
+    referral_max_discount_pct: float = Field(default=45.0, alias="REFERRAL_MAX_DISCOUNT_PCT")
 
     @model_validator(mode="after")
     def validate_production_keys(self) -> "Settings":

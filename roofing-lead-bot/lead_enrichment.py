@@ -3,14 +3,30 @@ import requests
 import asyncio
 import logging
 import codecs
-from typing import List, Dict
+from typing import List, Dict, Tuple
 import httpx
+from cachetools import TTLCache
+from circuit_breaker import CircuitBreaker, CircuitBreakerOpenError, CircuitState
 from config import KEYS
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from error_handler import retry_with_backoff
 from monitor import timed
 
 logger = logging.getLogger("lead_enrichment")
+
+# 24-hour TTL cache for lead enrichment lookups (max 4,096 entries)
+_enrich_cache: TTLCache = TTLCache(maxsize=4096, ttl=86400)
+
+# Circuit breaker for Findymail API: trips after 5 consecutive failures, 60s cooldown
+findymail_breaker = CircuitBreaker(name="findymail", failure_threshold=5, recovery_timeout=60.0)
+
+
+def _cache_key(lead: Dict) -> Tuple[str, str, str]:
+    return (
+        str(lead.get("company_domain", "")).strip().lower(),
+        str(lead.get("first_name", "")).strip().lower(),
+        str(lead.get("last_name", "")).strip().lower(),
+    )
 
 
 def _is_transient_http_error(exc: Exception) -> bool:
@@ -23,18 +39,27 @@ def _is_transient_http_error(exc: Exception) -> bool:
 
 @retry_with_backoff(max_retries=3, base_delay=2.0, backoff_factor=3.0)
 def _enrich_single(lead: Dict) -> Dict:
-    if lead.get('email'):
+    if lead.get("email"):
         return lead
+
+    key = _cache_key(lead)
+    if key in _enrich_cache:
+        cached_email, cached_status = _enrich_cache[key]
+        lead["email"] = cached_email
+        lead["enrichment_status"] = cached_status
+        return lead
+
     try:
         logger.info(f"Enriching email for {lead.get('first_name')} ({lead.get('company_domain')})")
-        resp = requests.get(
-            'https://api.findymail.com/v1/search',
+        resp = findymail_breaker.call(
+            requests.get,
+            "https://api.findymail.com/v1/search",
             params={
-                'domain': lead.get('company_domain', ''),
-                'first_name': lead.get('first_name', ''),
-                'last_name': lead.get('last_name', '')
+                "domain": lead.get("company_domain", ""),
+                "first_name": lead.get("first_name", ""),
+                "last_name": lead.get("last_name", "")
             },
-            headers={'Authorization': f'Bearer {KEYS.findymail}'},
+            headers={"Authorization": f"Bearer {KEYS.findymail}"},
             timeout=10
         )
         # Force retry on transient HTTP statuses
@@ -42,19 +67,27 @@ def _enrich_single(lead: Dict) -> Dict:
             resp.raise_for_status()
         resp.raise_for_status()
         data = resp.json()
-        email = data.get('email', '')
-        lead['email'] = email
-        lead['enrichment_status'] = 'found' if email else 'not_found'
+        email = data.get("email", "")
+        lead["email"] = email
+        lead["enrichment_status"] = "found" if email else "not_found"
+        _enrich_cache[key] = (email, lead["enrichment_status"])
+    except CircuitBreakerOpenError:
+        lead["email"] = ""
+        lead["enrichment_status"] = "circuit_open"
+        logger.warning("Findymail circuit OPEN — skipping enrichment")
+        return lead
     except requests.exceptions.HTTPError as e:
         if _is_transient_http_error(e):
             raise ConnectionError(f"Transient HTTP error: {e}") from e
         logger.error(f"Non-retryable Findymail error for {lead.get('first_name')}: {e}")
-        lead['email'] = ''
-        lead['enrichment_status'] = 'error'
+        lead["email"] = ""
+        lead["enrichment_status"] = "error"
+        _enrich_cache[key] = ("", "error")
     except Exception as e:
         logger.error(f"Findymail error for {lead.get('first_name')}: {e}")
-        lead['email'] = ''
-        lead['enrichment_status'] = 'error'
+        lead["email"] = ""
+        lead["enrichment_status"] = "error"
+        _enrich_cache[key] = ("", "error")
     return lead
 
 
@@ -88,42 +121,58 @@ async def _get_enrich_client() -> httpx.AsyncClient:
             if _enrich_client is None or _enrich_client.is_closed:
                 _enrich_client = httpx.AsyncClient(
                     timeout=10.0,
-                    headers={'Authorization': f'Bearer {KEYS.findymail}'},
+                    headers={"Authorization": f"Bearer {KEYS.findymail}"},
                     limits=httpx.Limits(max_keepalive_connections=10, max_connections=30),
                 )
     return _enrich_client
 
 
 async def enrich_emails_async(leads: List[Dict], max_concurrency: int = 10) -> List[Dict]:
-    """Async email enrichment with semaphore-based concurrency control and shared client."""
+    """Async email enrichment with semaphore-based concurrency control, cache, and breaker."""
     if not leads:
         return leads
 
     sem = asyncio.Semaphore(max_concurrency)
 
     async def _enrich_one(lead: Dict) -> Dict:
-        if lead.get('email'):
+        if lead.get("email"):
             return lead
+
+        key = _cache_key(lead)
+        if key in _enrich_cache:
+            cached_email, cached_status = _enrich_cache[key]
+            lead["email"] = cached_email
+            lead["enrichment_status"] = cached_status
+            return lead
+
         async with sem:
             try:
                 client = await _get_enrich_client()
-                resp = await client.get(
-                    'https://api.findymail.com/v1/search',
+                resp = await findymail_breaker.async_call(
+                    client.get,
+                    "https://api.findymail.com/v1/search",
                     params={
-                        'domain': lead.get('company_domain', ''),
-                        'first_name': lead.get('first_name', ''),
-                        'last_name': lead.get('last_name', '')
+                        "domain": lead.get("company_domain", ""),
+                        "first_name": lead.get("first_name", ""),
+                        "last_name": lead.get("last_name", "")
                     },
                 )
                 resp.raise_for_status()
                 data = resp.json()
-                email = data.get('email', '')
-                lead['email'] = email
-                lead['enrichment_status'] = 'found' if email else 'not_found'
+                email = data.get("email", "")
+                lead["email"] = email
+                lead["enrichment_status"] = "found" if email else "not_found"
+                _enrich_cache[key] = (email, lead["enrichment_status"])
+            except CircuitBreakerOpenError:
+                lead["email"] = ""
+                lead["enrichment_status"] = "circuit_open"
+                logger.warning("Findymail circuit OPEN — skipping async enrichment")
+                return lead
             except Exception as e:
                 logger.error(f"Enrichment error: {e}")
-                lead['email'] = ''
-                lead['enrichment_status'] = 'error'
+                lead["email"] = ""
+                lead["enrichment_status"] = "error"
+                _enrich_cache[key] = ("", "error")
             return lead
 
     tasks = [_enrich_one(lead) for lead in leads]
