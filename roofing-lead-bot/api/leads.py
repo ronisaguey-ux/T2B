@@ -95,7 +95,7 @@ def list_leads():
 
     conn = _get_conn()
     query = """SELECT lead_id, tenant_id, vertical, lead_data, quality_score, status, price_tier, created_at, is_unlocked 
-               FROM lead WHERE (tenant_id = ? OR contractor_id = ? OR tenant_id = 'default')"""
+               FROM lead WHERE (tenant_id = ? OR contractor_id = ?)"""
     params = [contractor_id, contractor_id]
 
     if status_filter:
@@ -125,7 +125,7 @@ def get_lead(lead_id: str):
     conn = _get_conn()
     row = conn.execute(
         """SELECT lead_id, tenant_id, vertical, lead_data, quality_score, status, price_tier, created_at, is_unlocked 
-           FROM lead WHERE lead_id = ? AND (tenant_id = ? OR contractor_id = ? OR tenant_id = 'default')""",
+           FROM lead WHERE lead_id = ? AND (tenant_id = ? OR contractor_id = ?)""",
         (lead_id, contractor_id, contractor_id)
     ).fetchone()
 
@@ -151,13 +151,17 @@ def unlock_lead(lead_id: str):
         # 1. Verify lead exists and belongs to tenant
         row = conn.execute(
             """SELECT lead_id, tenant_id, vertical, lead_data, quality_score, status, price_tier, created_at, is_unlocked 
-               FROM lead WHERE lead_id = ? AND (tenant_id = ? OR contractor_id = ? OR tenant_id = 'default')""",
+               FROM lead WHERE lead_id = ? AND (tenant_id = ? OR contractor_id = ?)""",
             (lead_id, contractor_id, contractor_id)
         ).fetchone()
 
         if not row:
             conn.rollback()
             return jsonify({"error": "Lead not found"}), 404
+
+        if row[5] == "disputed":
+            conn.rollback()
+            return jsonify({"error": "Cannot unlock a disputed lead without new payment or resolution"}), 409
 
         if row[8]:  # Already unlocked
             conn.rollback()
@@ -274,8 +278,8 @@ def lead_dispute(lead_id: str):
             conn.rollback()
             return jsonify({"error": "Lead has already been disputed"}), 400
 
-        # Mark lead as disputed
-        conn.execute("UPDATE lead SET status = 'disputed' WHERE lead_id = ?", (lead_id,))
+        # Mark lead as disputed and revoke unlock
+        conn.execute("UPDATE lead SET status = 'disputed', is_unlocked = 0 WHERE lead_id = ?", (lead_id,))
 
         # Refund 1 credit if lead was previously unlocked
         if is_unlocked:
@@ -284,9 +288,9 @@ def lead_dispute(lead_id: str):
                 (contractor_id,)
             )
             conn.execute(
-                """INSERT INTO audit_log (log_id, tenant_id, action, amount_cents)
-                   VALUES (?, ?, 'lead_dispute_refund', 0)""",
-                (str(uuid.uuid4())[:8], contractor_id)
+                """INSERT INTO audit_log (log_id, tenant_id, action, amount_cents, delta_credits, notes, created_at)
+                   VALUES (?, ?, 'dispute_refund', 0, 1, ?, datetime('now'))""",
+                (str(uuid.uuid4()), contractor_id, f"Dispute for lead {lead_id}")
             )
 
         conn.commit()

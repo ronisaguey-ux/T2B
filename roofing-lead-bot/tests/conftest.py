@@ -1,6 +1,12 @@
-import pytest
 import os
+import pytest
 import tempfile
+
+os.environ.setdefault("ENVIRONMENT", "development")
+os.environ.setdefault("SESSION_SECRET", "test-session-secret-32-chars-long!")
+os.environ.setdefault("CSRF_SECRET", "test-csrf-secret-32-chars-long!!")
+os.environ.setdefault("ALLOW_MOCK_WEBHOOKS", "1")
+
 import state_store
 
 @pytest.fixture(autouse=True)

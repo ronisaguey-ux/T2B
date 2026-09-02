@@ -54,3 +54,37 @@ class TokenBucketRateLimiter:
                 else:
                     # Safety timeout: recheck every second to avoid permanent deadlock
                     self._cond.wait(timeout=1.0)
+
+
+class SlidingWindowRateLimiter:
+    """A thread-safe sliding window rate limiter tracking request timestamps."""
+
+    def __init__(self, limit: int, window_seconds: float):
+        self.limit = int(limit)
+        self.window = float(window_seconds)
+        self.requests: list[float] = []
+        self._lock = threading.Lock()
+
+    def allow(self) -> tuple[bool, int]:
+        now = time.monotonic()
+        cutoff = now - self.window
+        with self._lock:
+            self.requests = [t for t in self.requests if t > cutoff]
+            if len(self.requests) < self.limit:
+                self.requests.append(now)
+                return True, 0
+            oldest = self.requests[0]
+            retry_after = max(1, int(oldest + self.window - now))
+            return False, retry_after
+
+
+_sliding_limiters: dict[str, SlidingWindowRateLimiter] = {}
+_sliding_lock = threading.Lock()
+
+
+def check_sliding_rate_limit(key: str, limit: int, window_seconds: float) -> tuple[bool, int]:
+    with _sliding_lock:
+        if key not in _sliding_limiters:
+            _sliding_limiters[key] = SlidingWindowRateLimiter(limit, window_seconds)
+        limiter = _sliding_limiters[key]
+    return limiter.allow()

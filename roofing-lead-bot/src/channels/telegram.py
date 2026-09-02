@@ -64,13 +64,22 @@ class TelegramAdapter:
         return chat_id, text, extra
 
     def handle_start_payload(self, chat_id: str, lead_token: str) -> Dict[str, Any]:
+        import re
         from monitor import increment_counter
-        increment_counter('telegram_upgraded')
-        logger.info(f'Lead token {lead_token} resolved to Telegram chat_id {chat_id}')
-        # State upgrade logic in state_store
+
+        if not lead_token or not re.match(r"^[A-Za-z0-9_-]{16,64}$", lead_token):
+            logger.warning(f"Malformed lead token received on /start: {lead_token}")
+            return {"ok": False, "error": "invalid link"}
+
         try:
             from state_store import upgrade_lead_to_telegram
-            upgrade_lead_to_telegram(lead_token, chat_id)
+            success = upgrade_lead_to_telegram(lead_token, chat_id)
+            if success:
+                increment_counter('telegram_upgraded')
+                logger.info(f'Lead token {lead_token} resolved to Telegram chat_id {chat_id}')
+                return {'ok': True, 'chat_id': chat_id, 'lead_token': lead_token}
+            else:
+                return {'ok': False, 'error': 'invalid link'}
         except Exception as e:
             logger.error(f'Failed upgrading lead to telegram: {e}')
-        return {'status': 'upgraded', 'chat_id': chat_id, 'lead_token': lead_token}
+            return {'ok': False, 'error': str(e)}

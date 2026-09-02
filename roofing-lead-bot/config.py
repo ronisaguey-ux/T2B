@@ -14,7 +14,7 @@ logger = logging.getLogger("config")
 load_dotenv()
 
 REQUIRED_PROD_KEYS = [
-    ("openrouter_api_key", "OPENROUTER_API_KEY"),
+    ("deepseek_api_key", "DEEPSEEK_API_KEY"),
     ("stripe_secret_key", "STRIPE_SECRET_KEY"),
     ("stripe_webhook_secret", "STRIPE_WEBHOOK_SECRET"),
     ("twilio_account_sid", "TWILIO_ACCOUNT_SID"),
@@ -23,6 +23,7 @@ REQUIRED_PROD_KEYS = [
     ("telegram_bot_token", "TELEGRAM_BOT_TOKEN"),
     ("telegram_webhook_secret", "TELEGRAM_WEBHOOK_SECRET"),
     ("session_secret", "SESSION_SECRET"),
+    ("csrf_secret", "CSRF_SECRET"),
     ("allowed_origins", "ALLOWED_ORIGINS"),
 ]
 
@@ -35,7 +36,8 @@ class Settings(BaseSettings):
         extra="ignore"
     )
 
-    environment: str = Field(default="development", alias="ENVIRONMENT")
+    environment: str = Field(default="production", alias="ENVIRONMENT")
+    deepseek_api_key: str = Field(default="", alias="DEEPSEEK_API_KEY")
     openrouter_api_key: str = Field(default="", alias="OPENROUTER_API_KEY")
     stripe_secret_key: str = Field(default="", alias="STRIPE_SECRET_KEY")
     stripe_webhook_secret: str = Field(default="", alias="STRIPE_WEBHOOK_SECRET")
@@ -45,6 +47,7 @@ class Settings(BaseSettings):
     telegram_bot_token: str = Field(default="", alias="TELEGRAM_BOT_TOKEN")
     telegram_webhook_secret: str = Field(default="", alias="TELEGRAM_WEBHOOK_SECRET")
     session_secret: str = Field(default="", alias="SESSION_SECRET")
+    csrf_secret: str = Field(default="", alias="CSRF_SECRET")
     allowed_origins: str = Field(
         default="http://localhost:3000,http://127.0.0.1:3000,http://localhost:5000",
         alias="ALLOWED_ORIGINS"
@@ -66,6 +69,8 @@ class Settings(BaseSettings):
                     missing.append(env_name)
             if missing:
                 raise RuntimeError(f"missing token configuration: {', '.join(missing)}")
+        else:
+            logger.warning("Running in development/test environment with relaxed secret enforcement")
         return self
 
     # Compatibility properties for legacy callers
