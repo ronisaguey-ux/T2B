@@ -18,13 +18,24 @@ _checkpoint_lock = threading.Lock()
 
 
 def _checkpoint_wal() -> None:
-    """Perform WAL checkpoint to truncate the WAL file and free disk space."""
+    """Perform passive WAL checkpoint without blocking active readers."""
     try:
         conn = _get_conn()
-        conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
-        logger.debug("WAL checkpoint completed")
+        conn.execute("PRAGMA wal_checkpoint(PASSIVE);")
+        logger.debug("Passive WAL checkpoint completed")
     except Exception as e:
         logger.error(f"WAL checkpoint failed: {e}")
+
+
+def backup_db(backup_path: str) -> None:
+    """Create an online backup of the SQLite database with full truncate checkpoint."""
+    conn = _get_conn()
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+    dest = sqlite3.connect(backup_path)
+    with dest:
+        conn.backup(dest)
+    dest.close()
+    logger.info(f"Database backed up successfully to {backup_path}")
 
 
 def _start_checkpoint_thread() -> None:
@@ -326,15 +337,34 @@ def _ensure_outbound_table(conn: sqlite3.Connection = None) -> None:
     conn.execute(
         "CREATE TABLE IF NOT EXISTS outbound_messages ("
         "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        "  turn_id TEXT,"
+        "  channel TEXT DEFAULT 'sms',"
         "  user_number TEXT NOT NULL,"
-        "  body TEXT NOT NULL,"
+        "  incoming_msg TEXT,"
+        "  body TEXT DEFAULT '',"
         "  created_at TEXT DEFAULT (datetime('now')),"
+        "  started_at REAL,"
         "  sent_at TEXT,"
         "  status TEXT DEFAULT 'pending',"
         "  retry_count INTEGER DEFAULT 0,"
-        "  error_message TEXT"
+        "  error_message TEXT,"
+        "  worker_pid INTEGER"
         ")"
     )
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(outbound_messages)").fetchall()]
+    if "turn_id" not in cols:
+        conn.execute("ALTER TABLE outbound_messages ADD COLUMN turn_id TEXT")
+    if "channel" not in cols:
+        conn.execute("ALTER TABLE outbound_messages ADD COLUMN channel TEXT DEFAULT 'sms'")
+    if "incoming_msg" not in cols:
+        conn.execute("ALTER TABLE outbound_messages ADD COLUMN incoming_msg TEXT")
+    if "started_at" not in cols:
+        conn.execute("ALTER TABLE outbound_messages ADD COLUMN started_at REAL")
+    if "worker_pid" not in cols:
+        conn.execute("ALTER TABLE outbound_messages ADD COLUMN worker_pid INTEGER")
+
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_outbound_turn_id ON outbound_messages(turn_id) WHERE turn_id IS NOT NULL")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_outbound_status ON outbound_messages(status)")
     conn.commit()
 
 
@@ -512,6 +542,8 @@ def _ensure_tenant_tables(conn: sqlite3.Connection = None) -> None:
         ")"
     )
     conn.execute("CREATE INDEX IF NOT EXISTS idx_consent_phone ON consent_record(phone)")
+
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_user_state_user_number ON user_state(user_number)")
 
     sub_cols = [r[1] for r in conn.execute("PRAGMA table_info(subscription)").fetchall()]
     if "pending_downgrade_plan" not in sub_cols:

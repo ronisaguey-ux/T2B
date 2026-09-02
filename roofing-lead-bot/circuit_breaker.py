@@ -115,3 +115,15 @@ findymail_breaker = CircuitBreaker(
     failure_threshold=3,
     recovery_timeout=60.0,
 )
+
+deepseek_breaker = CircuitBreaker(
+    name="deepseek",
+    failure_threshold=3,
+    recovery_timeout=60.0,
+)
+
+gemini_breaker = CircuitBreaker(
+    name="gemini",
+    failure_threshold=3,
+    recovery_timeout=60.0,
+)

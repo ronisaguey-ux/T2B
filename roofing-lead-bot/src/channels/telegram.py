@@ -2,9 +2,23 @@ import hmac
 import logging
 import os
 import httpx
+import threading
 from typing import Dict, Any, Optional, Tuple
 
 logger = logging.getLogger('channels.telegram')
+
+_tg_client: Optional[httpx.Client] = None
+_tg_lock = threading.Lock()
+
+
+def _get_tg_client() -> httpx.Client:
+    global _tg_client
+    if _tg_client is None or _tg_client.is_closed:
+        with _tg_lock:
+            if _tg_client is None or _tg_client.is_closed:
+                _tg_client = httpx.Client(timeout=10.0)
+    return _tg_client
+
 
 def make_invite_link(lead_token: str, bot_username: Optional[str] = None) -> str:
     username = bot_username or os.getenv('TELEGRAM_BOT_USERNAME', 't2b_sales_bot')
@@ -39,9 +53,9 @@ class TelegramAdapter:
 
         url = f'https://api.telegram.org/bot{self.bot_token}/sendMessage'
         try:
-            with httpx.Client(timeout=10.0) as client:
-                resp = client.post(url, json={'chat_id': recipient, 'text': text})
-                return resp.json()
+            client = _get_tg_client()
+            resp = client.post(url, json={'chat_id': recipient, 'text': text})
+            return resp.json()
         except Exception as e:
             logger.error(f'Telegram sendMessage failed to {recipient}: {e}')
             return {'ok': False, 'error': str(e)}

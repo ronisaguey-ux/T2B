@@ -238,14 +238,26 @@ def webhook_twilio_sms():
         logger.info(f"Duplicate SMS event {msg_id} ignored.")
         return jsonify({"status": "duplicate"}), 200
 
-    result, status_code = handle_inbound_message("sms", from_phone, body)
-    
-    # If successful, reply via SMS adapter or return TwiML
-    reply_text = result.get("reply", "")
-    if reply_text and status_code == 200:
-        adapter.send_text(from_phone, reply_text)
+    # Rate limiting
+    user_limiter = _get_user_rate_limiter(from_phone)
+    if not user_limiter.consume(1):
+        logger.warning(f"Rate limit exceeded for user {from_phone} — rejecting message")
+        return jsonify({"status": "rate_limited", "retry_after_seconds": 1}), 429
 
-    return jsonify(result), status_code
+    # Deterministic STOP check
+    normalized_msg = re.sub(r"[^A-Za-z0-9 ]", "", body).strip().upper()
+    stop_pattern = r"^(STOP|END|CANCEL|UNSUBSCRIBE|UNSUB|QUIT|REMOVE|STOPALL|STOP)[!. ]*$"
+    if re.fullmatch(stop_pattern, body.strip(), re.IGNORECASE) or (normalized_msg and re.fullmatch(stop_pattern, normalized_msg)):
+        from state_store import record_optout
+        record_optout("sms", from_phone, body, actor_ip=request.remote_addr or "127.0.0.1")
+        reply = "You are unsubscribed. No more messages from T2B Engine. Reply HELP for help."
+        adapter.send_text(from_phone, reply)
+        return jsonify({"status": "ok", "reply": reply}), 200
+
+    # Fast ack (<250ms): enqueue into outbound_messages and return accepted
+    from worker import enqueue_inbound_turn
+    turn_id = enqueue_inbound_turn("sms", from_phone, body)
+    return jsonify({"status": "accepted", "turn_id": turn_id}), 200
 
 
 @app.route("/webhooks/telegram", methods=["POST"])
@@ -293,12 +305,26 @@ def webhook_telegram():
             adapter.send_text(chat_id, "Sorry, this invite link is invalid or expired. Please contact support.")
             return jsonify({"error": "invalid link"}), 404
 
-    result, status_code = handle_inbound_message("telegram", chat_id, text)
-    reply_text = result.get("reply", "")
-    if reply_text and status_code == 200:
-        adapter.send_text(chat_id, reply_text)
+    # Rate limiting
+    user_limiter = _get_user_rate_limiter(str(chat_id))
+    if not user_limiter.consume(1):
+        logger.warning(f"Rate limit exceeded for user {chat_id} — rejecting message")
+        return jsonify({"status": "rate_limited", "retry_after_seconds": 1}), 429
 
-    return jsonify(result), status_code
+    # Deterministic STOP check
+    normalized_msg = re.sub(r"[^A-Za-z0-9 ]", "", text).strip().upper()
+    stop_pattern = r"^(STOP|END|CANCEL|UNSUBSCRIBE|UNSUB|QUIT|REMOVE|STOPALL|STOP)[!. ]*$"
+    if re.fullmatch(stop_pattern, text.strip(), re.IGNORECASE) or (normalized_msg and re.fullmatch(stop_pattern, normalized_msg)):
+        from state_store import record_optout
+        record_optout("telegram", str(chat_id), text, actor_ip=request.remote_addr or "127.0.0.1")
+        reply = "You are unsubscribed. No more messages from T2B Engine. Reply HELP for help."
+        adapter.send_text(chat_id, reply)
+        return jsonify({"status": "ok", "reply": reply}), 200
+
+    # Fast ack (<250ms): enqueue into outbound_messages and return accepted
+    from worker import enqueue_inbound_turn
+    turn_id = enqueue_inbound_turn("telegram", str(chat_id), text)
+    return jsonify({"status": "accepted", "turn_id": turn_id}), 200
 
 
 @app.route("/webhooks/twilio-email", methods=["POST"])

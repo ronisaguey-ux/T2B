@@ -30,12 +30,16 @@ class _FakeClient:
         return _FakeResponse('{"response": "hello there", "intent": "question"}')
 
 
+from circuit_breaker import openrouter_breaker, deepseek_breaker, CircuitState
+
+
 @pytest.fixture(autouse=True)
 def _reset_breaker():
     yield
-    openrouter_breaker.state = CircuitState.CLOSED
-    openrouter_breaker.failure_count = 0
-    openrouter_breaker.last_failure_time = 0.0
+    for b in (openrouter_breaker, deepseek_breaker):
+        b.state = CircuitState.CLOSED
+        b.failure_count = 0
+        b.last_failure_time = 0.0
 
 
 def test_generate_response_success_parses_intent(monkeypatch):
@@ -69,12 +73,13 @@ def test_circuit_open_serves_fallback_without_hitting_http(monkeypatch):
 
 
 def test_llm_failures_trip_breaker_naturally(monkeypatch):
-    """Real failures counted by the breaker: after threshold, circuit is OPEN."""
+    """Real failures counted by the breaker: after 3 failures, circuit is OPEN."""
     import ai_conversation
     fake = _FakeClient(failure=True)
     monkeypatch.setattr(ai_conversation, "_client", fake)
 
-    results = [ai_conversation.generate_response_sync("hi") for _ in range(5)]  # threshold=5
+    results = [ai_conversation.generate_response_sync("hi") for _ in range(5)]
     assert all(r["intent"] == "unknown" for r in results)
-    assert openrouter_breaker.state == CircuitState.OPEN
-    assert fake.calls == 5
+    assert deepseek_breaker.state == CircuitState.OPEN
+    # Breaker opened after 3 failures, blocking calls 4 and 5 from hitting HTTP
+    assert fake.calls == 3
