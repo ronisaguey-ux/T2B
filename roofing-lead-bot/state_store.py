@@ -545,6 +545,100 @@ def _ensure_tenant_tables(conn: sqlite3.Connection = None) -> None:
 
     conn.execute("CREATE INDEX IF NOT EXISTS idx_user_state_user_number ON user_state(user_number)")
 
+    # B6 schema additions on lead
+    b6_lead_cols = [
+        ("score", "INTEGER"),
+        ("score_json", "TEXT"),
+        ("score_version", "INTEGER DEFAULT 2"),
+        ("extraction_json", "TEXT"),
+        ("extraction_confidence", "REAL"),
+        ("needs_human_review", "INTEGER DEFAULT 0"),
+        ("phone_e164", "TEXT"),
+        ("normalized_address", "TEXT"),
+        ("first_contact_at", "TEXT"),
+        ("last_contact_at", "TEXT"),
+        ("is_returning", "INTEGER DEFAULT 0"),
+        ("returning_turn_count", "INTEGER DEFAULT 0"),
+        ("consent", "TEXT"),
+        ("sequence_id", "TEXT"),
+        ("sequence_state", "TEXT"),
+        ("sequence_step", "INTEGER DEFAULT 0"),
+        ("score_fallback_used", "INTEGER DEFAULT 0"),
+        ("unlocked_at", "TEXT"),
+        ("first_reply_at", "TEXT"),
+    ]
+    for col_name, col_type in b6_lead_cols:
+        if col_name not in lead_cols:
+            conn.execute(f"ALTER TABLE lead ADD COLUMN {col_name} {col_type}")
+
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_lead_phone_e164 ON lead(phone_e164) WHERE phone_e164 IS NOT NULL")
+
+    # B6 new tables
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS conversation_turn (
+            turn_id TEXT PRIMARY KEY,
+            lead_id TEXT,
+            channel TEXT,
+            direction TEXT,
+            content TEXT,
+            intent TEXT,
+            extraction_json TEXT,
+            created_at TEXT DEFAULT (datetime('now'))
+        )"""
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_turn_lead ON conversation_turn(lead_id)")
+
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS slot_store (
+            slot_id TEXT PRIMARY KEY,
+            lead_id TEXT,
+            slot_name TEXT,
+            slot_value TEXT,
+            confidence REAL,
+            evidence TEXT,
+            updated_at TEXT DEFAULT (datetime('now'))
+        )"""
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_slot_lead ON slot_store(lead_id)")
+
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS sequence_run (
+            run_id TEXT PRIMARY KEY,
+            lead_id TEXT,
+            sequence_id TEXT,
+            status TEXT,
+            current_step INTEGER DEFAULT 0,
+            started_at TEXT DEFAULT (datetime('now')),
+            updated_at TEXT DEFAULT (datetime('now'))
+        )"""
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_seq_lead ON sequence_run(lead_id)")
+
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS sequence_event (
+            event_id TEXT PRIMARY KEY,
+            run_id TEXT,
+            step INTEGER,
+            action TEXT,
+            status TEXT,
+            executed_at TEXT DEFAULT (datetime('now')),
+            UNIQUE(run_id, step)
+        )"""
+    )
+
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS turn_metrics (
+            turn_id TEXT PRIMARY KEY,
+            lead_id TEXT,
+            model TEXT,
+            prompt_tokens INTEGER DEFAULT 0,
+            completion_tokens INTEGER DEFAULT 0,
+            cost REAL DEFAULT 0.0,
+            latency_ms REAL DEFAULT 0.0,
+            created_at TEXT DEFAULT (datetime('now'))
+        )"""
+    )
+
     sub_cols = [r[1] for r in conn.execute("PRAGMA table_info(subscription)").fetchall()]
     if "pending_downgrade_plan" not in sub_cols:
         conn.execute("ALTER TABLE subscription ADD COLUMN pending_downgrade_plan TEXT")

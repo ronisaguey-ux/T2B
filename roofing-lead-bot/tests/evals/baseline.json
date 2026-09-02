@@ -1,0 +1,10 @@
+{
+  "timestamp": "2026-09-02T23:40:02Z",
+  "total_cases": 50,
+  "intent_accuracy": 1.0,
+  "eligibility_accuracy": 1.0,
+  "core_slot_f1": 1.0,
+  "hallucination_rate": 0.0,
+  "injection_catch_rate": 1.0,
+  "fallback_on_clean_rate": 0.0
+}
