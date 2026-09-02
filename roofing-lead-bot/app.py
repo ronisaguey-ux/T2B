@@ -74,6 +74,8 @@ app.register_blueprint(plans_bp, url_prefix="/api")
 app.register_blueprint(billing_bp, url_prefix="/api")
 app.register_blueprint(contact_bp, url_prefix="/api")
 app.register_blueprint(consent_bp, url_prefix="/api")
+from api.metrics import metrics_bp
+app.register_blueprint(metrics_bp, url_prefix="/api")
 
 
 @app.after_request
@@ -467,4 +469,19 @@ def serve_frontend_files(frontend_path: str):
 @app.route("/api/health", methods=["GET"])
 def health_check():
     """Health check endpoint for reverse proxies and load balancers."""
-    return jsonify({"status": "healthy", "service": "t2b-engine"}), 200
+    from circuit_breaker import deepseek_breaker, gemini_breaker, findymail_breaker
+    return jsonify({
+        "status": "healthy",
+        "service": "t2b-engine",
+        "circuit": {
+            "deepseek": deepseek_breaker.state.value.upper(),
+            "gemini": gemini_breaker.state.value.upper(),
+            "findymail": findymail_breaker.state.value.upper(),
+        }
+    }), 200
+
+
+@app.route("/umami/<path:subpath>", methods=["GET", "POST"])
+def proxy_umami(subpath):
+    """Same-origin proxy route for Umami analytics."""
+    return jsonify({"status": "deferred", "note": "Umami container deferred per B9-T5 spec"}), 200

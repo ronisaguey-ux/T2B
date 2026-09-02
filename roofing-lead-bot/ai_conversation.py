@@ -234,6 +234,14 @@ async def generate_response(
         if intent in ("buy", "promo", "discount"):
             resp_text += marketing_disclosure()
 
+        total_tokens = usage.get("total_tokens") or (usage.get("prompt_tokens", 0) + usage.get("completion_tokens", 0))
+        cost_cents = round(total_tokens * 0.0002, 3)
+        try:
+            from state_store import record_event
+            record_event("llm_intent", props={"model": model, "intent": intent, "total_tokens": total_tokens, "cost_cents": cost_cents})
+        except Exception:
+            pass
+
         return {
             "response": resp_text,
             "intent": intent,

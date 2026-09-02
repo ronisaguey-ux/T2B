@@ -265,6 +265,66 @@ def migrate(db_path: str = None) -> None:
         conn.commit()
         logger.info('Migration v6 applied successfully.')
 
+    # Migration v7: Analytics events, daily metrics, and experiments
+    if current_v < 7:
+        logger.info('Applying migration v7: Analytics events and experiments...')
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS events (
+                event_id TEXT PRIMARY KEY,
+                tenant_id TEXT,
+                event_name TEXT NOT NULL,
+                ts TEXT DEFAULT (datetime('now')),
+                props TEXT
+            )"""
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_events_name_ts ON events(event_name, ts)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_events_tenant ON events(tenant_id)")
+
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS daily_metrics (
+                date TEXT,
+                tenant_id TEXT,
+                metrics_json TEXT,
+                updated_at TEXT DEFAULT (datetime('now')),
+                PRIMARY KEY (date, tenant_id)
+            )"""
+        )
+
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS experiments (
+                key TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                status TEXT DEFAULT 'active',
+                created_at TEXT DEFAULT (datetime('now'))
+            )"""
+        )
+
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS assignments (
+                assignment_id TEXT PRIMARY KEY,
+                phone_hash TEXT NOT NULL,
+                experiment_key TEXT NOT NULL,
+                variant TEXT NOT NULL,
+                assigned_at TEXT DEFAULT (datetime('now')),
+                expires_at TEXT NOT NULL,
+                UNIQUE(phone_hash, experiment_key)
+            )"""
+        )
+
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS variant_config (
+                experiment_key TEXT,
+                variant TEXT,
+                config_json TEXT,
+                weight REAL DEFAULT 1.0,
+                PRIMARY KEY (experiment_key, variant)
+            )"""
+        )
+
+        conn.execute("INSERT OR IGNORE INTO schema_version (version) VALUES (7)")
+        conn.commit()
+        logger.info('Migration v7 applied successfully.')
+
     logger.info('All migrations up to date.')
 
 if __name__ == '__main__':

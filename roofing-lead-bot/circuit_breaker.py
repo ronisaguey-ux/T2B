@@ -46,6 +46,12 @@ class CircuitBreaker:
             f"CircuitBreaker[{self.name}]: {old_state.value} -> {new_state.value} "
             f"(failures={self.failure_count}, threshold={self.failure_threshold})"
         )
+        if new_state == CircuitState.OPEN:
+            try:
+                from state_store import record_event
+                record_event("breaker_open", props={"model": self.name, "error_code": "CIRCUIT_OPEN"})
+            except Exception:
+                pass
     
     def call(self, func: Callable, *args: Any, **kwargs: Any) -> Any:
         """Execute the function with circuit breaker protection.
