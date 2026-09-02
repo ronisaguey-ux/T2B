@@ -401,7 +401,7 @@ def _ensure_tenant_tables(conn: sqlite3.Connection = None) -> None:
         "  password_hash TEXT,"
         "  phone TEXT,"
         "  business_name TEXT,"
-        "  credit_balance INTEGER DEFAULT 5,"
+        "  credit_balance INTEGER DEFAULT 3,"
         "  created_at TEXT DEFAULT (datetime('now'))"
         ")"
     )
@@ -412,6 +412,14 @@ def _ensure_tenant_tables(conn: sqlite3.Connection = None) -> None:
     if "contractor_id" not in lead_cols:
         conn.execute("ALTER TABLE lead ADD COLUMN contractor_id TEXT")
         conn.execute("UPDATE lead SET contractor_id = tenant_id WHERE contractor_id IS NULL")
+
+    sub_cols = [r[1] for r in conn.execute("PRAGMA table_info(subscription)").fetchall()]
+    if "pending_downgrade_plan" not in sub_cols:
+        conn.execute("ALTER TABLE subscription ADD COLUMN pending_downgrade_plan TEXT")
+
+    audit_cols = [r[1] for r in conn.execute("PRAGMA table_info(audit_log)").fetchall()]
+    if "delta_credits" not in audit_cols:
+        conn.execute("ALTER TABLE audit_log ADD COLUMN delta_credits INTEGER DEFAULT 0")
 
     conn.commit()
     logger.info("Multi-tenant schema tables ensured")

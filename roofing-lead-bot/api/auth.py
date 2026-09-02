@@ -34,17 +34,20 @@ def register():
                 """INSERT INTO contractor_account 
                    (contractor_id, email, password_hash, phone, business_name, credit_balance)
                    VALUES (?, ?, ?, ?, ?, ?)""",
-                (contractor_id, email, pw_hash, phone, business_name, 5)  # 5 free credits
+                (contractor_id, email, pw_hash, phone, business_name, 3)  # 3 trial credits
             )
             conn.execute(
                 """INSERT OR REPLACE INTO tenant 
                    (tenant_id, business_name, vertical, subscription_tier)
-                   VALUES (?, ?, 'roofing', 'starter')""",
+                   VALUES (?, ?, 'roofing', 'trial')""",
                 (contractor_id, business_name)
             )
     except Exception as e:
         logger.warning(f"Registration conflict for {email}: {e}")
         return jsonify({"error": "An account with this email already exists"}), 409
+
+    from free_tier import TrialManager
+    TrialManager.grant_trial(contractor_id)
 
     token = create_session_token({
         "contractor_id": contractor_id,
@@ -61,7 +64,7 @@ def register():
             "contractor_id": contractor_id,
             "email": email,
             "business_name": business_name,
-            "credit_balance": 5
+            "credit_balance": 3
         }
     }), 201)
     resp.set_cookie(
