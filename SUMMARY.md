@@ -133,3 +133,6 @@ cd /home/roni/Roni_workspace/t2b && for f in verify/verify_*.py; do python3 "$f"
 - All development and commits have been isolated to branch: **`fix/audit-2026-09`**.
 - The `main` branch remains untouched.
 - The `AGENT_PROMPTS/` directory has been preserved as READ-ONLY.
+
+## 5. Follow-up Hotfix Addendum (Sep 1, 2026)
+- Standardized requirements.txt, wired orchestrator to SQLite state_store, enforced runtime fail-fast Settings validation, and dropped Redis to preserve the single embedded state store directive.
