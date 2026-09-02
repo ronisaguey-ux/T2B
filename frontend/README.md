@@ -30,7 +30,7 @@ frontend/
 
 ### Option A: Via T2B Engine Backend (Flask / Waitress)
 When the backend server is running (`python3 main.py serve --port 5000`):
-All static files and `/api` routes are served together.
+All static files and `/api` routes are served together. State is backed entirely by embedded SQLite WAL (`user_state.db`), requiring no Redis or database daemon.
 
 ### Option B: Standalone Static Server (with Mock Mode)
 Run any standard HTTP server from the repository root or `frontend/` folder:
