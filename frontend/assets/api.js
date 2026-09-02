@@ -1,271 +1,116 @@
 /**
- * T2B Engine Frontend API Client
- * Supports dual-mode execution:
- * 1. Live API Mode: Dispatches to /api endpoints with bearer tokens and cookies.
- * 2. Mock Preview Mode (?mock=1 or offline): Intercepts requests and serves full-fidelity demo state.
+ * T2B Engine Shared API Layer
+ * Modes: ?mock=1 (default), real (/api/...), fallback-to-mock
  */
 
-let _memoryToken = null;
+const API_CONFIG = {
+  mock: new URLSearchParams(window.location.search).get('mock') !== '0',
+  latency: [300, 900]
+};
 
-class T2BApiClient {
-  constructor() {
-    this.baseUrl = "/api";
-    this.userKey = "t2b_user_profile";
-    this.isMock = new URLSearchParams(window.location.search).get("mock") === "1";
-    this._initMockData();
-  }
-
-  _initMockData() {
-    if (!localStorage.getItem("t2b_mock_leads")) {
-      const initialLeads = [
-        {
-          lead_id: "lead_001",
-          created_at: new Date(Date.now() - 1000 * 60 * 14).toISOString(),
-          vertical: "roofing",
-          quality_tier: "premium",
-          quality_score: 96,
-          is_unlocked: false,
-          phone: "+1 (954) •••-1234",
-          email: "d•••••@miamibiz.com",
-          name: "David Miller",
-          address: "8400 NW 36th St, Doral, FL 33166",
-          status: "hot",
-          company: "Doral Corporate Plaza LLC",
-          service: "TPO Commercial Flat Roof (42,000 sq ft)",
-          urgency: "Active water intrusion, urgent contractor dispatch requested"
-        },
-        {
-          lead_id: "lead_002",
-          created_at: new Date(Date.now() - 1000 * 60 * 48).toISOString(),
-          vertical: "roofing",
-          quality_tier: "standard",
-          quality_score: 88,
-          is_unlocked: true,
-          phone: "+1 (305) 555-9876",
-          email: "sarah.jenkins@brickellapartments.com",
-          name: "Sarah Jenkins",
-          address: "1200 Brickell Bay Dr, Miami, FL 33131",
-          status: "contacted",
-          company: "Brickell Bay Condos",
-          service: "Tile Roof Repair & Gutter Restoration",
-          urgency: "Budget pre-approved ($18,500), scheduling estimate"
-        },
-        {
-          lead_id: "lead_003",
-          created_at: new Date(Date.now() - 1000 * 60 * 120).toISOString(),
-          vertical: "roofing",
-          quality_tier: "budget",
-          quality_score: 74,
-          is_unlocked: false,
-          phone: "+1 (786) •••-5544",
-          email: "m•••••@gmail.com",
-          name: "Marcus Vance",
-          address: "450 Ocean Dr, Miami Beach, FL 33139",
-          status: "new",
-          company: "Vance Luxury Residential Estates",
-          service: "Standing Seam Metal Roofing ($45,000 budget)",
-          urgency: "Ready to sign contract upon inspection"
-        }
-      ];
-      localStorage.setItem("t2b_mock_leads", JSON.stringify(initialLeads));
-      localStorage.setItem("t2b_mock_credits", "15");
-    }
-  }
-
-  getToken() {
-    return _memoryToken;
-  }
-
-  setToken(token) {
-    _memoryToken = token;
-  }
-
-  clearToken() {
-    _memoryToken = null;
-    localStorage.removeItem(this.userKey);
-  }
-
-  _getCsrfCookie() {
-    const match = document.cookie.match(new RegExp("(^|;\\s*)t2b_csrf=([^;]+)"));
-    return match ? decodeURIComponent(match[2]) : "";
-  }
-
-  async _request(endpoint, options = {}) {
-    if (this.isMock) {
-      return this._handleMockRequest(endpoint, options);
-    }
-
-    const headers = {
-      "Content-Type": "application/json",
-      ...(options.headers || {})
-    };
-
-    const token = this.getToken();
-    if (token) {
-      headers["Authorization"] = `Bearer ${token}`;
-    }
-
-    const csrf = this._getCsrfCookie();
-    if (csrf && options.method && !["GET", "HEAD", "OPTIONS"].includes(options.method.toUpperCase())) {
-      headers["X-CSRF-Token"] = csrf;
-    }
-
+async function api(path, options = {}) {
+  const isMock = API_CONFIG.mock;
+  
+  if (!isMock) {
     try {
-      const response = await fetch(`${this.baseUrl}${endpoint}`, {
+      const response = await fetch(path, {
         ...options,
-        headers,
-        credentials: "same-origin"
+        credentials: 'same-origin'
       });
-
-      if (response.status === 401) {
-        this.clearToken();
-      }
-
-      if (!response.ok) {
-        const errorData = await response.json().catch(() => ({}));
-        throw new Error(errorData.error || `HTTP ${response.status}: ${response.statusText}`);
-      }
-
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
       return await response.json();
     } catch (err) {
-      console.warn(`[API] Live request failed for ${endpoint}:`, err.message);
-      // Fallback to mock mode seamlessly if backend is offline
-      return this._handleMockRequest(endpoint, options);
+      console.warn(`API: Fallback to mock for ${path}`, err);
     }
   }
 
-  async _handleMockRequest(endpoint, options) {
-    console.log(`[API Mock] ${options.method || "GET"} ${endpoint}`);
-    await new Promise(r => setTimeout(r, 200)); // Simulated network latency
+  // Mock Latency
+  const delay = Math.floor(Math.random() * (API_CONFIG.latency[1] - API_CONFIG.latency[0])) + API_CONFIG.latency[0];
+  await new Promise(r => setTimeout(r, delay));
 
-    if (endpoint === "/plans") {
-      return {
-        status: "success",
-        currency: "USD",
-        plans: [
-          { tier_id: "free", name: "Free Tier", monthly_price_usd: 0, features: ["1 free lead ($10 or $30 value)", "75% off $80 premium leads"] },
-          { tier_id: "starter_5x10", name: "Starter Tier", monthly_price_usd: 20, features: ["5 x $10 verified leads/mo", "SMS outreach automation", "50% savings vs pay-per-use"] },
-          { tier_id: "starter_5x30", name: "Growth Tier", monthly_price_usd: 50, features: ["5 x $30 standard commercial leads", "Full Telegram bot dispatch", "Instant push alerts"] },
-          { tier_id: "pro_5x80", name: "Pro Enterprise", monthly_price_usd: 150, features: ["5 x $80 high-ticket enterprise contracts", "Autonomous AI qualification", "Dedicated priority routing"] }
+  const MOCK_DATA = {
+    '/api/config': {
+      plans: [
+        { id: 'starter', name: 'Starter', price: 5, credits: 3, per_lead: 1.67 },
+        { id: 'growth', name: 'Growth', price: 15, credits: 10, per_lead: 1.50, popular: true },
+        { id: 'pro', name: 'Pro', price: 50, credits: 40, per_lead: 1.25 }
+      ],
+      trial: { days: 7, credits: 3, card_required: false },
+      variant: 'A'
+    },
+    '/api/billing': {
+      in_trial: true,
+      days_left: 4,
+      credits_left: 3,
+      plan: null,
+      transactions: [
+        { date: '2026-08-28', event: 'Trial started', delta: 3, usd: 0 }
+      ]
+    },
+    '/api/metrics': {
+      leads_in: { val: 41, delta: 12 },
+      unlocked: { val: 8, delta: 5.4 },
+      reply_p50: 272, // 4:32
+      cost_per_unlock: 1.02,
+      credits: 4,
+      funnel: [
+        { label: 'Sourcing', n: 100, pct: 100 },
+        { label: 'Outreach', n: 92, pct: 92 },
+        { label: 'First reply', n: 74, pct: 80 },
+        { label: 'Qualified', n: 62, pct: 83 },
+        { label: 'TG upgrade', n: 45, pct: 72 },
+        { label: 'Buy intent', n: 21, pct: 46 },
+        { label: 'Payment', n: 12, pct: 57 },
+        { label: 'Unlocked', n: 8, pct: 66 }
+      ]
+    },
+    '/api/leads': [
+      { id: 'L-1042', score: 92, band: 'hot', status: 'new', unread: true, recency_min: 10, facts: '2,400 sq ft roof · leak now', facts_chips: [{label: '2,400 sq ft', conf: 92}, {label: 'leak now', conf: 98}] },
+      { id: 'L-1041', score: 65, band: 'warm', status: 'new', unread: false, recency_min: 120, facts: 'Roof replacement · 5000 sq ft', facts_chips: [{label: 'Roof replacement', conf: 95}] },
+      { id: 'L-1040', score: 32, band: 'nurture', status: 'new', unread: false, recency_min: 1440, facts: 'Just curious about pricing' },
+      { id: 'L-1039', score: 88, band: 'hot', status: 'unlocked', unread: false, recency_min: 2880, facts: 'Storm damage · North Austin' },
+      { id: 'L-1038', score: 71, band: 'hot', status: 'disputed', unread: false, recency_min: 4320, facts: 'Old shingles · leaking' },
+      { id: 'L-1037', score: 45, band: 'warm', status: 'new', needs_review: true, facts: 'Needs human review' }
+    ],
+    '/api/leads/L-1042': {
+        thread: [
+            { dir: 'in', body: 'hi my roof is leaking in the back corner', ms: 0 },
+            { dir: 'out', body: 'Got it — sorry about the leak. Quick question while I check your area: about how big is the roof (sq ft) and how old is it?', ms: 3000, tier: 'deepseek-v4-flash', conf: 0.92 },
+            { dir: 'in', body: 'around 2400 sq ft, built 2014 maybe', ms: 120000 },
+            { dir: 'out', body: '2,400 sq ft, ~12 years old, active leak. A licensed roofer can confirm a window this week.', ms: 4000, tier: 'deepseek-v4-flash', conf: 0.95 }
         ],
-        lead_quality_tiers: [
-          { tier: "budget", price_usd: 10 },
-          { tier: "standard", price_usd: 30 },
-          { tier: "premium", price_usd: 80 }
-        ]
-      };
-    }
+        score_json: {
+            factors: [
+                { signal: 'Project size', points: 15, max: 20, evidence: 'around 2400' },
+                { signal: 'Urgency', points: 15, max: 15, evidence: 'leaking in the back corner' }
+            ],
+            computed: 92
+        },
+        slots: {
+            sqft: { value: '2400', conf: 92 },
+            roof_age: { value: '12', conf: 85 },
+            leak_now: { value: 'true', conf: 98 }
+        },
+        contact: { locked: true, phone: '+1 ••• ••• ••••', address: '•••• •••••• •••, Austin TX' }
+    },
+    '/api/steps': [
+        { id: 'account', done: true },
+        { id: 'verified', done: true },
+        { id: 'credits', done: true },
+        { id: 'unlock', done: false },
+        { id: 'text', done: false },
+        { id: 'hot', done: false }
+    ],
+    '/api/experiments': { key: 'pricing-v2', variant: 'A', enrolled: true }
+  };
 
-    if (endpoint === "/auth/login" || endpoint === "/auth/register") {
-      const body = JSON.parse(options.body || "{}");
-      const token = "mock_jwt_token_" + Date.now();
-      this.setToken(token);
-      return {
-        success: true,
-        token,
-        contractor: {
-          contractor_id: "demo_contractor_1",
-          email: body.email || "demo@t2b.test",
-          business_name: body.business_name || "Apex Roofing Pros",
-          credit_balance: parseInt(localStorage.getItem("t2b_mock_credits") || "15", 10)
-        }
-      };
-    }
-
-    if (endpoint === "/auth/me") {
-      return {
-        contractor_id: "demo_contractor_1",
-        email: "demo@t2b.test",
-        business_name: "Apex Roofing Pros",
-        credit_balance: parseInt(localStorage.getItem("t2b_mock_credits") || "15", 10)
-      };
-    }
-
-    if (endpoint.startsWith("/leads") && !endpoint.includes("/unlock") && !endpoint.includes("/action")) {
-      const leads = JSON.parse(localStorage.getItem("t2b_mock_leads") || "[]");
-      if (endpoint === "/leads") {
-        return { leads, count: leads.length };
-      }
-      const id = endpoint.split("/")[2];
-      const lead = leads.find(l => l.lead_id === id);
-      return lead || { error: "Lead not found" };
-    }
-
-    if (endpoint.includes("/unlock")) {
-      const id = endpoint.split("/")[2];
-      const leads = JSON.parse(localStorage.getItem("t2b_mock_leads") || "[]");
-      let credits = parseInt(localStorage.getItem("t2b_mock_credits") || "15", 10);
-      
-      if (credits < 1) {
-        throw new Error("Insufficient credits. Please purchase a credit pack.");
-      }
-
-      credits -= 1;
-      localStorage.setItem("t2b_mock_credits", credits.toString());
-
-      const target = leads.find(l => l.lead_id === id);
-      if (target) {
-        target.is_unlocked = true;
-        target.teaser = false;
-        target.phone = "+1 (954) 555-1234";
-        target.email = "david.miller@biscaynebay.com";
-        target.contact = "David Miller";
-        localStorage.setItem("t2b_mock_leads", JSON.stringify(leads));
-      }
-
-      return {
-        success: true,
-        message: "Lead unlocked successfully (1 credit deducted)",
-        credits_remaining: credits,
-        lead: target
-      };
-    }
-
-    if (endpoint === "/usage") {
-      return {
-        contractor_id: "demo_contractor_1",
-        metrics: { sms_sent: 42, telegram_upgraded: 33, sms_to_tg_conversion_rate: 0.785 },
-        daily_budget: {
-          llm_tokens_used: 12450,
-          llm_tokens_cap: 50000,
-          sms_sends_used: 42,
-          sms_sends_cap: 100,
-          telegram_sends_used: 118,
-          telegram_sends_cap: 500
-        }
-      };
-    }
-
-    if (endpoint === "/settings") {
-      return {
-        contractor_id: "demo_contractor_1",
-        business_name: "Apex Roofing Pros",
-        email: "demo@t2b.test",
-        phone: "+13055551234",
-        telegram_bot_connected: true,
-        telegram_bot_username: "t2b_sales_bot",
-        twilio_configured: true,
-        agent_mode: "auto"
-      };
-    }
-
-    return { status: "ok" };
-  }
-
-  /* Public API Methods */
-  getPlans() { return this._request("/plans"); }
-  getLeads(status = "") { return this._request(`/leads${status ? `?status=${status}` : ""}`); }
-  getLead(id) { return this._request(`/leads/${id}`); }
-  unlockLead(id) { return this._request(`/leads/${id}/unlock`, { method: "POST" }); }
-  takeAction(id, action) { return this._request(`/leads/${id}/action`, { method: "POST", body: JSON.stringify({ action }) }); }
-  login(email, password) { return this._request("/auth/login", { method: "POST", body: JSON.stringify({ email, password }) }); }
-  register(payload) { return this._request("/auth/register", { method: "POST", body: JSON.stringify(payload) }); }
-  requestOtp(target, channel = "sms") { return this._request("/auth/request-otp", { method: "POST", body: JSON.stringify({ target, channel }) }); }
-  verifyOtp(target, code) { return this._request("/auth/verify-otp", { method: "POST", body: JSON.stringify({ target, code }) }); }
-  getMe() { return this._request("/auth/me"); }
-  getUsage() { return this._request("/usage"); }
-  getSettings() { return this._request("/settings"); }
-  updateSettings(data) { return this._request("/settings", { method: "POST", body: JSON.stringify(data) }); }
+  return MOCK_DATA[path] || { ok: true };
 }
 
-window.api = new T2BApiClient();
+api.applyExperiment = (key, el) => {
+  const variant = new URLSearchParams(window.location.search).get('variant') || 'A';
+  if (el) el.setAttribute('data-variant', variant);
+  return variant;
+};
+
+export default api;
