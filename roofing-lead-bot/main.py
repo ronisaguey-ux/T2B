@@ -22,7 +22,9 @@ def cmd_serve(args):
     from waitress import serve
     from app import app
     from worker import start_worker
+    from src.core.scheduler import start_scheduler
     start_worker()
+    start_scheduler()
     port = getattr(args, "port", 5000) or 5000
     host = getattr(args, "host", "0.0.0.0") or "0.0.0.0"
     threads = getattr(args, "threads", 24) or 24

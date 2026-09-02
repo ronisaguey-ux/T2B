@@ -15,7 +15,8 @@ def setup_test_db(monkeypatch):
     temp_dir = tempfile.gettempdir()
     test_db = os.path.join(temp_dir, "test_user_state.db")
     
-    # Override state_store properties
+    # Close any pre-existing connection before switching DB_FILE
+    state_store.cleanup_connections()
     monkeypatch.setattr(state_store, "DB_FILE", test_db)
     
     # Remove existing db if dirty

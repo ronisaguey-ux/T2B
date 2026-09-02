@@ -58,6 +58,19 @@ def run_inbound(
     needs_human_review = False
 
     # === STAGE 0: PREFLIGHT (<5ms deterministic) ===
+    # Recycled number suppression: 2x unqualified in 180 days -> suppress outreach
+    if lead_state.get("disqualified_count", 0) >= 2 or lead_state.get("is_suppressed") or lead_state.get("is_recycled"):
+        return PipelineResult(
+            intent=Intent.OTHER,
+            extraction=LeadExtraction(),
+            score=0,
+            score_band="nurture",
+            reply="",
+            confidence=1.0,
+            status="suppressed_recycled",
+            needs_human_review=False,
+        )
+
     clean_kw = re.sub(r"[^A-Za-z0-9 ]", "", normalized_msg).strip()
     if STOP_REGEX.fullmatch(clean_kw) or STOP_REGEX.fullmatch(normalized_msg):
         return PipelineResult(
@@ -205,6 +218,28 @@ def run_inbound(
                     logger.warning(f"Evidence contract violation for slot '{slot_name}' ('{ev}') - dropping slot")
                     setattr(extraction, slot_name, None)
                     needs_human_review = True
+
+        # === SLOT CARRY-FORWARD FOR RETURNING LEADS ===
+        prior_extraction = lead_state.get("extraction") or lead_state.get("prior_extraction")
+        if prior_extraction:
+            lead_state["returning_turn_count"] = lead_state.get("returning_turn_count", 0) + 1
+            if isinstance(prior_extraction, dict):
+                for slot_name in LeadExtraction.model_fields:
+                    cur_slot = getattr(extraction, slot_name, None)
+                    if (cur_slot is None or cur_slot.value is None) and slot_name in prior_extraction:
+                        pval = prior_extraction[slot_name]
+                        if pval:
+                            if isinstance(pval, dict):
+                                setattr(extraction, slot_name, ExtractionSlot(**pval))
+                            else:
+                                setattr(extraction, slot_name, ExtractionSlot(value=pval, confidence=0.85, evidence=normalized_msg))
+            elif isinstance(prior_extraction, LeadExtraction):
+                for slot_name in LeadExtraction.model_fields:
+                    cur_slot = getattr(extraction, slot_name, None)
+                    if cur_slot is None or cur_slot.value is None:
+                        pslot = getattr(prior_extraction, slot_name, None)
+                        if pslot and pslot.value is not None:
+                            setattr(extraction, slot_name, pslot)
 
     # === FOLLOW-UP QUESTION GENERATION ===
     follow_up = None

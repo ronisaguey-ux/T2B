@@ -26,13 +26,64 @@ def enqueue_inbound_turn(
     turn_id: Optional[str] = None,
 ) -> str:
     """Enqueue an inbound turn into outbound_messages for asynchronous processing.
-    Returns the unique turn_id.
+    Implements 3-layer ACK:
+    - Layer 1: Webhook 200 fast ack
+    - Layer 2: Instant template ACK (fire-and-forget <1s)
+    - Layer 3: Deep pipeline reply
+    - Merge-on-retry: Cancels/merges pending message if user texts again within window.
     """
     from state_store import _ensure_outbound_table
     _ensure_outbound_table()
 
-    turn_id = turn_id or f"turn_{secrets.token_hex(8)}"
     conn = _get_conn()
+
+    # 1. Merge-on-retry: if a turn is already pending/processing before real reply sent, merge text
+    pending = conn.execute(
+        "SELECT id, turn_id, incoming_msg FROM outbound_messages "
+        "WHERE user_number = ? AND status IN ('pending', 'processing') AND sent_at IS NULL "
+        "ORDER BY id DESC LIMIT 1",
+        (user_number,)
+    ).fetchone()
+
+    if pending:
+        prev_id, prev_turn, prev_msg = pending
+        merged_text = f"{prev_msg}\n{incoming_msg}".strip()
+        with conn:
+            conn.execute(
+                "UPDATE outbound_messages SET incoming_msg = ?, created_at = datetime('now') WHERE id = ?",
+                (merged_text, prev_id)
+            )
+        logger.info(f"Merged inbound retry for {user_number} into turn {prev_turn}")
+        return prev_turn
+
+    # 2. Check if lead is returning
+    lead_row = conn.execute(
+        "SELECT first_contact_at, is_returning FROM lead WHERE json_extract(lead_data, '$.phone') = ? OR lead_id = ?",
+        (user_number, user_number)
+    ).fetchone()
+    is_returning = bool(lead_row and (lead_row[0] or lead_row[1]))
+
+    ack_text = "Welcome back — still working on that roof?" if is_returning else "Got it! How big is the roof (sq ft) and how old is it?"
+
+    # Enqueue Layer 2 ACK (fire-and-forget)
+    ack_turn_id = f"ack_{secrets.token_hex(6)}"
+    with conn:
+        conn.execute(
+            "INSERT INTO outbound_messages (turn_id, channel, user_number, incoming_msg, body, status, created_at, sent_at) "
+            "VALUES (?, ?, ?, '', ?, 'sent', datetime('now'), datetime('now'))",
+            (ack_turn_id, channel, user_number, ack_text)
+        )
+    def _send_ack():
+        try:
+            adapter = get_channel(channel)
+            adapter.send_text(user_number, ack_text)
+        except Exception as ack_err:
+            logger.warning(f"Could not dispatch Layer 2 ACK to {user_number}: {ack_err}")
+
+    threading.Thread(target=_send_ack, daemon=True, name="Layer2AckThread").start()
+
+    # 3. Enqueue Layer 3 turn for pipeline processing
+    turn_id = turn_id or f"turn_{secrets.token_hex(8)}"
     with conn:
         conn.execute(
             "INSERT OR IGNORE INTO outbound_messages (turn_id, channel, user_number, incoming_msg, status, created_at) "
