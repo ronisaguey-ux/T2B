@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+
+<html lang="en"><head><meta charset="utf-8"/><meta content="width=device-width, initial-scale=1.0" name="viewport"/><style>@layer base{html,body{margin:0;padding:0;}body{overscroll-behavior:none;}main>:first-child{margin-top:0!important;}main>:last-child{margin-bottom:0!important;}}::-webkit-scrollbar{display:none;}</style><script src="https://cdn.tailwindcss.com"></script><script id="tailwind-config">tailwind.config={darkMode:"class",theme:{extend:{"colors":{"on-tertiary":"#412c18","on-secondary-fixed-variant":"#005322","error-container":"#93000a","background":"#131314","on-tertiary-fixed":"#2a1706","primary-fixed-dim":"#b5c9d8","tertiary-container":"#e3c0a4","on-error-container":"#ffdad6","on-primary-fixed-variant":"#364955","surface-container-lowest":"#0e0e0f","surface-low":"#1b1c1c","error":"#ffb4ab","surface-container":"#201f20","inverse-surface":"#e5e2e3","inverse-on-surface":"#313031","surface-variant":"#353436","tertiary":"#ffdcc1","on-secondary-container":"#004a1e","tertiary-fixed":"#ffdcc1","outline":"#8d9195","secondary-fixed":"#66ff8e","on-surface-variant":"#c3c7cb","surface":"#131314","on-primary-fixed":"#091e29","on-tertiary-fixed-variant":"#5a422d","surface-highest":"#343536","on-secondary-fixed":"#002109","on-surface":"#e5e2e3","on-error":"#690005","surface-mid":"#1f2020","surface-container-high":"#2a2a2b","outline-variant":"#43474b","tertiary-fixed-dim":"#e3c0a4","surface-dim":"#131314","on-secondary":"#003915","surface-lowest":"#0d0e0f","primary-container":"#b5c9d8","surface-bright":"#39393a","on-tertiary-fixed-variant":"#5a422d","secondary":"#3de273","inverse-primary":"#4e616e","surface-high":"#292a2b","secondary-fixed-dim":"#3de273","surface-tint":"#b5c9d8","surface-container-low":"#1c1b1c","secondary-container":"#00c55a","on-background":"#e5e2e3","on-primary-container":"#425561","primary":"#d1e5f4","on-primary":"#20333e","surface-container-highest":"#353436","primary-fixed":"#d1e5f5","border-subtle":"rgba(67, 71, 75, 0.4)"},"borderRadius":{"DEFAULT":"0.25rem","lg":"0.5rem","xl":"0.75rem","full":"9999px"},"spacing":{"unit-lg":"24px","touch-target":"44px","container-max":"1280px","unit-sm":"8px","gutter-mobile":"16px","unit-xl":"32px","unit-md":"16px","gutter-desktop":"24px","unit-xs":"4px"},"fontFamily":{"body-sm":["Inter"],"headline-h2-mobile":["Space Grotesk"],"body-md":["Inter"],"headline-h1-mobile":["Space Grotesk"],"headline-h2":["Space Grotesk"],"caption":["Inter"],"headline-h1":["Space Grotesk"],"label-mono":["JetBrains Mono"],"headline-h3":["Space Grotesk"]},"fontSize":{"body-sm":["15px",{"lineHeight":"1.6","fontWeight":"400"}],"headline-h2-mobile":["28px",{"lineHeight":"1.2","fontWeight":"700"}],"body-md":["16px",{"lineHeight":"1.6","fontWeight":"400"}],"headline-h1-mobile":["36px",{"lineHeight":"1.2","fontWeight":"700"}],"headline-h2":["40px",{"lineHeight":"1.2","letterSpacing":"-0.01em","fontWeight":"700"}],"caption":["12px",{"lineHeight":"1.4","fontWeight":"400"}],"headline-h1":["60px",{"lineHeight":"1.1","letterSpacing":"-0.01em","fontWeight":"700"}],"label-mono":["14px",{"lineHeight":"1.4","fontWeight":"500"}],"headline-h3":["24px",{"lineHeight":"1.3","fontWeight":"700"}]}}}}</script>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@100..900&family=JetBrains+Mono:wght@100..900&family=Space+Grotesk:wght@100..900&display=swap" rel="stylesheet"/></head><body class="bg-background font-body-md text-on-background"><header class="fixed top-0 w-full z-50 bg-surface/80 backdrop-blur-xl border-b border-outline-variant"><div class="h-16 max-w-container-max mx-auto px-gutter-desktop flex items-center justify-between"><div class="flex items-center gap-unit-md"><img alt="T2B Chevron Logo" class="h-8 w-auto object-contain" src="https://lh3.googleusercontent.com/aida-public/AB6AXuBt2F0sYMGgvDpyEyTO-AGbn7GqOTU773P4cXd6TOVGmfl6Kww-TNc5oZOk14X1WHvUk6i9JPtlUR6_6NySu37fZDcHj77-1pQXjMk65URdOQuFS1dVAhyiqlSC1mf1zxI1Bl-zhnSBsYJN_zB-w2RvlMIHJ22oSO27V_cJrtQxRUwalM1pnCbCp-vzL-jwNR6-zRL3BcK6Y3NMsPqMWPtDGpOaEkJ0aafsHBLtEMd5iZO4EZCuHZOsYw"/><span class="font-headline-h3 text-headline-h3 tracking-tight text-on-surface">T2B ENGINE</span></div><nav class="hidden md:flex items-center gap-unit-xl"><a class="text-body-sm text-on-surface-variant hover:text-on-surface transition-colors" data-path="overview" href="#">Overview</a><a class="text-body-sm text-on-surface-variant hover:text-on-surface transition-colors" data-path="how-it-works" href="#">How It Works</a><a class="text-body-sm text-on-surface-variant hover:text-on-surface transition-colors" data-path="pricing" href="#">Pricing</a><a class="text-body-sm text-on-surface-variant hover:text-on-surface transition-colors" data-path="contact" href="#">Contact</a></nav><div class="flex items-center gap-unit-md"><a class="px-unit-md py-unit-xs text-caption font-medium border border-primary text-primary rounded-lg hover:bg-primary/10 transition-all" data-path="login" href="#">Sign In</a><a class="px-unit-md py-unit-xs text-caption font-medium bg-secondary text-on-secondary rounded-lg shadow-[0_0_15px_rgba(61,226,115,0.15)] hover:brightness-110 transition-all" data-path="pipeline" href="#">Launch App</a><div class="ml-unit-sm w-8 h-8 rounded-full bg-primary flex items-center justify-center"><span class="material-symbols-outlined text-on-primary text-[18px]">person</span></div></div></div></header><main class="w-full pt-16 bg-background"><div class="flex flex-col w-full">
+<!-- Hero Section -->
+<section class="max-w-container-max mx-auto px-gutter-desktop w-full flex flex-col items-center text-center py-unit-xl mt-unit-xl">
+<div class="bg-secondary/10 text-secondary font-label-mono text-label-mono px-unit-md py-unit-xs rounded-full mb-unit-md shadow-sm">
+      1 week free trial — no card required
+    </div>
+<h1 class="font-headline-h1 text-headline-h1 text-on-surface mb-unit-md max-w-4xl">
+      Simple monthly plans.<br/>Zero-risk trial.
+    </h1>
+<p class="font-body-md text-body-md text-on-surface-variant max-w-3xl mx-auto">
+      All plans include the same AI: instant replies, qualification with evidence, scoring, and sequences. The only difference is how many leads you can unlock.
+    </p>
+</section>
+<!-- Trial Card Banner -->
+<section class="max-w-container-max mx-auto px-gutter-desktop w-full mb-unit-xl">
+<div class="bg-secondary text-on-secondary rounded-xl p-unit-lg shadow-xl flex flex-col md:flex-row items-center justify-between gap-unit-md relative overflow-hidden">
+<!-- Decorative background blur -->
+<div class="absolute -right-20 -top-20 w-64 h-64 bg-on-secondary/10 rounded-full blur-3xl"></div>
+<div class="flex flex-col items-start gap-unit-xs relative z-10">
+<span class="font-label-mono text-label-mono bg-on-secondary/20 px-2 py-1 rounded">Free trial</span>
+<h2 class="font-headline-h3 text-headline-h3 mt-2">Try everything free for 7 days.</h2>
+</div>
+<button class="relative z-10 bg-on-secondary text-secondary font-label-mono text-label-mono px-unit-lg py-unit-sm rounded-lg shadow-md hover:bg-on-secondary/90 hover:scale-105 transition-all">
+        Start free trial
+      </button>
+</div>
+</section>
+<!-- Pricing Cards Grid -->
+<section class="max-w-container-max mx-auto px-gutter-desktop w-full mb-unit-md relative z-10">
+<div class="grid grid-cols-1 md:grid-cols-3 gap-unit-md">
+<!-- Starter Plan -->
+<div class="bg-surface-container rounded-xl p-unit-lg shadow-md flex flex-col transition-transform hover:-translate-y-2">
+<h3 class="font-headline-h3 text-headline-h3 text-on-surface mb-2">Starter</h3>
+<div class="font-headline-h2 text-headline-h2 text-on-surface mb-1">$5<span class="font-body-md text-body-md text-on-surface-variant">/mo</span></div>
+<p class="font-label-mono text-label-mono text-primary mb-unit-md">3 credits ($1.66 per lead)</p>
+<div class="flex flex-col gap-unit-sm mt-auto">
+<div class="flex items-center gap-2"><span class="material-symbols-outlined text-secondary text-[20px]">check</span><span class="font-body-sm text-body-sm text-on-surface-variant">Instant AI replies</span></div>
+<div class="flex items-center gap-2"><span class="material-symbols-outlined text-secondary text-[20px]">check</span><span class="font-body-sm text-body-sm text-on-surface-variant">Evidence qualification</span></div>
+<div class="flex items-center gap-2"><span class="material-symbols-outlined text-secondary text-[20px]">check</span><span class="font-body-sm text-body-sm text-on-surface-variant">Scoring & sequences</span></div>
+</div>
+</div>
+<!-- Growth Plan (Highlighted) -->
+<div class="bg-surface-container-high rounded-xl p-unit-lg shadow-xl flex flex-col transition-transform hover:-translate-y-2 relative scale-105 z-20">
+<div class="absolute top-0 left-0 w-full h-1 bg-secondary rounded-t-xl"></div>
+<div class="flex justify-between items-center mb-2">
+<h3 class="font-headline-h3 text-headline-h3 text-on-surface">Growth</h3>
+<span class="bg-secondary/20 text-secondary font-label-mono text-caption px-2 py-1 rounded">Most popular</span>
+</div>
+<div class="font-headline-h2 text-headline-h2 text-on-surface mb-1">$15<span class="font-body-md text-body-md text-on-surface-variant">/mo</span></div>
+<p class="font-label-mono text-label-mono text-secondary mb-unit-md">10 credits ($1.50 per lead)</p>
+<div class="flex flex-col gap-unit-sm mt-auto">
+<div class="flex items-center gap-2"><span class="material-symbols-outlined text-secondary text-[20px]">check</span><span class="font-body-sm text-body-sm text-on-surface">Everything in Starter</span></div>
+<div class="flex items-center gap-2"><span class="material-symbols-outlined text-secondary text-[20px]">check</span><span class="font-body-sm text-body-sm text-on-surface">Higher volume limits</span></div>
+<div class="flex items-center gap-2"><span class="material-symbols-outlined text-secondary text-[20px]">check</span><span class="font-body-sm text-body-sm text-on-surface">Priority processing</span></div>
+</div>
+<button class="mt-unit-md w-full bg-secondary text-on-secondary font-label-mono text-label-mono py-unit-sm rounded-lg shadow-[0_0_15px_rgba(61,226,115,0.15)] hover:brightness-110 transition-all">Select Growth</button>
+</div>
+<!-- Pro Plan -->
+<div class="bg-surface-container rounded-xl p-unit-lg shadow-md flex flex-col transition-transform hover:-translate-y-2">
+<h3 class="font-headline-h3 text-headline-h3 text-on-surface mb-2">Pro</h3>
+<div class="font-headline-h2 text-headline-h2 text-on-surface mb-1">$50<span class="font-body-md text-body-md text-on-surface-variant">/mo</span></div>
+<p class="font-label-mono text-label-mono text-primary mb-unit-md">40 credits ($1.25 per lead)</p>
+<div class="flex flex-col gap-unit-sm mt-auto">
+<div class="flex items-center gap-2"><span class="material-symbols-outlined text-secondary text-[20px]">check</span><span class="font-body-sm text-body-sm text-on-surface-variant">Everything in Growth</span></div>
+<div class="flex items-center gap-2"><span class="material-symbols-outlined text-secondary text-[20px]">check</span><span class="font-body-sm text-body-sm text-on-surface-variant">Max throughput</span></div>
+<div class="flex items-center gap-2"><span class="material-symbols-outlined text-secondary text-[20px]">check</span><span class="font-body-sm text-body-sm text-on-surface-variant">Dedicated routing</span></div>
+</div>
+</div>
+</div>
+</section>
+<!-- Note -->
+<section class="max-w-container-max mx-auto px-gutter-desktop w-full text-center mb-unit-xl">
+<p class="font-label-mono text-label-mono text-on-surface-variant max-w-2xl mx-auto opacity-75">
+      Credits reset each month. Upgrade instantly, downgrade at renewal. Cancel anytime...
+    </p>
+</section>
+<!-- Comparison Strip -->
+<section class="w-full bg-surface-container-low py-unit-xl">
+<div class="max-w-container-max mx-auto px-gutter-desktop grid grid-cols-1 md:grid-cols-3 gap-unit-md">
+<div class="bg-surface p-unit-md rounded-xl shadow-sm flex flex-col items-center text-center">
+<h4 class="font-headline-h3 text-headline-h3 text-on-surface mb-1">T2B Engine</h4>
+<p class="font-body-sm text-body-sm text-secondary">From $5/mo — as low as $1.25 per lead</p>
+</div>
+<div class="bg-surface p-unit-md rounded-xl shadow-sm flex flex-col items-center text-center opacity-50 grayscale">
+<h4 class="font-headline-h3 text-headline-h3 text-on-surface mb-1">Angi</h4>
+<p class="font-body-sm text-body-sm text-on-surface-variant">Variable pricing, shared leads</p>
+</div>
+<div class="bg-surface p-unit-md rounded-xl shadow-sm flex flex-col items-center text-center opacity-50 grayscale">
+<h4 class="font-headline-h3 text-headline-h3 text-on-surface mb-1">Thumbtack</h4>
+<p class="font-body-sm text-body-sm text-on-surface-variant">High cost per contact</p>
+</div>
+</div>
+</section>
+<!-- ROI Calculator -->
+<section class="max-w-container-max mx-auto px-gutter-desktop w-full py-unit-xl">
+<div class="bg-surface-container rounded-xl shadow-lg p-unit-lg md:p-unit-xl flex flex-col md:flex-row gap-unit-xl">
+<div class="w-full md:w-1/2 flex flex-col gap-unit-md">
+<h3 class="font-headline-h2 text-headline-h2 text-on-surface">ROI Calculator</h3>
+<p class="font-body-md text-body-md text-on-surface-variant mb-4">See how quickly the engine pays for itself.</p>
+<div class="flex flex-col gap-2">
+<label class="font-label-mono text-label-mono text-on-surface">Select Plan</label>
+<select class="bg-surface-mid text-on-surface font-body-md p-3 rounded-lg outline-none focus:ring-2 focus:ring-secondary/50 appearance-none" id="roi-plan">
+<option data-credits="3" value="5">Starter ($5/mo - 3 leads)</option>
+<option data-credits="10" selected="" value="15">Growth ($15/mo - 10 leads)</option>
+<option data-credits="40" value="50">Pro ($50/mo - 40 leads)</option>
+</select>
+</div>
+<div class="flex flex-col gap-2">
+<label class="font-label-mono text-label-mono text-on-surface">Expected Conversion Rate (%)</label>
+<input class="bg-surface-mid text-on-surface font-body-md p-3 rounded-lg outline-none focus:ring-2 focus:ring-secondary/50" id="roi-conversion" type="number" value="20"/>
+</div>
+<div class="flex flex-col gap-2">
+<label class="font-label-mono text-label-mono text-on-surface">Average Job Value ($)</label>
+<input class="bg-surface-mid text-on-surface font-body-md p-3 rounded-lg outline-none focus:ring-2 focus:ring-secondary/50" id="roi-value" type="number" value="500"/>
+</div>
+</div>
+<div class="w-full md:w-1/2 bg-surface-lowest rounded-xl p-unit-lg flex flex-col justify-center">
+<div class="mb-unit-md">
+<p class="font-label-mono text-label-mono text-on-surface-variant uppercase tracking-wider mb-2">Monthly Cost</p>
+<div class="font-headline-h1 text-headline-h1 text-on-surface" id="calc-cost">$15</div>
+</div>
+<div class="mb-unit-md">
+<p class="font-label-mono text-label-mono text-on-surface-variant uppercase tracking-wider mb-2">Projected Revenue</p>
+<div class="font-headline-h1 text-headline-h1 text-secondary" id="calc-revenue">$1,000</div>
+</div>
+<p class="font-body-sm text-body-sm text-primary bg-primary/10 p-3 rounded-lg mt-4 hidden" id="calc-warning">
+          Note: If your lead volume exceeds plan credits, consider upgrading to avoid processing pauses.
+        </p>
+</div>
+</div>
+</section>
+</div>
+<script>
+  document.addEventListener('DOMContentLoaded', () => {
+    const planSelect = document.getElementById('roi-plan');
+    const conversionInput = document.getElementById('roi-conversion');
+    const valueInput = document.getElementById('roi-value');
+    
+    const costDisplay = document.getElementById('calc-cost');
+    const revenueDisplay = document.getElementById('calc-revenue');
+    const warningDisplay = document.getElementById('calc-warning');
+    
+    function calculateROI() {
+      const planCost = parseFloat(planSelect.value);
+      const credits = parseInt(planSelect.options[planSelect.selectedIndex].getAttribute('data-credits'));
+      const conversionRate = parseFloat(conversionInput.value) / 100;
+      const jobValue = parseFloat(valueInput.value);
+      
+      const wonJobs = credits * conversionRate;
+      const revenue = wonJobs * jobValue;
+      
+      costDisplay.textContent = `$${planCost}`;
+      revenueDisplay.textContent = `$${revenue.toLocaleString(undefined, {minimumFractionDigits: 0, maximumFractionDigits: 0})}`;
+      
+      // Example conditional warning logic (could be expanded based on hypothetical external volume input)
+      if (credits < 5) {
+        warningDisplay.classList.remove('hidden');
+      } else {
+        warningDisplay.classList.add('hidden');
+      }
+    }
+    
+    planSelect.addEventListener('change', calculateROI);
+    conversionInput.addEventListener('input', calculateROI);
+    valueInput.addEventListener('input', calculateROI);
+    
+    // Initial calculate
+    calculateROI();
+  });
+</script></main><footer class="w-full bg-surface-container-lowest py-unit-xl border-t border-outline-variant"><div class="max-w-container-max mx-auto px-gutter-desktop grid grid-cols-1 md:grid-cols-4 gap-unit-xl"><div class="col-span-1 md:col-span-2 flex flex-col gap-unit-md"><div class="flex items-center gap-unit-sm"><img alt="T2B Chevron Logo" class="h-6 w-auto object-contain" src="https://lh3.googleusercontent.com/aida-public/AB6AXuBt2F0sYMGgvDpyEyTO-AGbn7GqOTU773P4cXd6TOVGmfl6Kww-TNc5oZOk14X1WHvUk6i9JPtlUR6_6NySu37fZDcHj77-1pQXjMk65URdOQuFS1dVAhyiqlSC1mf1zxI1Bl-zhnSBsYJN_zB-w2RvlMIHJ22oSO27V_cJrtQxRUwalM1pnCbCp-vzL-jwNR6-zRL3BcK6Y3NMsPqMWPtDGpOaEkJ0aafsHBLtEMd5iZO4EZCuHZOsYw"/><span class="font-headline-h3 text-body-md font-bold text-on-surface">T2B ENGINE</span></div><p class="text-caption text-on-surface-variant max-w-xs">High-performance industrial data processing for autonomous intelligence ecosystems.</p></div><div class="flex flex-col gap-unit-sm"><h4 class="text-label-mono text-on-surface font-bold uppercase tracking-wider">Navigation</h4><a class="text-caption text-on-surface-variant hover:text-secondary" href="#">Documentation</a><a class="text-caption text-on-surface-variant hover:text-secondary" href="#">API Status</a><a class="text-caption text-on-surface-variant hover:text-secondary" href="#">Changelog</a></div><div class="flex flex-col gap-unit-sm"><h4 class="text-label-mono text-on-surface font-bold uppercase tracking-wider">Legal</h4><a class="text-caption text-on-surface-variant hover:text-secondary" href="#">Privacy Policy</a><a class="text-caption text-on-surface-variant hover:text-secondary" href="#">Terms of Service</a></div></div><div class="max-w-container-max mx-auto px-gutter-desktop mt-unit-xl pt-unit-md border-t border-outline-variant/30 text-center text-caption text-on-surface-variant">© 2024 T2B Engine. Technical Industrial Protocol.</div></footer></body></html>

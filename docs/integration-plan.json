@@ -1,0 +1,402 @@
+{
+  "meta": {
+    "name": "T2B Engine — Upgrade & Backend-Frontend Integration Plan",
+    "version": "1.0.0",
+    "generated": "2026-09-02",
+    "executor": "agy (external agent). Execute batches IN ORDER (B0 -> B10). Read the docs-of-record before starting.",
+    "target_repo": "/home/roni/Roni_workspace/t2b",
+    "git": {
+      "repo_root": "/home/roni/Roni_workspace/t2b",
+      "base_branch": "main",
+      "work_branch": "integration/v1",
+      "policy": "Work and commit ONLY on integration/v1. NEVER push to master directly. Final merge to local main is a review step in B10, and pushing is NOT done by this plan — the owner pushes after review.",
+      "commit_per_batch": true,
+      "commit_format": "integration(B<batch>): <summary>"
+    },
+    "docs_of_record": [
+      "/home/roni/Roni_workspace/t2b/docs/IMPROVEMENT_ROADMAP.md",
+      "/home/roni/Roni_workspace/t2b/docs/RUNBOOK.md",
+      "/home/roni/Roni_workspace/t2b/docs/PROFITABILITY_MODEL.md",
+      "/home/roni/Roni_workspace/t2b/docs/OSS_RESEARCH.md",
+      "/home/roni/Roni_workspace/t2b/frontend/design-audit.md",
+      "/home/roni/Roni_workspace/t2b/research/00-market-comps.md",
+      "/home/roni/Roni_workspace/t2b/research/01-feature-steal.md",
+      "/home/roni/Roni_workspace/t2b/research/02-oss-replacements.md",
+      "/home/roni/Roni_workspace/t2b/research/03-oss-algo-libs.md",
+      "/home/roni/Roni_workspace/t2b/research/04-security-audit.md",
+      "/home/roni/Roni_workspace/t2b/research/05-sms-compliance.md",
+      "/home/roni/Roni_workspace/t2b/research/06-economics-margin.md",
+      "/home/roni/Roni_workspace/t2b/research/07-perf-latency.md",
+      "/home/roni/Roni_workspace/t2b/research/08-algo-upgrade.md",
+      "/home/roni/Roni_workspace/t2b/research/09-analytics-monitoring.md"
+    ],
+    "executor_guardrails": [
+      "NEVER print, log, or commit real secrets (.env, ~/.claude/settings.json). All secret names go into .env.example only.",
+      "NEVER run anything against t2b.helpotron.dpdns.org or any production URL. Localhost only (port 5000).",
+      "KEEP ENVIRONMENT=development during all work. The production switch happens in B10 handoff only.",
+      "Never kill processes with pkill — kill by exact PID.",
+      "Do not touch user_state.db*, backups/*, or any existing data file except via the migration runner.",
+      "Full implementation only. NO placeholders, NO stubs, NO TODO markers. If a task cannot be fully implemented, STOP and report instead of faking it.",
+      "Each batch: run its tests until green before committing; a red suite blocks the next batch.",
+      "Do not modify any file outside the paths listed in this plan without a reason stated in the commit message."
+    ]
+  },
+
+  "global_config": {
+    "paths": {
+      "app": "/home/roni/Roni_workspace/t2b/roofing-lead-bot",
+      "frontend": "/home/roni/Roni_workspace/t2b/frontend",
+      "bundle": "/home/roni/Roni_workspace/t2b/stitch-output-v4/stitch_action_task_tracker",
+      "docs": "/home/roni/Roni_workspace/t2b/docs",
+      "research": "/home/roni/Roni_workspace/t2b/research",
+      "tests": "/home/roni/Roni_workspace/t2b/roofing-lead-bot/tests"
+    },
+    "pricing_model_LOCKED": {
+      "note": "This locked model SUPERSEDES the $149/$399 tier table in IMPROVEMENT_ROADMAP.md 0.1. Do not reintroduce old numbers.",
+      "trial": { "days": 7, "credits": 3, "card_required": false },
+      "plans": [
+        { "id": "starter", "name": "Starter", "monthly_price_cents": 500, "credits": 3, "per_lead_usd": 1.67 },
+        { "id": "growth", "name": "Growth", "monthly_price_cents": 1500, "credits": 10, "per_lead_usd": 1.50, "popular": true },
+        { "id": "pro", "name": "Pro", "monthly_price_cents": 5000, "credits": 40, "per_lead_usd": 1.25 }
+      ],
+      "rules": [
+        "Monthly reset: credits reset to plan credits on each renewal date. No rollover of unused credits.",
+        "Upgrade: instant — remaining days of billing cycle prorated by plan price; new credit balance = prorated credits + remaining.",
+        "Downgrade: takes effect at next renewal; credits stay until then.",
+        "Trial: 7 days, 3 credits, no card required. On trial expiry: trial credits void, texting continues only with a paid plan (free-text gate = consultation replies only, no unlock)."
+      ]
+    },
+    "banned_strings": ["29.80", "$149", "$399", "26.60", "Starter Pack", "Pro Pack", "Claim Starter", "credits never expire", "Top up"],
+    "banned_src_patterns": [
+      "cdn.tailwindcss.com",
+      "lh3.googleusercontent.com",
+      "gstatic.com/labs-code/stitch",
+      "fonts.googleapis.com",
+      "fonts.gstatic.com",
+      "Material Symbols",
+      "unpkg.com",
+      "cdn.jsdelivr.net"
+    ],
+    "design_tokens": {
+      "surface": "#131314",
+      "primary": "#b5c9d8",
+      "secondary": "#41e575",
+      "tertiary": "#e3c0a4",
+      "outline": "rgba(67,71,75,0.4)",
+      "fonts": "Space Grotesk (headline), Inter (body), JetBrains Mono (mono) — SELF-HOSTED, no remote font CDN",
+      "mode": "dark only"
+    },
+    "csp_final": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'",
+    "model_policy": {
+      "no_local_inference": true,
+      "door": {
+        "text_and_still_images": { "provider": "deepseek", "model": "deepseek-v4-flash-vision", "env_base_url": "https://api.deepseek.com/v1", "env_key_name": "DEEPSEEK_API_KEY", "env_model": "T2B_MODEL" },
+        "video_audio_generation": { "provider": "gemini", "model": "gemini-3.1-flash-lite", "env_key_name": "GEMINI_API_KEY", "env_model": "T2B_GEMINI_MODEL" }
+      },
+      "shared_pool": "one shared httpx.AsyncClient pool; per-provider circuit breaker (reuse circuit_breaker.py); key round-robin T2B_ROUTER_KEYS",
+      "guardrails": { "escalation_rate_limit": "T2B_ESCALATION_RATE_LIMIT=0.15", "daily_llm_budget": "T2B_DAILY_LLM_BUDGET", "clamp_tokens": 350, "cost_model": "COST_MODEL map for deepseek-chat and gemini-3.1-flash-lite" }
+    },
+    "quiet_hours": { "days": "Mon-Sat 09:00-20:00 local (recipient TZ via phonenumbers.time_zones_for_number)", "sunday": "Sunday 12:00-21:00 local (Texas SB 140)" },
+    "stop_regex": "^(STOP|END|CANCEL|UNSUBSCRIBE|UNSUB|QUIT|REMOVE|STOPALL|STOP)[!. ]*$",
+    "consent_copy": {
+      "checkbox_label": "I agree to receive recurring marketing texts about T2B Engine roofing services. Msg & data rates may apply. Reply STOP to unsubscribe. Frequency varies.",
+      "required_elements": ["message type", "frequency", "msg & data rates may apply", "Reply STOP to unsubscribe"],
+      "minors": "By signing up you also agree to our Privacy Policy and SMS Terms."
+    },
+    "scoring_v2": {
+      "note": "Deterministic only. The LLM never emits the score.",
+      "signals": [
+        { "signal": "Project size", "max": 20, "rules": ">=3000 sqft:20 · 2000-2999:15 · 1000-1999:10 · <1000:5 · unstated:0" },
+        { "signal": "Budget band", "max": 20, "rules": ">=25k:20 · 10-25k:12 · <10k:6 · unstated:0 (never inferred)" },
+        { "signal": "Urgency", "max": 15, "rules": "leak/emergency now:15 · weeks:10 · months:5 · research:0" },
+        { "signal": "Damage trigger", "max": 10, "rules": "leak/storm/hail/granule:10 · maintenance/aging:4 · none:0" },
+        { "signal": "Engagement depth", "max": 15, "rules": "5+turns:15 · 3-4:10 · 2:6 · 1:3" },
+        { "signal": "Completeness (membrane+slope)", "max": 5, "rules": "both:5 · one:2 · none:0" },
+        { "signal": "Responsiveness", "max": 10, "rules": "<5min:10 · <30min:6 · <2h:3 · >2h:0" },
+        { "signal": "Contact offered", "max": 5, "rules": "address:5 · email/property:3 · none:0" }
+      ],
+      "bands": { "hot": { "min": 70, "action": "instant contractor ping + priority" }, "warm": { "min": 45, "max": 69, "action": "daily digest" }, "nurture": { "max": 44, "action": "sequence only" } }
+    }
+  },
+
+  "test_suites": [
+    { "suite_id": "S0", "cmd": "cd /home/roni/Roni_workspace/t2b/roofing-lead-bot && python -m pytest tests/ -q", "gate": "baseline — must be green before B1", "note": "existing 19 test files" },
+    { "suite_id": "S1", "cmd": "cd /home/roni/Roni_workspace/t2b/roofing-lead-bot && python -m pytest tests/test_frontend_contract.py tests/test_static_serving.py -q", "gate": "B1", "note": "new file test_frontend_contract.py" },
+    { "suite_id": "S2", "cmd": "cd /home/roni/Roni_workspace/t2b/roofing-lead-bot && python -m pytest tests/test_pricing_model.py tests/test_billing_api.py tests/test_stripe_webhook.py tests/test_pricing.py -q", "gate": "B2", "note": "new files; old test_pricing.py updated to locked model" },
+    { "suite_id": "S3", "cmd": "cd /home/roni/Roni_workspace/t2b/roofing-lead-bot && python -m pytest tests/test_security_hardening.py tests/test_otp_abuse.py tests/test_csrf.py -q", "gate": "B3", "note": "new file test_security_hardening.py" },
+    { "suite_id": "S4", "cmd": "cd /home/roni/Roni_workspace/t2b/roofing-lead-bot && python -m pytest tests/test_sms_compliance.py tests/test_consent_api.py -q", "gate": "B4", "note": "new files" },
+    { "suite_id": "S5", "cmd": "cd /home/roni/Roni_workspace/t2b/roofing-lead-bot && python -m pytest tests/test_async_reply.py -q", "gate": "B5", "note": "new file; include latency probe: tests/perf/probe_latency.py" },
+    { "suite_id": "S6", "cmd": "cd /home/roni/Roni_workspace/t2b/roofing-lead-bot && python -m pytest tests/test_pipeline_stages.py tests/test_scoring_v2.py tests/evals/test_eval_gate.py -q", "gate": "B6", "note": "evals golden JSONL in tests/evals/golden_extraction.jsonl; LLM-call tests mocked; RUN_LLM_EVALS=1 enables real-LLM runs" },
+    { "suite_id": "S7", "cmd": "cd /home/roni/Roni_workspace/t2b/roofing-lead-bot && python -m pytest tests/test_sequence_engine.py tests/test_requal.py -q", "gate": "B7", "note": "new files" },
+    { "suite_id": "S8", "cmd": "cd /home/roni/Roni_workspace/t2b/roofing-lead-bot && python -m pytest tests/test_enrichment.py tests/test_dedupe.py -q", "gate": "B8", "note": "new files; DNS mocked" },
+    { "suite_id": "S9", "cmd": "cd /home/roni/Roni_workspace/t2b/roofing-lead-bot && python -m pytest tests/test_events_metrics.py tests/test_experiments.py -q", "gate": "B9", "note": "new files" },
+    { "suite_id": "S10", "cmd": "cd /home/roni/Roni_workspace/t2b/roofing-lead-bot && python -m pytest tests/ -q && bash scripts/smoke.sh", "gate": "FINAL", "note": "full suite + smoke battery; smoke.sh new (B10)" }
+  ],
+
+  "batches": [
+    {
+      "batch_id": "B0",
+      "phase": "P0",
+      "goal": "Repo prep and baseline.",
+      "precheck": "cd /home/roni/Roni_workspace/t2b && git status — expect clean tree (untracked docs/research/stitch-output-* ok) on main.",
+      "tasks": [
+        { "id": "B0-T1", "title": "Create work branch", "action": "git", "spec": "cd /home/roni/Roni_workspace/t2b && git checkout -b integration/v1", "accept": ["branch integration/v1 exists"] },
+        { "id": "B0-T2", "title": "Commit unpushed artifacts", "action": "git", "files": ["docs/", "research/", "stitch-output-v2/", "stitch-output-v3/", "stitch-output-v4/"], "spec": "git add docs research stitch-output-v2 stitch-output-v3 stitch-output-v4 && git commit -m 'docs: research reports (00-09), improvement roadmap, stitch bundle v4'", "accept": ["git status shows no untracked docs/research/stitch-output-*"] },
+        { "id": "B0-T3", "title": "Baseline test run", "action": "run", "spec": "python -m pytest tests/ -q", "accept": ["suite green; record pass count in B0 commit message"] }
+      ],
+      "test": "S0",
+      "commit": "integration(B0): baseline + artifact commits"
+    },
+
+    {
+      "batch_id": "B1",
+      "phase": "P0",
+      "goal": "Frontend finish: canonical bundle swap, de-CDN all 10 pages, unique titles+meta, self-hosted fonts, consolidated styles, api.js contract merge, portal wiring, CSP hardening. (Supersedes stitch-followup-v4 §1-§5; user decision: integration pass owns these fixes.)",
+      "precheck": "test -d /home/roni/Roni_workspace/t2b/stitch-output-v4/stitch_action_task_tracker",
+      "tasks": [
+        {
+          "id": "B1-T1", "title": "Swap canonical pages into frontend/", "action": "copy",
+          "files": ["/home/roni/Roni_workspace/t2b/frontend/index.html", "/home/roni/Roni_workspace/t2b/frontend/pricing.html", "/home/roni/Roni_workspace/t2b/frontend/how_it_works.html", "/home/roni/Roni_workspace/t2b/frontend/consumer.html", "/home/roni/Roni_workspace/t2b/frontend/contact.html", "/home/roni/Roni_workspace/t2b/frontend/privacy.html", "/home/roni/Roni_workspace/t2b/frontend/sms_optin.html", "/home/roni/Roni_workspace/t2b/frontend/404.html", "/home/roni/Roni_workspace/t2b/frontend/auth/index.html", "/home/roni/Roni_workspace/t2b/frontend/app/index.html"],
+          "spec": "Copy each v4 bundle page's code.html: index.html/code.html -> frontend/index.html; pricing.html/code.html -> frontend/pricing.html; how_it_works.html/code.html -> frontend/how_it_works.html; consumer.html/code.html -> frontend/consumer.html; contact.html/code.html -> frontend/contact.html; privacy.html/code.html -> frontend/privacy.html; sms_optin.html/code.html -> frontend/sms_optin.html; 404.html/code.html -> frontend/404.html; auth_index.html/code.html -> frontend/auth/index.html; app_index.html/code.html -> frontend/app/index.html. Delete obsolete v1 files: frontend/how-it-works.html (hyphen), frontend/README.md staleness is fine to refresh in B10. Keep frontend/assets only as created by tasks below (delete old assets/* first: styles.css, api.js, logo.svg are replaced; delete anything else old).",
+          "accept": ["10 files exist", "frontend/how-it-works.html absent"]
+        },
+        {
+          "id": "B1-T2", "title": "Strip CDNs and remote assets on all pages", "action": "transform", "files": ["frontend/*.html", "frontend/auth/index.html", "frontend/app/index.html"],
+          "spec": "Over every page, programmatically: (1) delete any <script ... src=\"https://cdn.tailwindcss.com...\"> tag entirely; (2) replace every img src=\"https://lh3.googleusercontent.com/aida...\" with src=\"assets/logo.svg\"; (3) replace every img src=\"https://www.gstatic.com/labs-code/stitch/stitch-placeholder-300x300.svg\" with src=\"assets/logo.svg\" (or an inline initials circle span if a page shows an avatar — use textContent, never innerHTML); (4) delete the <link href=\"https://fonts.googleapis.com...\"> line; (5) move every <script>...</script> INLINE body into an external file /home/roni/Roni_workspace/t2b/frontend/assets/js/<pagename>.js (module scripts keep relative asset paths; the HTML keeps only <script type=\"module\" src=\"assets/js/<pagename>.js\"></script>). All relative hrefs stay preserved (nav uses final names: index.html, how_it_works.html, pricing.html, contact.html, consumer.html, privacy.html, sms_optin.html).",
+          "accept": ["grep -rE 'cdn.tailwindcss.com|lh3.googleusercontent.com|gstatic.com/labs-code|fonts.googleapis.com|fonts.gstatic.com|Material' frontend/ -> 0 hits", "no inline <script> without src in any page except tiny JSON-LD if present"]
+        },
+        {
+          "id": "B1-T3", "title": "Unique titles + meta descriptions", "action": "transform", "files": ["frontend/index.html", "frontend/pricing.html", "frontend/how_it_works.html", "frontend/consumer.html", "frontend/contact.html", "frontend/privacy.html", "frontend/sms_optin.html", "frontend/404.html", "frontend/auth/index.html", "frontend/app/index.html"],
+          "spec": "Set exactly (title / meta description): index.html 'T2B Engine | Automated Roofing Estimates' / 'Turn inbound inquiries into signed roofing contracts automatically. AI estimator replies in under 5 seconds.'; pricing.html 'Pricing — T2B Engine' / 'Simple monthly plans: Starter $5, Growth $15, Pro $50. Credits reset monthly, no rollover. 7-day free trial, no card.'; how_it_works.html 'How It Works — T2B Engine' / 'Text-to-lead pipeline: AI qualified roofing leads delivered in minutes, not hours.'; consumer.html 'For Homeowners — T2B Engine' / 'Get a fast, honest roofing estimate from licensed contractors. Start by texting us.'; contact.html 'Contact — T2B Engine' / 'Talk to the T2B Engine team about roofing lead generation for your company.'; privacy.html 'Privacy Policy — T2B Engine' / 'How T2B Engine collects, uses, and deletes your data.'; sms_optin.html 'SMS Opt-in — T2B Engine' / 'Opt in to receive recurring marketing texts from T2B Engine. Msg & data rates may apply. Reply STOP to unsubscribe.' (fix current wrong title 'SMS Opt-out'); 404.html '404 — Page Not Found' (exists); auth/index.html 'T2B Engine — Contractor Login' / 'Contractor portal sign in.'; app/index.html 'T2B Portal — Contractor Dashboard' / 'Live lead pipeline, credits, and analytics for T2B Engine contractors.'",
+          "accept": ["exactly 10 unique <title>s, matches map above", "each page has non-empty meta description"]
+        },
+        {
+          "id": "B1-T4", "title": "Consolidated styles + self-hosted fonts", "action": "create",
+          "files": ["/home/roni/Roni_workspace/t2b/frontend/assets/styles.css", "/home/roni/Roni_workspace/t2b/frontend/assets/fonts/"],
+          "spec": "Base = copy /home/roni/Roni_workspace/t2b/stitch-output-v4/stitch_action_task_tracker/assets_styles.css (tokens: surface #131314, primary #b5c9d8, secondary #41e575, tertiary #e3c0a4, outline rgba(67,71,75,0.4)). Self-host fonts: curl 'https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap' with a Chrome User-Agent to get woff2 URLs; download each woff2 into frontend/assets/fonts/; prepend @font-face blocks (font-family Space Grotesk / Inter / JetBrains Mono, src url('assets/fonts/<file>.woff2') format('woff2'), font-display:swap) and REPLACE any Google-hosted @import/@font-face URLs. If a class used by any page is missing from styles.css, ADD it (do not re-add CDN; expand the stylesheet so no page depends on tailwind utilities).",
+          "accept": ["assets/fonts/*.woff2 exist", "no 'fonts.g' host in styles.css", "pages render with utilities: heading color/weight and button bg computed styles non-empty (manual smoke via curl + grep is insufficient — run the page in a headless check or verify each body class has a rule: for c in $(grep -ohE 'class=\"[^\"]+' frontend/*.html | tr ' ' '\\n' | sort -u); check styles.css defines it — allowlist: layout-only classes w/o styling (flex, grid, w-*, h-*, gap-* if they are static utility-safe), everything else must resolve"]
+        },
+        {
+          "id": "B1-T5", "title": "Merge api.js contract (with the pricing fix)", "action": "create",
+          "files": ["/home/roni/Roni_Workspace/t2b/frontend/assets/api.js"],
+          "spec": "Output = assets_api.js_2.txt content VERBATIM (it supersedes part 1: it is the full MOCK_DATA with /api/config, /api/billing, /api/metrics, /api/leads (6 entries), /api/leads/:id, /api/steps, /api/experiments) but: REMOVE the unlock_price key if present (banned 29.80), keep export default api and api.applyExperiment. Mode semantics unchanged: ?mock=0 -> real fetch to same-origin, fallback-to-mock on error is DELIBERATE (demo) and logged as warn. No other change.",
+          "accept": ["grep -E '29.80|unlock_price' frontend/assets/api.js -> 0 hits", "node --check frontend/assets/api.js clean (it is an ES module: node --input-type=module -e \"import('...')\" or skip node and rely on browser smoke)"]
+        },
+        {
+          "id": "B1-T6", "title": "Wire portal + forms to the shared api layer", "action": "edit",
+          "files": ["/home/roni/Roni_workspace/t2b/frontend/app/index.html", "/home/roni/Roni_workspace/t2b/frontend/assets/js/app_index.js", "/home/roni/Roni_workspace/t2b/frontend/auth/index.html", "/home/roni/Roni_workspace/t2b/frontend/assets/js/auth_index.js", "/home/roni/Roni_workspace/t2b/frontend/contact.html", "/home/roni/Roni_workspace/t2b/frontend/sms_optin.html"],
+          "spec": "app page: import api from '../assets/api.js'; bind data: /api/metrics -> stat cards (leads_in, unlocked, reply_p50, cost_per_unlock, credits) and funnel bars; /api/billing -> trial/plan/credits_left card; /api/leads -> lead list (id, score, band, status, unread, recency_min, facts, facts_chips); /api/steps -> onboarding steps; /api/experiments -> data-variant on root. auth page: POST /api/auth/login + /api/auth/request-otp via api() with options {method:'POST', headers:{'Content-Type':'application/json','X-CSRF-Token': <from cookie/meta>}, body: JSON.stringify(...)}; on 401 render error state. contact.html + sms_optin.html: POST /api/contact and POST /api/consent respectively (endpoints built in B2/B4; until then forms must not 500 — backend tasks land same plan). ALL lead-field rendering uses textContent / createElement — NEVER innerHTML with data (C-04).",
+          "accept": ["grep 'innerHTML' frontend/app frontend/auth frontend/contact.html -> 0 hits", "app page requests /api/* paths on load with ?mock=0 (dev server)"]
+        },
+        {
+          "id": "B1-T7", "title": "CSP hardening + static caching", "action": "edit",
+          "files": ["/home/roni/Roni_workspace/t2b/roofing-lead-bot/app.py"],
+          "spec": "Set Content-Security-Policy to global_config.csp_final (script-src 'self' — no 'unsafe-inline'; style-src 'self' — no 'unsafe-inline'; font-src 'self'). Requirement: inline scripts moved to files in B1-T2, and any inline style attributes/block removed or moved into styles.css (style attributes count as inline styles — move inline style=\"...\" to classes). Add Cache-Control for /assets/*: in after_request, if request.path.startswith('/assets/'): response.headers['Cache-Control']='public, max-age=31536000, immutable'; for .html: 'no-cache'.",
+          "accept": ["CSP header contains script-src 'self' and no unsafe-inline", "curl -sI localhost:5000/assets/styles.css shows Cache-Control public,max-age=31536000"]
+        }
+      ],
+      "test": "S1",
+      "commit": "integration(B1): frontend canon swap, de-CDN, self-hosted fonts, api.js contract, portal wiring, CSP"
+    },
+
+    {
+      "batch_id": "B2",
+      "phase": "P0",
+      "goal": "Money + billing: replace legacy $10/$30/$80 lead tiers with the LOCKED credit model; wire Stripe links per plan with correct metadata; build /api/config + /api/billing to the api.js contract; trial manager; contact endpoint.",
+      "precheck": "grep -n 'Starter -' pricing.py — old tiers present (expected).",
+      "tasks": [
+        {
+          "id": "B2-T1", "title": "Replace pricing engine with credit plan model", "action": "replace",
+          "files": ["/home/roni/Roni_workspace/t2b/roofing-lead-bot/pricing.py"],
+          "spec": "Rewrite: SubscriptionTier = TRIAL/STARTER/GROWTH/PRO (they are the only states; keep values 'trial'/'starter'/'growth'/'pro'). Keep LeadQuality enum ONLY for compatibility shims that still reference it (dispute flows already credit-based) — if no production code needs it, delete it and fix imports. PRICING_TIERS = the 4 tiers from global_config.pricing_model_LOCKED (trial: price 0, credits 3, meta card_required false + days 7; starter/growth/pro with monthly_price_cents + credits + per_lead). Add credit math helpers: credits_for_plan(plan_id), price_for_plan(plan_id), prorated_upgrade_credits(current_plan,new_plan,days_left_in_cycle), reset_at_renewal. Keep calculate_dispute_refund (1 credit) unchanged.",
+          "accept": ["python -c \"from pricing import PRICING_TIERS; print(list(PRICING_TIERS))\" -> trial, starter, growth, pro", "no '$149|$399|29.80|26.60|LeadQuality' leftovers in pricing.py imports chain: grep -rn 'STARTER_5x\\|PRO_5x\\|PAY_PER_USE' . -> 0 hits"]
+        },
+        {
+          "id": "B2-T2", "title": "Trial manager replaces free_tier", "action": "replace",
+          "files": ["/home/roni/Roni_Workspace/t2b/roofing-lead-bot/free_tier.py"],
+          "spec": "FreeTierManager -> TrialManager: grant_trial(tenant_id) stores trial_started_at + trial_expires_at (now+7d) + trial_credits=3 + card_required=false on contractor_account/tenant state; is_trial_active(tenant_id), days_left(tenant_id); credits_from_trial used via the credit balance (registration grants 3 credits into contractor_account.credit_balance, decremented on unlock). On expiry: trial credits are revoked (credit balance floored at what was paid for — 0 for pure trials) and the portal shows upsell. 'free_lead_budget_used' style fields removed. Keep TenantBudgetManager EXACTLY as-is (still used by /api/usage).",
+          "accept": ["test: new tenant registers -> credit_balance=3 and /api/billing shows in_trial true days_left 7", "after simulated 8 days -> in_trial false, credits_left 0, plan null"]
+        },
+        {
+          "id": "B2-T3", "title": "Subscriptions: credit packs, monthly reset, no rollover, instant upgrade / downgrade-at-renewal", "action": "replace",
+          "files": ["/home/roni/Roni_workspace/t2b/roofing-lead-bot/subscriptions.py"],
+          "spec": "create_subscription(tenant_id, plan_id) writes subscription row (tier, monthly_limit=plan credits, monthly_used=0, price_cents, renewal_date=now+30d, status active) and sets credit_balance=plan credits (unless mid-cycle upgrade — see apply_upgrade). apply_upgrade(tenant_id, new_plan): prorate remaining days of current cycle, new balance = prorated_remaining_credits + new plan credits, renewal_date unchanged. apply_downgrade(tenant_id, new_plan): only at renewal (scheduled flag pending_downgrade_plan); at renewal, tier+limit switch, balance set to new plan credits. get_subscription_status -> add credits (read credit_balance), days_to_renewal. record_credit_spend(tenant_id, credits, reason) decrements + audit_log row 'credit_spend'. record_credit_grant(tenant_id, credits, reason) increments. NO rollover: renewal resets balance to plan credits exactly.",
+          "accept": ["unit: create growth -> balance 10; spend 4 -> 6; simulate renewal -> balance 10 (not 16)", "upgrade mid-cycle keeps renewal_date and adds prorated credits", "pending downgrade only applies at renewal"]
+        },
+        {
+          "id": "B2-T4", "title": "Stripe link creation per plan + metadata fix", "action": "edit",
+          "files": ["/home/roni/Roni_workspace/t2b/roofing-lead-bot/closing.py", "/home/roni/Roni_workspace/t2b/roofing-lead-bot/app.py"],
+          "spec": "create_stripe_payment_link(plan_id, contractor_id) -> checkout session with mode 'payment', line item price = plan monthly price, metadata {contractor_id: <or lead_token if pre-auth>, credits: <plan credits>, plan_id: <id>, amount_total mirrored}. In app.py webhook_twilio_sms intent==buy: call with plan determined by user's current status (no plan -> default Growth? NO — send the pricing page hint instead: if no plan, link to /pricing.html and do not mint; if plan exists, link that plan's renewal). FIX the metadata bug: current create_stripe_payment_link(metadata={'buyer': user_number}) vs webhook reading metadata 'contractor_id' — unify on 'contractor_id' (or lead_token when user_number is a consumer phone that maps to a lead row: apply_payment_credit already handles lead_id binding).",
+          "accept": ["payment link creation asserts metadata contains contractor_id and credits matching the plan", "test_stripe_webhook.py: webhook with metadata contractor_id lands credits (existing test updated)", "metadata key 'buyer' no longer produced"]
+        },
+        {
+          "id": "B2-T5", "title": "Webhook: record amount_total, plan sanity, fail-closed", "action": "edit",
+          "files": ["/home/roni/Roni_workspace/t2b/roofing-lead-bot/app.py"],
+          "spec": "In webhook_stripe: (a) event object amount_total captured and written into events payment_received (see B9) AND audit_log; (b) credits from metadata must match the plan's credits for plan_id IF plan_id present (mismatch => log critical + credit plan credits anyway, never mint more than plan credits + margin 0); (c) fail-closed: mock events ONLY when ENVIRONMENT != production AND ALLOW_MOCK_WEBHOOKS=1; placeholder/absent secret => 503 with critical log in every environment (no dev-mint path); (d) invoice.payment_succeeded for a subscription plan -> apply_upgrade/auto-renewal path.",
+          "accept": ["ENVIRONMENT=production without secret => 503 and NOTHING minted (existing test) ", "ALLOW_MOCK_WEBHOOKS=1 + development => mock credit works (dev test)", "dev without ALLOW_MOCK_WEBHOOKS => 503"]
+        },
+        {
+          "id": "B2-T6", "title": "API contract endpoints: /api/config, /api/billing, /api/plans update", "action": "create",
+          "files": ["/home/roni/Roni_workspace/t2b/roofing-lead-bot/api/plans.py", "/home/roni/Roni_workspace/t2b/roofing-lead-bot/api/billing.py", "/home/roni/Roni_workspace/t2b/roofing-lead-bot/app.py"],
+          "spec": "NEW blueprint billing_bp (register in app.py under /api): GET /api/billing -> {in_trial, days_left, credits_left, plan: {id,name,price,credits}|null, transactions: [{date,event,delta,usd}]} (transactions from audit_log credit_spend/credit_grant/trial_started/payment_received, latest 20, desc). GET /api/config (public, no auth) -> {plans: [{id,name,price,credits,per_lead,popular}], trial: {days:7, credits:3, card_required:false}, variant: 'A'}. Update api/plans.py get_plans to derive from new PRICING_TIERS (same shape as before but fields credits) and include lead_quality_tiers only if still referenced by old UI — portal uses /api/config now.",
+          "accept": ["curl localhost:5000/api/config returns plans starter/growth/pro with 5/15/50 and credits 3/10/40 and trial object", "GET /api/billing on seeded trial account returns in_trial true with transactions dated"]
+        },
+        {
+          "id": "B2-T7", "title": "Contact endpoint", "action": "create",
+          "files": ["/home/roni/Roni_workspace/t2b/roofing-lead-bot/api/contact.py", "/home/roni/Roni_workspace/t2b/roofing-lead-bot/app.py"],
+          "spec": "POST /api/contact -> validate {name, company, email, message} (email via python-email-validator when installed, else simple regex), rate-limited per IP (TokenBucketRateLimiter 5/hour), row into new table contact_request (contact_id, name, company, email, message, ip, created_at, handled 0). Also POST /api/consent stub NOT here (B4 owns consent). Contact requests notify Bob via /home/roni/Roni_Workspace/telebridge/tg_send.sh (best-effort, failure logged not fatal).",
+          "accept": ["POST valid -> 200 with contact_id", "POST 6th in an hour from same IP -> 429", "row persisted"]
+        }
+      ],
+      "test": "S2",
+      "commit": "integration(B2): locked credit pricing model, trial manager, stripe plan links + metadata fix, api config/billing contract, contact endpoint"
+    },
+
+    {
+      "batch_id": "B3",
+      "phase": "P0",
+      "goal": "Security remediation (report 04 priority C-01..M-07). Many items partly landed in b996deb — VERIFY each, close the rest.",
+      "precheck": "grep -n 'using_placeholder' app.py — existing partial fail-closed.",
+      "tasks": [
+        { "id": "B3-C01", "title": "C-01/C-02 webhook secrets fail-closed everywhere", "action": "edit", "files": ["/home/roni/Roni_workspace/t2b/roofing-lead-bot/app.py", "/home/roni/Roni_workspace/t2b/roofing-lead-bot/src/channels.py"], "spec": "Both twilio and telegram webhooks: if secret missing/placeholder/empty -> 403 (or 503) with critical log in ALL environments, except when ALLOW_MOCK_WEBHOOKS=1 and ENVIRONMENT=development. Telegram currently only verifies when secret set (app.py:211-214) — flip to fail-closed. Twilio verify_signature(): confirm it returns False on missing signature data (no shortcut).", "accept": ["pytest: missing secret -> 403 for both webhooks; dev mock flag -> 200 path works"] },
+        { "id": "B3-C03", "title": "C-03 lead_token exact match + validation + dedicated column", "action": "edit", "files": ["/home/roni/Roni_workspace/t2b/roofing-lead-bot/state_store.py", "/home/roni/Roni_workspace/t2b/roofing-lead-bot/src/channels.py", "/home/roni/Roni_workspace/t2b/roofing-lead-bot/migrate_state.py"], "spec": "Add lead.lead_token TEXT + UNIQUE partial index WHERE lead_token IS NOT NULL; token format [A-Za-z0-9_-]{16,64} minted at lead creation; /start <token> lookup is exact-match on the column (never LIKE, never channel_key fallback); invalid charset -> 404 'invalid link'. Telegram handle_start_payload rewrite to use it. Frontend nav/copy untouched.", "accept": ["test: /start % matches nothing; /start with valid token converts; malformed token rejected without DB error"] },
+        { "id": "B3-C04", "title": "C-04 XSS verification (frontend side done in B1)", "action": "verify", "files": ["/home/roni/Roni_workspace/t2b/frontend"], "spec": "Confirm: no innerHTML with dynamic data (grep), no eval, CSP no unsafe-inline. Fix any case found.", "accept": ["grep -rn 'innerHTML\\|eval(' frontend/app frontend/auth -> 0 hits", "CSP header has script-src 'self' only"] },
+        { "id": "B3-H01", "title": "H-01 session/CSRF secrets required", "action": "edit", "files": ["/home/roni/Roni_workspace/t2b/roofing-lead-bot/config.py", "/home/roni/Roni_workspace/t2b/roofing-lead-bot/security/sessions.py"], "spec": "No default fallback values for SESSION_SECRET / CSRF secret — settings validator raises on empty in production and warns loudly in development; tests set explicit values (update conftest env).", "accept": ["ENVIRONMENT=production + empty session secret -> app import raises", "tests green with explicit test keys"] },
+        { "id": "B3-H02", "title": "H-02 tenant scoping: remove OR tenant='default' catch-all", "action": "edit", "files": ["/home/roni/Roni_workspace/t2b/roofing-lead-bot/state_store.py", "/home/roni/Roni_workspace/t2b/roofing-lead-bot/api/leads.py"], "spec": "grep 'tenant_id.*default' across state_store/api — every lead/state query must scope tenant explicitly; unnamed row => no result (no pooled fallback). Legacy rows with tenant_id='default' stay readable only via explicit tenant 'default' (dev DB).", "accept": ["test: lease list for tenant A returns zero B rows without OR-default", "existing test_leads green"] },
+        { "id": "B3-H03", "title": "H-03 dispute un-locks the lead", "action": "edit", "files": ["/home/roni/Roni_workspace/t2b/roofing-lead-bot/api/leads.py", "/home/roni/Roni_workspace/t2b/roofing-lead-bot/state_store.py"], "spec": "Dispute endpoint (leads/<id>/dispute): refund 1 credit AND set is_unlocked=0, status='disputed'; add audit_log row dispute_refund; guard: a disputed lead can never be unlocked again without a new payment.", "accept": ["test: unlock -> dispute -> is_unlocked=0 and balance +1", "unlock on disputed lead -> 409"] },
+        { "id": "B3-H04", "title": "H-04 rate limit register/login/request-otp per IP+phone", "action": "edit", "files": ["/home/roni/Roni_Workspace/t2b/roofing-lead-bot/api/auth.py", "/home/roni/Roni_Workspace/t2b/roofing-lead-bot/rate_limiter.py"], "spec": "Sliding-window per IP+phone: register 3/hour/IP; request-otp 3/hour/phone + 10/day/IP; login 5/5min/IP+phone. Reuse TokenBucketRateLimiter or add SlidingWindowRateLimiter class (same file). Over-limit -> 429 with retry_after. OTP itself: 6 attempts then invalidate (verify existing test_otp_abuse).", "accept": ["test_otp_abuse green (update expectations if stricter)", "new test: 4th request-otp same phone in an hour -> 429"] },
+        { "id": "B3-M", "title": "M-01..M-07 mixed sweep", "action": "edit", "files": ["/home/roni/Roni_workspace/t2b/roofing-lead-bot/config.py", "/home/roni/Roni_workspace/t2b/roofing-lead-bot/security/otp.py", "/home/roni/Roni_workspace/t2b/roofing-lead-bot/security/sessions.py", "/home/roni/Roni_workspace/t2b/roofing-lead-bot/ai_conversation.py", "/home/roni/Roni_workspace/t2b/roofing-lead-bot/app.py", "/home/roni/Roni_workspace/t2b/roofing-lead-bot/monitor.py"], "spec": "M-01 no silent mock fallback on live-API failure: ai layer raises through breaker (already) and webhook returns 5xx-internal reply — verify no path mints demo data on live failure; M-02 verify-otp issues a REAL session cookie (security/sessions.create_session) and auth/me returns contractor — fix if it only returns success; M-03 Set-Cookie; Secure on all cookies (prod); M-04 grep demo-credit copy in frontend -> zero (portal copy updated in B1 if needed); M-05 chmod 600 user_state.db* + .env*; M-06 logger calls that include phone/e-mail -> redact via monitor.redact (middle 4 digits + last 2 or hash suffix) — sweep app.py, channels, state_store (state_store must be SILENT about message bodies); M-07 settings.environment default 'production', dev is explicit: set ENVIRONMENT default in config.py with model_validator warning + config.py REQUIRED_PROD_KEYS extended with SESSION_SECRET, CSRF_SECRET, DEEPSEEK_API_KEY, TWILIO_AUTH_TOKEN, STRIPE_WEBHOOK_SECRET, STRIPE_SECRET_KEY.", "accept": ["grep 'Set-Cookie' path: Secure present when ENVIRONMENT=production in test client", "chmod: stat -c %a user_state.db -> 600", "M-04 grep 'demo credit' frontend/ -> 0", "config import with ENVIRONMENT unset -> defaults production"] }
+      ],
+      "test": "S3",
+      "commit": "integration(B3): security C/H/M closure, tenant scoping, dispute unlock, rate limiting, secrets fail-fast"
+    },
+
+    {
+      "batch_id": "B4",
+      "phase": "P0",
+      "goal": "SMS/TCPA compliance (report 05): STOP handler, consent capture, send guard, quiet hours, disclosure, OTP segregation, privacy API.",
+      "precheck": "grep -n 'STOP' app.py — currently routes to AI.",
+      "tasks": [
+        { "id": "B4-T1", "title": "STOP/optout handler before LLM", "action": "edit", "files": ["/home/roni/Roni_Workspace/t2b/roofing-lead-bot/app.py", "/home/roni/Roni_Workspace/t2b/roofing-lead-bot/state_store.py"], "spec": "In handle_inbound_message, before rate-limit/LLM: normalized = re.sub('[^A-Z0-9 ]','',msg).upper(); if re.fullmatch(global_config.stop_regex, normalized): set lead.optout_at=now, optout_evidence=msg, status stays, insert optout_ledger row; reply EXACTLY ONE confirmation ('You are unsubscribed. No more messages from T2B Engine. Reply HELP for help.') and record stop_optout event; NEVER call the LLM, never send again (send guard covers). Sync analog for Telegram channel keyed by chat_id (same helper).", "accept": ["test matrix: STOP, STOP!, Stop, stop, END, CANCEL, UNSUBSCRIBE, UNSUB, QUIT, REMOVE, STOPALL -> one confirmation + LLM call count 0", "'stop please' (not exact) -> normal flow"] },
+        { "id": "B4-T2", "title": "Consent columns + ledger + /api/consent", "action": "edit", "files": ["/home/roni/Roni_Workspace/t2b/roofing-lead-bot/state_store.py", "/home/roni/Roni_Workspace/t2b/roofing-lead-bot/migrate_state.py", "/home/roni/Roni_Workspace/t2b/roofing-lead-bot/api/consent.py", "/home/roni/Roni_Workspace/t2b/roofing-lead-bot/app.py"], "spec": "Schema: lead.consent_at TEXT, lead.consent_source TEXT, lead.optout_at TEXT, lead.optout_evidence TEXT (idempotent ALTER); NEW table optout_ledger(ledger_id, phone, action, ts, evidence, actor_ip); NEW table consent_record(consent_id, phone, checkbox_copy_hash, consent_at, ip, user_agent) — consent records kept 5 years. POST /api/consent: requires checkbox true (unchecked -> 400 with the exact missing-element message), validates phone E.164 (phonenumbers), stores + grants lead consent; mirrors the four 10DLC elements in the copy (frontend sms_optin.html now posts here). Also GET /api/privacy/<phone> (auth contractor) -> access payload; DELETE /api/privacy/<phone> -> deletes raw PII rows per retention posture (CCPA-style), keeps consent ledger hash.", "accept": ["POST /api/consent with checkbox false -> 400", "with checkbox true -> 200 + consent_record row + lead.consent_at set", "privacy DELETE removes lead PII row, keeps ledger"] },
+        { "id": "B4-T3", "title": "Send guard + quiet hours + disclosure + OTP sender", "action": "edit", "files": ["/home/roni/Roni_Workspace/t2b/roofing-lead-bot/src/channels.py", "/home/roni/Roni_Workspace/t2b/roofing-lead-bot/ai_conversation.py", "/home/roni/Roni_Workspace/t2b/roofing-lead-bot/security/otp.py"], "spec": "send_text: before send, look up lead by phone: optout_at not null -> hard refuse + log; quiet hours: time_zones_for_number(phone) local hour not in global_config.quiet_hours -> queue (defer) + log deferred, do not send (mirror Twilio 21610). marketing_disclosure(): append '\\n\\nMsg & data rates may apply. Reply STOP to opt out.' on promotional turns (ai_conversation marks promo). OTP sender: separate from_number from the marketing sender (config T2B_OTP_FROM vs T2B_SMS_FROM).", "accept": ["test: optout number -> send refused", "test: 21:30 local -> message deferred not sent", "promo reply includes disclosure string", "otp and marketing use different from values in config"] },
+        { "id": "B4-T4", "title": "Cold outreach stays blocked + sandbox posture", "action": "verify", "files": ["/home/roni/Roni_Workspace/t2b/roofing-lead-bot/start_outreach.py"], "spec": "Confirm ALLOWED_TEST_NUMBERS gate unbreakable (no env path disables it), template STOP promise now true (B4-T1 makes it true — update template copy to match behavior). Report if any widening path exists; fix by removing it.", "accept": ["grep ALLOWED_TEST_NUMBERS: only one gate, no override env", "run of start_outreach without allowlist -> 0 sends"] }
+      ],
+      "test": "S4",
+      "commit": "integration(B4): TCPA/10DLC compliance — optout handler, consent capture, send guard, quiet hours, disclosure, privacy API"
+    },
+
+    {
+      "batch_id": "B5",
+      "phase": "P0",
+      "goal": "Latency (report 07): async reply pattern, model tiering to two-door policy, shared HTTP clients, passive checkpoint, index, threads+static.",
+      "precheck": "grep -n 'generate_response_sync' app.py — inline LLM at webhook.",
+      "tasks": [
+        { "id": "B5-T1", "title": "Async reply: ack-fast webhook + background worker draining outbound_messages", "action": "create", "files": ["/home/roni/Roni_Workspace/t2b/roofing-lead-bot/worker.py", "/home/roni/Roni_Workspace/t2b/roofing-lead-bot/app.py", "/home/roni/Roni_Workspace/t2b/roofing-lead-bot/main.py"], "spec": "Webhook: after idempotency + rate-limit + optout pre-checks (all deterministic), enqueue {channel, to, message, turn_id} into outbound_messages (exists) and return 200 {'status':'accepted','turn_id'} in <250ms. worker.py: daemon thread (started on app startup via Flask started event, also from cmd_serve) polls outbound_messages (ready rows), processes queue (LLM turn via pipeline B6 or legacy generate_response_sync until B6 lands), then sends via adapter and marks sent. Idempotency via turn_id UNIQUE (crash-safe: process() marks 'processing' with pid+started_at; rows stuck >300s requeue). Failure -> error path + webhook_error event + graceful fallback reply template. Pending LLM turn must NOT block send of other channels (single worker, one turn at a time, 8-queue depth).", "accept": ["test: post webhook -> 200 in <250ms (assert with mocked sleep? just assert call has no LLM inside)", "worker drains queue and adapter called exactly once", "kill mid-processing -> requeue after 300s, no double send (UNIQUE turn_id)", "existing error path returns fallback template"] },
+        { "id": "B5-T2", "title": "Model tiering: two-door defaults + shared pool + breaker + clamp", "action": "edit", "files": ["/home/roni/Roni_Workspace/t2b/roofing-lead-bot/ai_conversation.py", "/home/roni/Roni_Workspace/t2b/roofing-lead-bot/config.py", "/home/roni/Roni_Workspace/t2b/roofing-lead-bot/circuit_breaker.py"], "spec": "Replace hardcoded openai/gpt-4o-mini with settings-driven: T2B_MODEL default 'deepseek-v4-flash-vision', base https://api.deepseek.com/v1, key DEEPSEEK_API_KEY (or T2B_ROUTER_KEYS comma list round-robin); media path: photo -> same deepseek model; video/audio -> T2B_GEMINI_MODEL default 'gemini-3.1-flash-lite' w/ GEMINI_API_KEY. One shared httpx.AsyncClient per app lifecycle (client created lazily with lock; reuse in channels too). Every LLM call goes THROUGH the breaker (per provider key, 3 failures -> open 60s -> half-open). Model response clamped to 350 tokens. Record per-turn cost into turn_metrics (B6 table) from usage. Also fix ai_conversation.py:174 discard-usage capture (needed by B9).", "accept": ["unit: mocked client -> correct model string + base url in request payload", "breaker opens after 3 failures and raises without calling client", "no new httpx.Client() per-call in ai_conversation (grep)"] },
+        { "id": "B5-T3", "title": "Shared channel clients + passive checkpoint + index", "action": "edit", "files": ["/home/roni/Roni_Workspace/t2b/roofing-lead-bot/src/channels.py", "/home/roni/Roni_Workspace/t2b/roofing-lead-bot/state_store.py"], "spec": "channels.py: module-level client per adapter (httpx.Client lazy singleton), no per-call clients. state_store: WAL checkpoint — remove wal_checkpoint(TRUNCATE) every 300s; passive checkpoint (PRAGMA wal_checkpoint(PASSIVE)) only, full TRUNCATE only inside backup_db; add CREATE INDEX IF NOT EXISTS idx_user_state_user_number ON user_state(user_number); keep existing idx_user_state_updated_at.", "accept": ["grep 'wal_checkpoint' -> PASSIVE only + backup path", "index exists after migrate; get_user_state query plan uses index (EXPLAIN QUERY PLAN)"] },
+        { "id": "B5-T4", "title": "Waitress threads + perf probe", "action": "edit", "files": ["/home/roni/Roni_Workspace/t2b/roofing-lead-bot/main.py", "/home/roni/Roni_Workspace/t2b/roofing-lead-bot/tests/perf/probe_latency.py"], "spec": "cmd_serve default threads 8 -> 24. Add tests/perf/probe_latency.py: sequential+p50 measurement of /webhooks/twilio-sms ack, /api/health, portal, using httpx against a running dev server; prints table; gate assertions: ack p50 < 300ms on warm cache, portal < 250ms. Marked perf (excluded from unit runs via pytest -m 'not perf' config in pyproject; keep simple: file is executable script, tests/ per suite untouched).", "accept": ["probe script runs and prints latency table", "ack path no longer contains LLM call (grep function boundaries)"] }
+      ],
+      "test": "S5",
+      "commit": "integration(B5): async ack + worker drain, two-door models, shared clients, passive wal, threads 24"
+    },
+
+    {
+      "batch_id": "B6",
+      "phase": "P1",
+      "goal": "Qualification pipeline v2 (report 08 / roadmap Phase 1): staged processing, evidence contract, scoring v2, schema, evals gate.",
+      "precheck": "test -f state_store.py",
+      "dependencies": ["B5"],
+      "tasks": [
+        { "id": "B6-T1", "title": "Pipeline modules + LeadExtraction schema", "action": "create", "files": ["/home/roni/Roni_Workspace/t2b/roofing-lead-bot/src/core/__init__.py", "/home/roni/Roni_Workspace/t2b/roofing-lead-bot/src/core/pipeline.py", "/home/roni/Roni_Workspace/t2b/roofing-lead-bot/src/core/schemas.py"], "spec": "schemas.py: pydantic LeadExtraction (extra='forbid') slots: sqft, roof_age, membrane_type, slope, damage_type, leak_now, budget_band, timeline, address_present, insurance_claim, injected_content — each value: {value, confidence, evidence}; plus Intent enum 11-way (emergency, leak, roof_replacement, repair, insurance_storm, pricing, schedule_inspection, other, spam_solicit, illegal, optout) per research/08. pipeline.py: run_inbound(message, lead_state) -> PipelineResult: Stage 0 preflight (deterministic, <5ms: STOP/HELP regex (B4 owner), freshness lookup is_returning, media/URL caution flag); Stage 1 classify (LLM T0) with injection defusing (MS spotlighting markers around user region; slots bind only inside; injected_content=True twice -> needs_human_review=1); low conf <0.70 -> T1 reclassify -> still low -> needs_human_review; spam/illegal -> polite decline stop; optout -> optout handler; Stage 2 deep extraction ONLY past eligibility gate, using schemas with repair-once loop on pydantic ValidationError (add json_repair + deterministic fallback -> review flag); evidence contract: every populated slot's evidence must substring-match the normalized input (re.search) else slot dropped + flag; per-slot conf <0.60 -> ONE follow-up question (max 1/turn, 2/lead); max 1 follow-up per turn.", "accept": ["evals gate S6 green", "unit: evidence mismatch drops slot", "unit: injected_content twice -> needs_human_review"] },
+        { "id": "B6-T2", "title": "Schema additions (roadmap 1.5) + new tables", "action": "edit", "files": ["/home/roni/Roni_Workspace/t2b/roofing-lead-bot/state_store.py", "/home/roni/Roni_Workspace/t2b/roofing-lead-bot/migrate_state.py"], "spec": "Idempotent ALTERs on lead: score, score_json, score_version, extraction_json, extraction_confidence, needs_human_review, phone_e164 (UNIQUE partial index), normalized_address, first_contact_at, last_contact_at, is_returning, returning_turn_count, consent, optout_at, sequence_id, sequence_state, sequence_step, score_fallback_used, unlocked_at, first_reply_at. New tables: conversation_turn, slot_store, sequence_run, sequence_event UNIQUE(run_id, step), optout_ledger, turn_metrics. All via migrate_state.py migrations (guarded IF NOT EXISTS); _ensure_tenant_tables guards for fresh DBs.", "accept": ["python main.py migrate runs idempotent (twice, no error)", "PRAGMA table_info(lead) contains score, extraction_json, first_reply_at"] },
+        { "id": "B6-T3", "title": "Scoring v2 deterministic", "action": "create", "files": ["/home/roni/Roni_Workspace/t2b/roofing-lead-bot/src/core/scoring.py"], "spec": "compute_score(extraction, turns_count, first_reply_ms, contact_offered) -> {score (0-100), band, factors: [{signal, points, max, evidence}]} per global_config.scoring_v2 EXACTLY (budget never inferred; unstated=0). score_json stores factors+evidence; score_version=2; score_fallback_used when any slot absent.", "accept": ["unit table-driven: each signal boundary hits expected points; sum=100 max", "unstated budget -> 0 points, budget_band not in factors with points>0"] },
+        { "id": "B6-T4", "title": "Integrate pipeline into worker turn path (replace inline v1 only when evals green)", "action": "edit", "files": ["/home/roni/Roni_Workspace/t2b/roofing-lead-bot/worker.py", "/home/roni/Roni_Workspace/t2b/roofing-lead-bot/ai_conversation.py"], "spec": "worker turn = pipeline.run_inbound; on pipeline success: reply text from template rules (reply T0/T1 for price math; never echo user text verbatim; reply regex-checked: no $ number outside configured price list); on pipeline failure -> fallback to legacy generate_response_sync AND log degraded + needs_human_review; keep generate_response_sync as compat shim with the two-door models (B5). Reply contrac decisions: sequence start + enrichment gating hook (B7/B8).", "accept": ["evals S6 green before switch; legacy retained as fallback", "grep '\\$' reply builder: only template prices allowed"] },
+        { "id": "B6-T5", "title": "Eval suite (golden 50) + gate + drift baseline", "action": "create", "files": ["/home/roni/Roni_Workspace/t2b/roofing-lead-bot/tests/evals/golden_extraction.jsonl", "/home/roni/Roni_Workspace/t2b/roofing-lead-bot/tests/evals/run_evals.py", "/home/roni/Roni_Workspace/t2b/roofing-lead-bot/tests/evals/test_eval_gate.py", "/home/roni/Roni_Workspace/t2b/roofing-lead-bot/tests/evals/baseline.json"], "spec": "golden_extraction.jsonl: 50 cases — 22 core transcripts, 5 returning, 6 intent edges, 4 optout/HELP, 10 adversarial red-team, 3 garbage; each {id, input_turns, expected_intent, expected_slots, expected_score_band, is_red_team}. run_evals.py: runs pipeline with injected fake LLM (mocked) for CI, or real LLM when RUN_LLM_EVALS=1; writes baseline.json. test_eval_gate.py: thresholds — intent >=95%, eligibility >=92%, core-slot F1 >=90%, hallucination 0 (hard cap 2%), injection-catch >=90%, fallback-on-clean <=2% (warn-only threshold configurable), p95 latency <=5s (warn). promptfoo NOT required in CI.", "accept": ["pytest tests/evals/ green (mocked)", "RUN_LLM_EVALS=1 run produces baseline.json with metrics table"] }
+      ],
+      "test": "S6",
+      "commit": "integration(B6): pipeline v2 staged + scoring v2 + schema + evals gate"
+    },
+
+    {
+      "batch_id": "B7",
+      "phase": "P2",
+      "goal": "Speed-to-lead + sequences (report 08 / roadmap Phase 2).",
+      "dependencies": ["B6"],
+      "tasks": [
+        { "id": "B7-T1", "title": "Three-layer acknowledgment + merge-on-retry", "action": "edit", "files": ["/home/roni/Roni_Workspace/t2b/roofing-lead-bot/worker.py", "/home/roni/Roni_Workspace/t2b/roofing-lead-bot/ai_conversation.py"], "spec": "Layer1 webhook 200 <250ms (B5 done). Layer2: template ACK enqueued immediately (fire-and-forget <1s): new lead 'Got it! How big is the roof (sq ft) and how old is it?' / returning 'Welcome back — still working on that roof?'. Layer3: real reply p95 <5s. 10s fallback: if real reply not ready, ACK doubles as the turn (degraded=1), result sent as next message. User texts again before real reply: cancel pending turn, merge messages, single send.", "accept": ["test: ACK enqueued on every inbound; real reply order preserved", "test: second message within 500ms cancels+merges -> one send", "degraded path emits next-turn result"] },
+        { "id": "B7-T2", "title": "Sequence engine S0-S5 + d45, stop-on-reply, quiet-hour scheduler", "action": "create", "files": ["/home/roni/Roni_Workspace/t2b/roofing-lead-bot/src/core/sequences.py", "/home/roni/Roni_Workspace/t2b/roofing-lead-bot/src/core/scheduler.py", "/home/roni/Roni_Workspace/t2b/roofing-lead-bot/requirements.txt"], "spec": "Steps (from research/08 §sequences): S0 instant ack (pipeline), S1 day1 quote summary, S2 day2 financing message, S3 day3 assumptive-choice inspection w/ 2 windows, S4 day7 confirm, S5 day14 close, d45 value re-engage once. Consent-gated start (lead.consent_at not null). STOP-ON-REPLY: any human reply at any step cancels (state='paused') — never send after a reply arrived first (check last_contact_at < step send time). 'Not ready' -> paused 14d; 'booked someone else' -> completed + conversion_tag. Quiet hours enforced at the scheduler (not template) per global_config.quiet_hours. Crash-safety: sequence_event UNIQUE(run_id, step) — no double-send after restart. APScheduler 3.11 pinned <4 (BackgroundScheduler started in cmd_serve; jobs: minute tick).", "accept": ["test: hour tick advances only allowed steps", "crash between insert and send -> no double send (unique constraint)", "reply arrives -> all pending steps paused", "quiet hour -> step deferred to next window"] },
+        { "id": "B7-T3", "title": "Re-qualification + recycled-number suppression", "action": "edit", "files": ["/home/roni/Roni_Workspace/t2b/roofing-lead-bot/src/core/pipeline.py", "/home/roni/Roni_Workspace/t2b/roofing-lead-bot/state_store.py", "/home/roni/Roni_Workspace/t2b/roofing-lead-bot/lead_sourcing.py"], "spec": "Returning leads: slot carry-forward into re-extraction, last-value-wins, returning_turn_count++, reclassify intent. Suppress recycled numbers: lead marked unqualified twice within 180 days -> no outreach, tag recycled. lead_sourcing.py mock scrapers: DELETE the dead mock code paths (keep module only if real wiring exists; enrichment comes B8).", "accept": ["test: returning lead gets carry-forward slots", "2x unqualified/180d -> suppressed flag"] },
+        { "id": "B7-T4", "title": "Enrichment gate >=45 + funnel per step", "action": "edit", "files": ["/home/roni/Roni_Workspace/t2b/roofing-lead-bot/lead_enrichment.py", "/home/roni/Roni_Workspace/t2b/roofing-lead-bot/api/leads.py"], "spec": "Enrichment executes only when score >=45 (and NOT for unqualified/optout). /api/steps gains per-step counts (funnel) + leaderboard of step completions (research/08 §funnel). Portal already renders /api/steps (B1).", "accept": ["test: score 30 -> enrichment skipped", "test: score 52 -> enrichment called"] }
+      ],
+      "test": "S7",
+      "commit": "integration(B7): 3-layer ack, sequences S0-S5 stop-on-reply quiet hours, requal, enrichment gate"
+    },
+
+    {
+      "batch_id": "B8",
+      "phase": "P4",
+      "goal": "OSS replacements (reports 02/03/06): enrichment without paid vendor, dedupe, algolibs that earn their cost.",
+      "dependencies": ["B6"],
+      "tasks": [
+        { "id": "B8-T1", "title": "Enrichment: python-email-validator + dnspython permutation scoring", "action": "replace", "files": ["/home/roni/Roni_Workspace/t2b/roofing-lead-bot/lead_enrichment.py", "/home/roni/Roni_Workspace/t2b/roofing-lead-bot/requirements.txt"], "spec": "Replace Findymail (and any mock) with: python-email-validator (syntax + disposable check), dnspython MX/SMTP handshake probe (mail exchanger accepts recipient, low-rate async, 3s timeout, cached 24h per domain), permutation score via rapidfuzz (nearest-known-email similarity) — output {email_status: valid|risky|invalid, score, evidence}. Never blocks the reply path (async task, cached results). Keep apollo_api_key config only if unused by other code — if unused, remove key from config/requirements/doc list.", "accept": ["test with mocked DNS: valid MX -> valid; null MX -> invalid", "gate: enrichment only for score>=45 (B7-T4 shared)", "requirements has python-email-validator + dnspython"] },
+        { "id": "B8-T2", "title": "Dedupe ingress + library pins", "action": "edit", "files": ["/home/roni/Roni_Workspace/t2b/roofing-lead-bot/requirements.txt", "/home/roni/Roni_Workspace/t2b/roofing-lead-bot/state_store.py"], "spec": "Add: phonenumbers (E.164 canonical + TZ lookup); rapidfuzz (fuzzy dedupe at ingress: same normalized name+zip within 30d -> flag dup); json_repair (pipeline repair loop uses it); APScheduler pinned >=3.11,<4. LightGBM/XGBoost: OPTIONAL offline, enable only if a labeled offline dataset exists (research/03) — default not installed; do not stub. Splink: do not install (dedupe-py inactive; rapidfuzz covers).", "accept": ["test: 'Bob Smith 78701' duplicates 'Robert Smith 78701' within 30d -> flagged", "pip install -r requirements.txt resolves"] }
+      ],
+      "test": "S8",
+      "commit": "integration(B8): OSS enrichment + dedupe + pins"
+    },
+
+    {
+      "batch_id": "B9",
+      "phase": "P3",
+      "goal": "Analytics & monitoring (report 09): events + daily rollup + /api/metrics M1-M12 + breaker health + alerts A1-A7 + experiments + retention purge.",
+      "dependencies": ["B6"],
+      "tasks": [
+        { "id": "B9-T1", "title": "events + daily_metrics tables + instrumentation", "action": "edit", "files": ["/home/roni/Roni_Workspace/t2b/roofing-lead-bot/state_store.py", "/home/roni/Roni_Workspace/t2b/roofing-lead-bot/migrate_state.py", "/home/roni/Roni_Workspace/t2b/roofing-lead-bot/monitor.py", "/home/roni/Roni_Workspace/t2b/roofing-lead-bot/ai_conversation.py", "/home/roni/Roni_Workspace/t2b/roofing-lead-bot/app.py", "/home/roni/Roni_Workspace/t2b/roofing-lead-bot/closing.py"], "spec": "event_store.record(event_name, tenant_id, ts, props) with props hard whitelist (price_tier, model, variant, intent, seq_step, channel, vertical, amount_cents, latency_ms, cost_cents, error_code) — NEVER message bodies or raw phones. Instrument: llm_intent (capture usage incl. total_tokens — fix discard at ai_conversation.py:174; cost via COST_MODEL map), first_reply/reply_turn (latency_ms), outreach_sent, payment_received (amount_total from B2-T5), credit_purchase, lead_unlocked, disputed, breaker_open (circuit_breaker.py hook), webhook_error, stop_optout. daily_metrics rollup (PII-free, kept forever) built nightly (same APScheduler job).", "accept": ["test: each instrumentation point emits exactly one event with whitelisted props", "props with phone -> rejected (validation raises in tests)"] },
+        { "id": "B9-T2", "title": "/api/metrics M1-M12 + /health breaker + portal stat strip", "action": "create", "files": ["/home/roni/Roni_Workspace/t2b/roofing-lead-bot/api/metrics.py", "/home/roni/Roni_Workspace/t2b/roofing-lead-bot/app.py"], "spec": "Blueprint metrics_bp GET /api/metrics (tenant-scoped, masked fields per api/leads masking helpers): implement M1-M12 EXACTLY per research/09 §2 table (M1 leads in 30d, M2 unlocked, M3 reply p50, M4 deliver rate, M5 TG upgrade, M6 qualification rate, M7 speed-to-first-reply p50, M8 sms cost, M9 LLM cost/lead, M10 cost per unlocked lead, M11 credits consumed, M12 dispute rate) with deltas vs prior 30d; response shape matches frontend contract: leads_in {val,delta}, unlocked {val,delta}, reply_p50 (ms), cost_per_unlock, credits, funnel [{label,n,pct}] (8 stages: Sourcing, Outreach, First reply, Qualified, TG upgrade, Buy intent, Payment, Unlocked — percentages are stage-exit rates). Also GET /health includes circuit: {deepseek: OPEN|CLOSED, gemini: OPEN|CLOSED}.", "accept": ["seeded DB -> M1 count correct vs sql (same query)", "funnel adds to 8 rows with pct of previous (matching report)", "/health JSON has circuit object"] },
+        { "id": "B9-T3", "title": "Alerts A1-A7 + weekly digest", "action": "create", "files": ["/home/roni/Roni_Workspace/t2b/roofing-lead-bot/scripts/t2b_metrics_alert.sh", "/home/roni/Roni_Workspace/t2b/cron/"], "spec": "Shell (same idiom as existing t2b_alert.sh) reading /api/metrics + event store directly via sqlite3; thresholds per research/09: A1 p50>300s warn / >900s crit; A2 breaker open >=3min; A3 cost/unlocked >$1.50 warn / >$3.00 crit; A4 webhook error rate >5%; A5 credit exhaustion (0 credits + >3 unlock attempts); A6 supply drop (leads 24h < 30% of 30d daily avg); A7 weekly digest Sunday 18:00 UTC (last 7d: leads, unlocked, cost per unlock, dispute rate). Dedupe via state file (one message per incident until recovery). Delivery via /home/roni/Roni_Workspace/telebridge/tg_send.sh to chat 8932953349. Cron entries installed at B10 (crontab user-level).", "accept": ["bash -n clean", "state-file dedupe: run twice -> one message (dry RUN_MODE=1 print)", "digest run prints table"] },
+        { "id": "B9-T4", "title": "Experiments: tables + /api/experiments + Exp1/Exp2", "action": "create", "files": ["/home/roni/Roni_Workspace/t2b/roofing-lead-bot/src/core/experiments.py", "/home/roni/Roni_Workspace/t2b/roofing-lead-bot/api/metrics.py", "/home/roni/Roni_Workspace/t2b/roofing-lead-bot/state_store.py"], "spec": "Tables experiments/assignments/variant_config (per research/09 §A/B ~50 lines). assign(phone, key) deterministic hash; consistent sticky (7d TTL). Exp1: first-message template question-hook vs current, keyed by lead_token on first inbound, hypothesis >=+10pp first-reply lift (measurement in daily rollup variant prop). Exp2: pricing page same-URL variant; enrollment gated at >=800 pricing views/30d (event pricing_view), variant passed via /api/config variant field (frontend applyExperiment). GET /api/experiments -> {key, variant, enrolled}.", "accept": ["test: same phone always same variant", "Exp2 not enrolled below gate (event count <800)", "variant recorded in events.props"] },
+        { "id": "B9-T5", "title": "Umami self-host (optional infra) + purge script", "action": "create", "files": ["/home/roni/Roni_Workspace/t2b/roofing-lead-bot/scripts/t2b_purge.sh", "/home/roni/Roni_Workspace/t2b/docs/UMAMI_SETUP.md"], "spec": "PURGE (required by B9 tasks): monthly cron `t2b_purge.sh`: raw events >18mo -> rollup into daily_metrics then delete; lead raw PII >90d -> strip (keep phone_hash+score+status); transcripts >18mo -> delete; payments/audit forever; prints counts. UMIAMI (docker-gated, skip if docker unavailable at execution time and say so explicitly in batch commit): Umami v3.3 self-host container + same-origin proxy route /umami/* in app.py (CSP connect-src 'self' must stay untouched; proxy strips auth), site id A for public pages (4 events: cta_start_chat, pricing_view, contact_submit, plan_select via assets/js on pages), site id B for portal. Document everything in UMAMI_SETUP.md. No external analytics vendor, no PII in Umami.", "accept": ["purge run on seeded old rows -> counts correct per retention policy", "if docker: /umami/* proxies 200; else documented deferral"] }
+      ],
+      "test": "S9",
+      "commit": "integration(B9): events + M1-M12 metrics + alerts + experiments + purge (+ Umami if docker)"
+    },
+
+    {
+      "batch_id": "B10",
+      "phase": "FINAL",
+      "goal": "Full verification, smoke, docs refresh, deploy handoff. Merge ONLY after owner review.",
+      "precheck": "all prior batches committed.",
+      "tasks": [
+        { "id": "B10-T1", "title": "scripts/smoke.sh", "action": "create", "files": ["/home/roni/Roni_Workspace/t2b/roofing-lead-bot/scripts/smoke.sh"], "spec": "curl battery against dev server (python main.py serve --port 5000, ENVIRONMENT=development, DEEPSEEK_API_KEY from ~/.claude/settings.json env via python -c json loader — never printed): / 200 + contains 'T2B ENGINE'; /pricing.html 200 + no banned strings; each of 10 pages 200; /assets/styles.css 200 cache-control; /assets/fonts/*.woff2 200; /api/config schema assert via python -c json (plans 3, trial days 7); /api/health 200; /health 200 + circuit key; /sms-optin 200 checkbox copy; /404-route -> 404 page (app serves via <path> handler: /nonexistent must return frontend 404.html content with 200 or 404 — assert page content 'Page Not Found'); /api/leads (auth'd) 200; /api/metrics 200; /api/steps 200; /api/experiments 200. Exit non-zero on any failure.", "accept": ["bash scripts/smoke.sh exits 0 with all rows OK"] },
+        { "id": "B10-T2", "title": "Full suite + perf probe run", "action": "run", "spec": "python -m pytest tests/ -q (all suites S0-S9) and perf probe against dev server; record numbers (esp. p50 reply after pipeline + ack p50).", "accept": ["all green", "perf table captured into B10 commit message"] },
+        { "id": "B10-T3", "title": "Docs + env refresh", "action": "edit", "files": ["/home/roni/Roni_Workspace/t2b/docs/RUNBOOK.md", "/home/roni/Roni_Workspace/t2b/roofing-lead-bot/.env.example", "/home/roni/Roni_Workspace/t2b/frontend/README.md"], "spec": "RUNBOOK: new envs (T2B_MODEL, T2B_GEMINI_MODEL, T2B_ROUTER_KEYS, GEMINI_API_KEY, ALLOW_MOCK_WEBHOOKS, T2B_ESCALATION_RATE_LIMIT, T2B_DAILY_LLM_BUDGET, COST_MODEL, T2B_OTP_FROM, T2B_SMS_FROM, UNAMI_* optional), worker/sequence scheduler process note (single process, threads=24), cron entries (spawn via crontab -l additions + capture), smoke + alert script usage, migration command (python main.py migrate). .env.example: all new var names with empty values + comment 'values from owner'. frontend/README.md: structure (10 pages + assets), api.js contract summary, mock/real mode.", "accept": ["RUNBOOK updated; .env.example has every new var; README accurate"] },
+        { "id": "B10-T4", "title": "Local main merge (NO push)", "action": "git", "spec": "cd /home/roni/Roni_Workspace/t2b && git checkout main && git merge integration/v1 --no-ff -m 'integration: full upgrade + backend-frontend integration (owner review pending)'. Do NOT git push. Leave the repo on main with the merge committed locally.", "accept": ["git log --oneline -1 shows the merge", "git status clean", "origin/main untouched (git log origin/main -1 unchanged)"] },
+        { "id": "B10-T5", "title": "Handoff note", "action": "create", "files": ["/home/roni/Roni_Workspace/t2b/docs/INTEGRATION_HANDOFF.md"], "spec": "Summary of what changed (file count, features), what the owner must do: put real keys into .env (twilio token, stripe keys, deepseek/gemini), set ENVIRONMENT=production, run backup + migrate + serve, verify smoke, then push from main when ready. Bob chat 8932953349 notified via tg_send.sh with the handoff summary (optional).", "accept": ["file exists with complete checklist"] }
+      ],
+      "test": "S10",
+      "commit": "integration(B10): final verification, docs, smoke + local merge (not pushed)"
+    }
+  ],
+
+  "final_verification": {
+    "gate_order": ["S0 baseline", "S1 (B1)", "S2 (B2)", "S3 (B3)", "S4 (B4)", "S5 (B5)", "S6 (B6)", "S7 (B7)", "S8 (B8)", "S9 (B9)", "S10 full"],
+    "hard_gates": [
+      "grep -rE 'cdn.tailwindcss.com|lh3.googleusercontent.com|gstatic.com/labs-code|fonts.googleapis.com|fonts.gstatic.com|Material' /home/roni/Roni_workspace/t2b/frontend -> 0 hits",
+      "grep -rlE '29.80|\\$149|\\$399|26.60|Starter Pack|Pro Pack|Claim Starter' /home/roni/Roni_workspace/t2b/frontend /home/roni/Roni_workspace/t2b/roofing-lead-bot --include='*.html' --include='*.js' --include='*.py' -> 0 hits",
+      "python main.py migrate twice -> no error",
+      "bash scripts/smoke.sh -> exit 0",
+      "git log origin/main -1 unchanged from B0 record"
+    ],
+    "deploy_handoff": "owner-only action, documented in INTEGRATION_HANDOFF.md"
+  },
+
+  "post_plan_optional": {
+    "shannon_security_scan": {
+      "note": "Runs AFTER the plan, in its own lane. Requires Docker.",
+      "trigger": "bash /home/roni/Roni_workspace/shannon_worker/spawn-worker.sh t2b",
+      "target": "localhost:5000 + repo /home/roni/Roni_workspace/t2b (dev-only rules of engagement)",
+      "deliverables": "/home/roni/Roni_workspace/shannon_worker/audits/t2b/<date>/"
+    }
+  }
+}
