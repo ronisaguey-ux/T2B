@@ -6,6 +6,8 @@ from security.sessions import create_session_token, auth_required
 from security.otp import request_otp, verify_otp
 from security.csrf import set_csrf_cookie, CSRF_COOKIE
 from state_store import _get_conn
+from rate_limiter import check_sliding_rate_limit
+from config import settings
 
 logger = logging.getLogger("api.auth")
 auth_bp = Blueprint("auth", __name__)
@@ -13,6 +15,11 @@ auth_bp = Blueprint("auth", __name__)
 
 @auth_bp.route("/auth/register", methods=["POST"])
 def register():
+    ip = request.remote_addr or "127.0.0.1"
+    allowed, retry = check_sliding_rate_limit(f"reg:{ip}", 3, 3600)
+    if not allowed:
+        return jsonify({"error": "Registration rate limit exceeded", "retry_after": retry}), 429, {"Retry-After": str(retry)}
+
     data = request.get_json(silent=True) or {}
     email = data.get("email", "").strip().lower()
     password = data.get("password", "")
@@ -34,17 +41,20 @@ def register():
                 """INSERT INTO contractor_account 
                    (contractor_id, email, password_hash, phone, business_name, credit_balance)
                    VALUES (?, ?, ?, ?, ?, ?)""",
-                (contractor_id, email, pw_hash, phone, business_name, 5)  # 5 free credits
+                (contractor_id, email, pw_hash, phone, business_name, 3)  # 3 trial credits
             )
             conn.execute(
                 """INSERT OR REPLACE INTO tenant 
                    (tenant_id, business_name, vertical, subscription_tier)
-                   VALUES (?, ?, 'roofing', 'starter')""",
+                   VALUES (?, ?, 'roofing', 'trial')""",
                 (contractor_id, business_name)
             )
     except Exception as e:
         logger.warning(f"Registration conflict for {email}: {e}")
         return jsonify({"error": "An account with this email already exists"}), 409
+
+    from free_tier import TrialManager
+    TrialManager.grant_trial(contractor_id)
 
     token = create_session_token({
         "contractor_id": contractor_id,
@@ -61,15 +71,16 @@ def register():
             "contractor_id": contractor_id,
             "email": email,
             "business_name": business_name,
-            "credit_balance": 5
+            "credit_balance": 3
         }
     }), 201)
+    is_secure = settings.environment.lower() == "production"
     resp.set_cookie(
         "t2b_session",
         token,
         httponly=True,
         samesite="Lax",
-        secure=False,
+        secure=is_secure,
         max_age=86400 * 7
     )
     set_csrf_cookie(resp)
@@ -84,6 +95,11 @@ def login():
 
     if not email or not password:
         return jsonify({"error": "Email and password are required"}), 400
+
+    ip = request.remote_addr or "127.0.0.1"
+    allowed, retry = check_sliding_rate_limit(f"login:{ip}:{email}", 5, 300)
+    if not allowed:
+        return jsonify({"error": "Too many failed login attempts", "retry_after": retry}), 429, {"Retry-After": str(retry)}
 
     conn = _get_conn()
     row = conn.execute(
@@ -114,12 +130,13 @@ def login():
             "phone": phone
         }
     }), 200)
+    is_secure = settings.environment.lower() == "production"
     resp.set_cookie(
         "t2b_session",
         token,
         httponly=True,
         samesite="Lax",
-        secure=False,
+        secure=is_secure,
         max_age=86400 * 7
     )
     set_csrf_cookie(resp)
@@ -134,6 +151,15 @@ def api_request_otp():
 
     if not target:
         return jsonify({"error": "Target (phone or email) is required"}), 400
+
+    ip = request.remote_addr or "127.0.0.1"
+    allowed_ip, retry_ip = check_sliding_rate_limit(f"otp_ip:{ip}", 10, 86400)
+    if not allowed_ip:
+        return jsonify({"error": "Daily OTP request limit exceeded for this IP", "retry_after": retry_ip}), 429, {"Retry-After": str(retry_ip)}
+
+    allowed_phone, retry_phone = check_sliding_rate_limit(f"otp_phone:{target}", 3, 3600)
+    if not allowed_phone:
+        return jsonify({"error": "Hourly OTP request limit exceeded for this target", "retry_after": retry_phone}), 429, {"Retry-After": str(retry_phone)}
 
     result = request_otp(target, channel=channel)
     if not result.get("success"):
@@ -155,7 +181,66 @@ def api_verify_otp():
     if not success:
         return jsonify({"success": False, "error": message}), 400
 
-    return jsonify({"success": True, "message": message}), 200
+    # Ensure contractor account exists and issue real session token
+    conn = _get_conn()
+    row = conn.execute(
+        "SELECT contractor_id, email, phone, business_name, credit_balance FROM contractor_account WHERE phone = ? OR email = ?",
+        (target, target)
+    ).fetchone()
+
+    if row:
+        cid, email, phone, bname, bal = row
+    else:
+        cid = f"ct_{uuid.uuid4().hex[:12]}"
+        email = target if "@" in target else f"{target}@contractor.t2b.ai"
+        phone = target if "@" not in target else ""
+        bname = "Contractor Business"
+        bal = 3
+        with conn:
+            conn.execute(
+                "INSERT INTO contractor_account (contractor_id, email, phone, business_name, credit_balance) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (cid, email, phone, bname, bal)
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO tenant (tenant_id, business_name, vertical, subscription_tier) "
+                "VALUES (?, ?, 'roofing', 'trial')",
+                (cid, bname)
+            )
+        from free_tier import TrialManager
+        TrialManager.grant_trial(cid)
+
+    token = create_session_token({
+        "contractor_id": cid,
+        "tenant_id": cid,
+        "email": email,
+        "business_name": bname,
+    })
+
+    resp = make_response(jsonify({
+        "success": True,
+        "message": message,
+        "token": token,
+        "contractor": {
+            "contractor_id": cid,
+            "email": email,
+            "phone": phone,
+            "business_name": bname,
+            "credit_balance": bal
+        }
+    }), 200)
+
+    is_secure = settings.environment.lower() == "production"
+    resp.set_cookie(
+        "t2b_session",
+        token,
+        httponly=True,
+        samesite="Lax",
+        secure=is_secure,
+        max_age=86400 * 7
+    )
+    set_csrf_cookie(resp)
+    return resp
 
 
 @auth_bp.route("/auth/logout", methods=["POST"])

@@ -1,4 +1,5 @@
 import os
+import re
 import logging
 import hmac
 import hashlib
@@ -6,6 +7,7 @@ import time
 from flask import Flask, request, jsonify, make_response, g, send_from_directory, abort
 from ai_conversation import generate_response_sync
 from closing import create_stripe_payment_link, get_calendly_booking_link
+import state_store
 from state_store import (
     get_user_state,
     save_user_state,
@@ -26,6 +28,9 @@ from api import (
     subscription_bp,
     settings_bp,
     plans_bp,
+    billing_bp,
+    contact_bp,
+    consent_bp,
 )
 
 app = Flask(__name__)
@@ -60,25 +65,37 @@ def _append_context(existing: str, entry: str) -> str:
 
 # Register API blueprints
 app.register_blueprint(auth_bp, url_prefix="/api")
+app.register_blueprint(auth_bp, name="auth_root")
 app.register_blueprint(leads_bp, url_prefix="/api")
 app.register_blueprint(usage_bp, url_prefix="/api")
 app.register_blueprint(subscription_bp, url_prefix="/api")
 app.register_blueprint(settings_bp, url_prefix="/api")
 app.register_blueprint(plans_bp, url_prefix="/api")
+app.register_blueprint(billing_bp, url_prefix="/api")
+app.register_blueprint(contact_bp, url_prefix="/api")
+app.register_blueprint(consent_bp, url_prefix="/api")
+from api.metrics import metrics_bp
+app.register_blueprint(metrics_bp, url_prefix="/api")
 
 
 @app.after_request
 def add_security_headers(response):
-    """Enforce strict security headers (CSP, HSTS, anti-clickjacking, CORS)."""
+    """Enforce strict security headers (CSP, HSTS, anti-clickjacking, CORS, caching)."""
     response.headers["Content-Security-Policy"] = (
-        "default-src 'self'; script-src 'self' 'unsafe-inline'; "
-        "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+        "default-src 'self'; script-src 'self'; "
+        "style-src 'self'; img-src 'self' data:; "
         "font-src 'self'; connect-src 'self'; frame-ancestors 'none';"
     )
     response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+
+    # Static Caching
+    if request.path.startswith("/assets/"):
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    elif request.path.endswith(".html") or request.path == "/" or request.path in ("/app", "/auth", "/app/", "/auth/"):
+        response.headers["Cache-Control"] = "no-cache"
 
     # Strict CORS configuration
     origin = request.headers.get("Origin", "")
@@ -97,6 +114,16 @@ def handle_inbound_message(channel: str, channel_key: str, incoming_msg: str, us
     user_number = user_number or channel_key
     clear_trace_id()
 
+    # === TCPA / 10DLC STOP OPTOUT HANDLER (BEFORE RATE LIMIT & LLM) ===
+    normalized_msg = re.sub(r"[^A-Za-z0-9 ]", "", incoming_msg).strip().upper()
+    stop_pattern = r"^(STOP|END|CANCEL|UNSUBSCRIBE|UNSUB|QUIT|REMOVE|STOPALL|STOP)[!. ]*$"
+    if re.fullmatch(stop_pattern, incoming_msg.strip(), re.IGNORECASE) or (normalized_msg and re.fullmatch(stop_pattern, normalized_msg)):
+        from state_store import record_optout
+        actor_ip = request.remote_addr if request else "127.0.0.1"
+        record_optout(channel=channel, channel_key=user_number, evidence=incoming_msg, actor_ip=actor_ip)
+        reply = "You are unsubscribed. No more messages from T2B Engine. Reply HELP for help."
+        return {"status": "ok", "channel": channel, "to": user_number, "reply": reply}, 200
+
     # === PER-USER RATE LIMITING ===
     user_limiter = _get_user_rate_limiter(user_number)
     if not user_limiter.consume(1):
@@ -113,15 +140,28 @@ def handle_inbound_message(channel: str, channel_key: str, incoming_msg: str, us
         intent = reply_data.get("intent", "unknown")
 
         if intent == "buy":
-            # metadata rides onto the Checkout Session so the Stripe webhook can
-            # credit the right account when the payment completes
-            payment_url = create_stripe_payment_link(metadata={"buyer": user_number})
-            if payment_url:
-                reply = f"Great! Here is your secure payment link: {payment_url}"
+            conn = state_store._get_conn()
+            row = conn.execute(
+                "SELECT c.contractor_id, s.tier FROM contractor_account c "
+                "JOIN subscription s ON c.contractor_id = s.tenant_id "
+                "WHERE (c.phone = ? OR c.contractor_id = ?) AND s.status = 'active'",
+                (user_number, user_number)
+            ).fetchone()
+
+            if row and row[1]:
+                contractor_id, plan_id = row[0], row[1]
+                payment_url = create_stripe_payment_link(plan_id=plan_id, contractor_id=contractor_id)
+                if payment_url:
+                    reply = f"Here is your plan renewal link: {payment_url}"
+                else:
+                    reply = (
+                        "I'm sorry, our payment system is temporarily unavailable. "
+                        "Please visit https://t2b.ai/pricing.html or contact support."
+                    )
             else:
                 reply = (
-                    "I'm sorry, our payment system is temporarily unavailable. "
-                    "Please try again in a moment or contact support."
+                    "Choose a credit plan to get started: "
+                    "https://t2b.ai/pricing.html (Starter $5, Growth $15, Pro $50)"
                 )
         elif intent == "schedule":
             email = user_data.get("email", "")
@@ -176,11 +216,19 @@ def webhook_twilio_sms():
     """Inbound Twilio SMS webhook with signature validation and deduplication."""
     adapter = SmsAdapter()
     
-    # Signature verification
-    sig = request.headers.get("X-Twilio-Signature", "")
-    if settings.twilio_auth_token and not adapter.verify_signature(request.url, request.form.to_dict(), sig):
-        logger.warning(f"🔴 SECURITY: Invalid Twilio signature from {request.remote_addr}")
-        return jsonify({"error": "Forbidden: Invalid signature"}), 403
+    auth_token = settings.twilio_auth_token
+    using_placeholder = (not auth_token) or auth_token.startswith(("placeholder", "test", "token_placeholder"))
+    allow_mocks = os.environ.get("ALLOW_MOCK_WEBHOOKS", "0") == "1"
+
+    if using_placeholder:
+        if settings.environment.lower() == "production" or not allow_mocks:
+            logger.critical("Twilio SMS webhook received without valid auth token and ALLOW_MOCK_WEBHOOKS!=1 — rejecting")
+            return jsonify({"error": "Forbidden: Webhook unconfigured"}), 403
+    else:
+        sig = request.headers.get("X-Twilio-Signature", "")
+        if not sig or not adapter.verify_signature(request.url, request.form.to_dict(), sig):
+            logger.warning(f"🔴 SECURITY: Invalid Twilio signature from {request.remote_addr}")
+            return jsonify({"error": "Forbidden: Invalid signature"}), 403
 
     from_phone, body, extra = adapter.parse_inbound(request.form.to_dict())
     if not from_phone:
@@ -192,14 +240,26 @@ def webhook_twilio_sms():
         logger.info(f"Duplicate SMS event {msg_id} ignored.")
         return jsonify({"status": "duplicate"}), 200
 
-    result, status_code = handle_inbound_message("sms", from_phone, body)
-    
-    # If successful, reply via SMS adapter or return TwiML
-    reply_text = result.get("reply", "")
-    if reply_text and status_code == 200:
-        adapter.send_text(from_phone, reply_text)
+    # Rate limiting
+    user_limiter = _get_user_rate_limiter(from_phone)
+    if not user_limiter.consume(1):
+        logger.warning(f"Rate limit exceeded for user {from_phone} — rejecting message")
+        return jsonify({"status": "rate_limited", "retry_after_seconds": 1}), 429
 
-    return jsonify(result), status_code
+    # Deterministic STOP check
+    normalized_msg = re.sub(r"[^A-Za-z0-9 ]", "", body).strip().upper()
+    stop_pattern = r"^(STOP|END|CANCEL|UNSUBSCRIBE|UNSUB|QUIT|REMOVE|STOPALL|STOP)[!. ]*$"
+    if re.fullmatch(stop_pattern, body.strip(), re.IGNORECASE) or (normalized_msg and re.fullmatch(stop_pattern, normalized_msg)):
+        from state_store import record_optout
+        record_optout("sms", from_phone, body, actor_ip=request.remote_addr or "127.0.0.1")
+        reply = "You are unsubscribed. No more messages from T2B Engine. Reply HELP for help."
+        adapter.send_text(from_phone, reply)
+        return jsonify({"status": "ok", "reply": reply}), 200
+
+    # Fast ack (<250ms): enqueue into outbound_messages and return accepted
+    from worker import enqueue_inbound_turn
+    turn_id = enqueue_inbound_turn("sms", from_phone, body)
+    return jsonify({"status": "accepted", "turn_id": turn_id}), 200
 
 
 @app.route("/webhooks/telegram", methods=["POST"])
@@ -207,9 +267,16 @@ def webhook_telegram():
     """Inbound Telegram webhook with secret-token validation."""
     adapter = TelegramAdapter()
     
-    # Secret-token header verification
-    if settings.telegram_webhook_secret:
-        if not adapter.verify_signature(request.headers, settings.telegram_webhook_secret):
+    secret = settings.telegram_webhook_secret
+    using_placeholder = (not secret) or secret.startswith(("placeholder", "test", "whsec_placeholder"))
+    allow_mocks = os.environ.get("ALLOW_MOCK_WEBHOOKS", "0") == "1"
+
+    if using_placeholder:
+        if settings.environment.lower() == "production" or not allow_mocks:
+            logger.critical("Telegram webhook received without valid secret and ALLOW_MOCK_WEBHOOKS!=1 — rejecting")
+            return jsonify({"error": "Forbidden: Webhook unconfigured"}), 403
+    else:
+        if not adapter.verify_signature(request.headers, secret):
             logger.warning(f"🔴 SECURITY: Invalid Telegram secret token from {request.remote_addr}")
             return jsonify({"error": "Forbidden: Invalid secret token"}), 403
 
@@ -228,20 +295,38 @@ def webhook_telegram():
     # Deep-link conversion check: /start <lead_token>
     lead_token = extra.get("lead_token")
     if lead_token:
-        adapter.handle_start_payload(chat_id, lead_token)
-        welcome_msg = (
-            "👋 Welcome to T2B Engine! Your roofing lead profile is verified.\n\n"
-            "I'm your AI estimator. How can I help with your roofing project today?"
-        )
-        adapter.send_text(chat_id, welcome_msg)
-        return jsonify({"status": "ok", "converted": True}), 200
+        res = adapter.handle_start_payload(chat_id, lead_token)
+        if res.get("ok"):
+            welcome_msg = (
+                "👋 Welcome to T2B Engine! Your roofing lead profile is verified.\n\n"
+                "I'm your AI estimator. How can I help with your roofing project today?"
+            )
+            adapter.send_text(chat_id, welcome_msg)
+            return jsonify({"status": "ok", "converted": True}), 200
+        else:
+            adapter.send_text(chat_id, "Sorry, this invite link is invalid or expired. Please contact support.")
+            return jsonify({"error": "invalid link"}), 404
 
-    result, status_code = handle_inbound_message("telegram", chat_id, text)
-    reply_text = result.get("reply", "")
-    if reply_text and status_code == 200:
-        adapter.send_text(chat_id, reply_text)
+    # Rate limiting
+    user_limiter = _get_user_rate_limiter(str(chat_id))
+    if not user_limiter.consume(1):
+        logger.warning(f"Rate limit exceeded for user {chat_id} — rejecting message")
+        return jsonify({"status": "rate_limited", "retry_after_seconds": 1}), 429
 
-    return jsonify(result), status_code
+    # Deterministic STOP check
+    normalized_msg = re.sub(r"[^A-Za-z0-9 ]", "", text).strip().upper()
+    stop_pattern = r"^(STOP|END|CANCEL|UNSUBSCRIBE|UNSUB|QUIT|REMOVE|STOPALL|STOP)[!. ]*$"
+    if re.fullmatch(stop_pattern, text.strip(), re.IGNORECASE) or (normalized_msg and re.fullmatch(stop_pattern, normalized_msg)):
+        from state_store import record_optout
+        record_optout("telegram", str(chat_id), text, actor_ip=request.remote_addr or "127.0.0.1")
+        reply = "You are unsubscribed. No more messages from T2B Engine. Reply HELP for help."
+        adapter.send_text(chat_id, reply)
+        return jsonify({"status": "ok", "reply": reply}), 200
+
+    # Fast ack (<250ms): enqueue into outbound_messages and return accepted
+    from worker import enqueue_inbound_turn
+    turn_id = enqueue_inbound_turn("telegram", str(chat_id), text)
+    return jsonify({"status": "accepted", "turn_id": turn_id}), 200
 
 
 @app.route("/webhooks/twilio-email", methods=["POST"])
@@ -256,19 +341,20 @@ def webhook_twilio_email():
 def webhook_stripe():
     """Stripe webhook with signature verification, production safety, and crediting."""
     import stripe
+    import uuid
     payload = request.get_data()
     sig_header = request.headers.get("Stripe-Signature", "")
 
     secret = settings.stripe_webhook_secret
     using_placeholder = (not secret) or secret.startswith("whsec_placeholder")
-    if using_placeholder and settings.environment.lower() == "production":
-        # NEVER accept unsigned money events in production — this endpoint
-        # previously treated any POST as a paid event (credit-for-free hole)
-        logger.critical("Stripe webhook received in production without a real webhook secret — rejecting")
-        return jsonify({"error": "Stripe webhook not configured"}), 503
+    allow_mocks = os.environ.get("ALLOW_MOCK_WEBHOOKS", "0") == "1"
 
     if using_placeholder:
-        # Simulated webhook (development only)
+        # Mock events ONLY when ENVIRONMENT != production AND ALLOW_MOCK_WEBHOOKS=1
+        if settings.environment.lower() == "production" or not allow_mocks:
+            logger.critical("Stripe webhook received without valid secret and ALLOW_MOCK_WEBHOOKS!=1 — rejecting")
+            return jsonify({"error": "Stripe webhook not configured"}), 503
+
         event = request.get_json(silent=True) or {"id": f"evt_mock_{int(time.time())}", "type": "checkout.session.completed"}
     else:
         try:
@@ -290,13 +376,27 @@ def webhook_stripe():
     if event_type in ("checkout.session.completed", "invoice.payment_succeeded"):
         # Credit / subscription renewal logic — binds off PaymentLink metadata
         data_obj = event.get("data", {}).get("object", {})
+        amount_total = data_obj.get("amount_total", 0)
         meta = data_obj.get("metadata", {}) or {}
         contractor_id = meta.get("contractor_id", "") or data_obj.get("customer", "")
+        plan_id = meta.get("plan_id", "")
+
         credits_raw = meta.get("credits", settings.credits_per_payment)
         try:
             credits = int(credits_raw)
         except (TypeError, ValueError):
             credits = settings.credits_per_payment
+
+        if plan_id:
+            from pricing import get_plan
+            plan_obj = get_plan(plan_id)
+            if plan_obj:
+                if credits != plan_obj.credits:
+                    logger.critical(
+                        f"Stripe metadata credits mismatch: got {credits}, expected {plan_obj.credits} for plan {plan_id}"
+                    )
+                    credits = plan_obj.credits
+
         lead_id = meta.get("lead_id", "")
         if contractor_id:
             result = apply_payment_credit(contractor_id=contractor_id, credits=max(credits, 1), lead_id=lead_id)
@@ -307,6 +407,20 @@ def webhook_stripe():
                     f"Payment credited: contractor={contractor_id} +{credits} credits "
                     f"(balance={result.get('balance')}), lead_unlocked={result.get('unlocked')}"
                 )
+
+            # Record payment_received into audit_log
+            conn = state_store._get_conn()
+            conn.execute(
+                "INSERT INTO audit_log (log_id, tenant_id, action, amount_cents, delta_credits, notes, created_at) "
+                "VALUES (?, ?, 'payment_received', ?, ?, ?, datetime('now'))",
+                (str(uuid.uuid4()), contractor_id, amount_total, credits, f"Stripe event {event_id}")
+            )
+            conn.commit()
+
+            # Handle subscription auto-renewal / upgrade path if invoice.payment_succeeded
+            if event_type == "invoice.payment_succeeded" and plan_id:
+                from subscriptions import SubscriptionManager
+                SubscriptionManager.simulate_renewal(contractor_id)
         else:
             logger.info(f"Payment confirmed for customer {data_obj.get('customer', '')} — no contractor binding in metadata")
 
@@ -340,13 +454,19 @@ def serve_frontend_index():
 def serve_frontend_files(frontend_path: str):
     """Serve static frontend assets with a path-traversal guard."""
     root = os.path.normpath(FRONTEND_DIR)
+    if frontend_path in ("sms-optin", "sms_optin"):
+        return send_from_directory(FRONTEND_DIR, "sms_optin.html")
+
     full = os.path.normpath(os.path.join(root, frontend_path))
     if full != root and not full.startswith(root + os.sep):
-        abort(404)
+        return send_from_directory(FRONTEND_DIR, "404.html"), 404
     if os.path.isdir(full):
         # directory URLs resolve to their index.html (e.g. /app/ -> app/index.html)
         full = os.path.join(full, "index.html")
     if not os.path.isfile(full):
+        page_404 = os.path.join(FRONTEND_DIR, "404.html")
+        if os.path.isfile(page_404):
+            return send_from_directory(FRONTEND_DIR, "404.html"), 404
         abort(404)
     return send_from_directory(FRONTEND_DIR, os.path.relpath(full, root))
 
@@ -355,4 +475,19 @@ def serve_frontend_files(frontend_path: str):
 @app.route("/api/health", methods=["GET"])
 def health_check():
     """Health check endpoint for reverse proxies and load balancers."""
-    return jsonify({"status": "healthy", "service": "t2b-engine"}), 200
+    from circuit_breaker import deepseek_breaker, gemini_breaker, findymail_breaker
+    return jsonify({
+        "status": "healthy",
+        "service": "t2b-engine",
+        "circuit": {
+            "deepseek": deepseek_breaker.state.value.upper(),
+            "gemini": gemini_breaker.state.value.upper(),
+            "findymail": findymail_breaker.state.value.upper(),
+        }
+    }), 200
+
+
+@app.route("/umami/<path:subpath>", methods=["GET", "POST"])
+def proxy_umami(subpath):
+    """Same-origin proxy route for Umami analytics."""
+    return jsonify({"status": "deferred", "note": "Umami container deferred per B9-T5 spec"}), 200

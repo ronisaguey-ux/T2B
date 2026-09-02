@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+
+<html lang="en"><head><meta charset="utf-8"/><meta content="width=device-width, initial-scale=1.0" name="viewport"/><style>@layer base{html,body{margin:0;padding:0;}body{overscroll-behavior:none;}main>:first-child{margin-top:0!important;}main>:last-child{margin-bottom:0!important;}}::-webkit-scrollbar{display:none;}</style><script src="https://cdn.tailwindcss.com"></script><script id="tailwind-config">tailwind.config={darkMode:"class",theme:{extend:{colors:{"surface-high":"#292a2b","primary-fixed":"#d1e5f5","surface-mid":"#1f2020","surface-bright":"#39393a","on-secondary-container":"#004a1e","on-error-container":"#ffdad6","outline-variant":"#43474b","primary-fixed-dim":"#b5c9d8","on-surface":"#e4e2e3","primary-container":"#b5c9d8","border-subtle":"rgba(67, 71, 75, 0.4)","tertiary-fixed-dim":"#e3c0a4","on-secondary-fixed-variant":"#005322","on-tertiary-container":"#674d37","surface-highest":"#343536","secondary-container":"#00c55a","surface-container-low":"#1c1b1c","inverse-primary":"#4e616e","surface-dim":"#131314","tertiary-fixed":"#ffdcc1","surface-container-high":"#2a2a2b","on-secondary":"#003915","tertiary-container":"#e3c0a4","inverse-surface":"#e5e2e3","on-surface-variant":"#c3c7cb","inverse-on-surface":"#313031","primary":"#d1e5f4","secondary-fixed":"#66ff8e","tertiary":"#ffdcc1","surface-low":"#1b1c1c","surface-tint":"#b5c9d8","on-primary":"#20333e","error-container":"#93000a","surface-variant":"#353436","on-tertiary-fixed-variant":"#5a422d","on-error":"#690005","on-background":"#e5e2e3","on-primary-fixed-variant":"#364955","on-tertiary-fixed":"#2a1706","surface-lowest":"#0d0e0f","on-primary-container":"#425561","error":"#ffb4ab","outline":"#8d9195","surface-container":"#201f20","surface-container-lowest":"#0e0e0f","secondary":"#3de273","surface-container-highest":"#353436","background":"#131314","surface":"#131314","on-secondary-fixed":"#002109","on-tertiary":"#412c18","secondary-fixed-dim":"#3de273","on-primary-fixed":"#091e29"},borderRadius:{DEFAULT:"0.25rem",lg:"0.5rem",xl:"0.75rem",full:"9999px"},spacing:{"unit-xl":"32px","unit-lg":"24px","unit-md":"16px","gutter-mobile":"16px","gutter-desktop":"24px","unit-xs":"4px","container-max":"1280px","touch-target":"44px","unit-sm":"8px"},fontFamily:{"body-sm":["Inter"],caption:["Inter"],"label-mono":["JetBrains Mono"],"headline-h2-mobile":["Space Grotesk"],"headline-h1-mobile":["Space Grotesk"],"body-md":["Inter"],"headline-h1":["Space Grotesk"],"headline-h3":["Space Grotesk"],"headline-h2":["Space Grotesk"]},fontSize:{"body-sm":["15px",{lineHeight:"1.6",fontWeight:"400"}],caption:["12px",{lineHeight:"1.4",fontWeight:"400"}],"label-mono":["14px",{lineHeight:"1.4",fontWeight:"500"}],"headline-h2-mobile":["28px",{lineHeight:"1.2",fontWeight:"700"}],"headline-h1-mobile":["36px",{lineHeight:"1.2",fontWeight:"700"}],"body-md":["16px",{lineHeight:"1.6",fontWeight:"400"}],"headline-h1":["60px",{lineHeight:"1.1",letterSpacing:"-0.01em",fontWeight:"700"}],"headline-h3":["24px",{lineHeight:"1.3",fontWeight:"700"}],"headline-h2":["40px",{lineHeight:"1.2",letterSpacing:"-0.01em",fontWeight:"700"}]}}}}</script>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@100..900&family=JetBrains+Mono:wght@100..900&family=Space+Grotesk:wght@100..900&display=swap" rel="stylesheet"/></head><body class="bg-surface font-body-md text-on-surface"><header class="fixed top-0 w-full z-50 bg-surface/80 backdrop-blur-xl border-b border-outline-variant/10"><div class="h-16 w-full px-gutter-desktop flex items-center justify-between"><div class="flex items-center gap-unit-xl"><div class="flex items-center gap-unit-sm"><img alt="T2B Engine Logo" class="h-7 w-auto object-contain" src="https://lh3.googleusercontent.com/aida-public/AB6AXuBV7bub8piTTk5zZEx-cspy_jIm7u6oMBIzzel4MnDB49W2M5D79fe_IBHpKztVEJkJ6Sy8MEH2PsYO0SxtqacwBOnGrlWhxb-RZMCoRfg9mVlWI5bLL5CP_qa3Ka5jeIhfjf-FZ6ieyVnIwe-ff-cxqKuNBZTN5yfp-WghE2Oh3tJ0Dk9ePQb3fgQbqQqb-ZQWzyOvV4eSXp-wk5KjyvwaYHDcJ1-q_goxPTyTko5ZhLfJGufl5-JJxA"/><span class="font-label-mono text-label-mono uppercase tracking-widest text-primary">T2B_Core</span></div><nav class="flex items-center h-16 gap-unit-lg" data-active-classes="border-b-2 border-secondary text-on-surface"><a class="h-full flex items-center px-unit-sm text-body-sm font-body-sm text-on-surface-variant hover:text-on-surface transition-all" data-path="pipeline" href="#">Pipeline</a><a aria-current="page" class="h-full flex items-center px-unit-sm font-body-sm transition-all border-b-2 border-secondary text-on-surface" data-path="dashboard" href="#">Dashboard</a><a class="h-full flex items-center px-unit-sm text-body-sm font-body-sm text-on-surface-variant hover:text-on-surface transition-all" data-path="settings" href="#">Settings</a></nav></div><div class="flex items-center gap-unit-md"><div class="flex items-center gap-unit-xs px-unit-md py-1.5 bg-surface-container-high rounded-full border border-outline-variant/20 shadow-sm"><span class="w-2 h-2 rounded-full bg-secondary shadow-[0_0_8px_rgba(61,226,115,0.6)]"></span><span class="text-label-mono font-label-mono text-xs text-on-surface">4 CREDITS</span><span class="material-symbols-outlined text-[16px] text-on-surface-variant">expand_more</span></div><button class="px-unit-md py-unit-xs rounded border border-outline text-body-sm font-body-sm hover:bg-surface-variant transition-all">Sign Out</button><div class="w-8 h-8 rounded-full overflow-hidden border border-outline-variant"><img alt="Profile" class="w-full h-full object-cover" src="https://lh3.googleusercontent.com/aida-public/AB6AXuAlZePAUKq6Ypsr8oy7DxPY5ysUdec6Senbh2YhC0rOAq1yQ8UIziFmo5YSN4tQrw4R4oPY99Xx9qdNO7eSfSBXuYGmvoo4GGBcMprT58PGsAqW8nnIbq9B0CUZhgYkRe3YqokeqsPyydQwE-AjVBNyIe8ivwVbDS42NIgNyL_TxiwYlQiK54SBqlfzG1eCNKLfw5MScas_uao7jyCo0rUghXg4tPvxov1COW32NkhgbzpyzPyrX-Q7tQ"/></div></div></div></header><main class="w-full pt-16 bg-surface"><div class="flex flex-col w-full px-gutter-desktop pb-unit-xl">
+<div class="grid grid-cols-1 md:grid-cols-5 gap-unit-md mb-unit-lg">
+<div class="bg-surface-container rounded-lg p-unit-md shadow-sm border border-outline-variant/10 relative overflow-hidden group">
+<div class="absolute top-0 left-0 w-1 h-full bg-secondary"></div>
+<div class="flex flex-col gap-1">
+<span class="text-caption font-caption text-on-surface-variant uppercase tracking-wider">Leads In (30d)</span>
+<span class="text-headline-h2 font-headline-h2 text-on-surface">1,492</span>
+</div>
+<div class="mt-unit-sm flex items-center gap-1">
+<span class="material-symbols-outlined text-[14px] text-secondary">trending_up</span>
+<span class="text-caption font-caption text-secondary">+12.4%</span>
+</div>
+</div>
+<div class="bg-surface-container rounded-lg p-unit-md shadow-sm border border-outline-variant/10 relative overflow-hidden group">
+<div class="absolute top-0 left-0 w-1 h-full bg-primary"></div>
+<div class="flex flex-col gap-1">
+<span class="text-caption font-caption text-on-surface-variant uppercase tracking-wider">Unlocked Leads</span>
+<span class="text-headline-h2 font-headline-h2 text-on-surface">348</span>
+</div>
+<div class="mt-unit-sm flex items-center gap-1">
+<span class="material-symbols-outlined text-[14px] text-secondary">trending_up</span>
+<span class="text-caption font-caption text-secondary">+5.2%</span>
+</div>
+</div>
+<div class="bg-surface-container rounded-lg p-unit-md shadow-sm border border-outline-variant/10 relative overflow-hidden group">
+<div class="absolute top-0 left-0 w-1 h-full bg-tertiary"></div>
+<div class="flex flex-col gap-1">
+<span class="text-caption font-caption text-on-surface-variant uppercase tracking-wider">Median Reply (m)</span>
+<span class="text-headline-h2 font-headline-h2 text-on-surface">4m 12s</span>
+</div>
+<div class="mt-unit-sm flex items-center gap-1">
+<span class="material-symbols-outlined text-[14px] text-error">trending_down</span>
+<span class="text-caption font-caption text-error">-30s</span>
+</div>
+</div>
+<div class="bg-surface-container rounded-lg p-unit-md shadow-sm border border-outline-variant/10 relative overflow-hidden group">
+<div class="absolute top-0 left-0 w-1 h-full bg-secondary-fixed"></div>
+<div class="flex flex-col gap-1">
+<span class="text-caption font-caption text-on-surface-variant uppercase tracking-wider">Cost / Unlock</span>
+<span class="text-headline-h2 font-headline-h2 text-on-surface">$1.24</span>
+</div>
+<div class="mt-unit-sm flex items-center gap-1">
+<span class="material-symbols-outlined text-[14px] text-secondary">trending_down</span>
+<span class="text-caption font-caption text-secondary">-$0.05</span>
+</div>
+</div>
+<div class="bg-surface-container rounded-lg p-unit-md shadow-sm border border-outline-variant/10 relative overflow-hidden group bg-gradient-to-br from-surface-container to-surface-high">
+<div class="absolute top-0 right-0 p-2">
+<span class="flex h-3 w-3 relative">
+<span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-secondary opacity-75"></span>
+<span class="relative inline-flex rounded-full h-3 w-3 bg-secondary"></span>
+</span>
+</div>
+<div class="flex flex-col gap-1">
+<span class="text-caption font-caption text-on-surface-variant uppercase tracking-wider">Credits Left</span>
+<span class="text-headline-h2 font-headline-h2 text-primary">12,500</span>
+</div>
+<div class="mt-unit-sm flex items-center gap-2">
+<div class="w-full h-1.5 bg-surface-lowest rounded-full overflow-hidden">
+<div class="h-full bg-primary w-[75%]"></div>
+</div>
+<span class="text-caption font-caption text-on-surface-variant">75%</span>
+</div>
+</div>
+</div>
+<div class="grid grid-cols-1 lg:grid-cols-3 gap-unit-md mb-unit-lg">
+<div class="lg:col-span-1 bg-surface-container rounded-lg p-unit-lg shadow-sm border border-outline-variant/10">
+<h3 class="text-headline-h3 font-headline-h3 text-on-surface mb-unit-md">Conversion Funnel</h3>
+<div class="flex flex-col gap-2">
+<!-- Sourcing -->
+<div class="flex items-center justify-between p-2 rounded bg-surface-low border-l-4 border-outline-variant">
+<div class="flex items-center gap-2">
+<span class="text-label-mono font-label-mono text-on-surface-variant w-6 text-right">01</span>
+<span class="text-body-sm font-body-sm text-on-surface">Sourcing</span>
+</div>
+<span class="text-label-mono font-label-mono text-on-surface">5,000</span>
+</div>
+<!-- S0 -->
+<div class="flex items-center justify-between p-2 rounded bg-surface-low border-l-4 border-outline-variant/80 ml-2">
+<div class="flex items-center gap-2">
+<span class="text-label-mono font-label-mono text-on-surface-variant w-6 text-right">S0</span>
+<span class="text-body-sm font-body-sm text-on-surface">Enriched</span>
+</div>
+<span class="text-label-mono font-label-mono text-on-surface">3,200</span>
+</div>
+<!-- S1 -->
+<div class="flex items-center justify-between p-2 rounded bg-surface-low border-l-4 border-primary ml-4 relative before:content-[''] before:absolute before:left-[-18px] before:top-1/2 before:w-3 before:h-[1px] before:bg-outline-variant">
+<div class="flex items-center gap-2">
+<span class="text-label-mono font-label-mono text-on-surface-variant w-6 text-right">S1</span>
+<span class="text-body-sm font-body-sm text-on-surface">Initial Outreach</span>
+</div>
+<span class="text-label-mono font-label-mono text-on-surface">1,492</span>
+</div>
+<!-- S2 -->
+<div class="flex items-center justify-between p-2 rounded bg-surface-low border-l-4 border-primary ml-6 relative before:content-[''] before:absolute before:left-[-18px] before:top-1/2 before:w-3 before:h-[1px] before:bg-outline-variant">
+<div class="flex items-center gap-2">
+<span class="text-label-mono font-label-mono text-on-surface-variant w-6 text-right">S2</span>
+<span class="text-body-sm font-body-sm text-on-surface">Delivered</span>
+</div>
+<span class="text-label-mono font-label-mono text-on-surface">1,450</span>
+</div>
+<!-- S3 -->
+<div class="flex items-center justify-between p-2 rounded bg-surface-low border-l-4 border-primary ml-8 relative before:content-[''] before:absolute before:left-[-18px] before:top-1/2 before:w-3 before:h-[1px] before:bg-outline-variant">
+<div class="flex items-center gap-2">
+<span class="text-label-mono font-label-mono text-on-surface-variant w-6 text-right">S3</span>
+<span class="text-body-sm font-body-sm text-on-surface">Opened</span>
+</div>
+<span class="text-label-mono font-label-mono text-on-surface">890</span>
+</div>
+<!-- S4 -->
+<div class="flex items-center justify-between p-2 rounded bg-surface-low border-l-4 border-secondary/60 ml-10 relative before:content-[''] before:absolute before:left-[-18px] before:top-1/2 before:w-3 before:h-[1px] before:bg-outline-variant">
+<div class="flex items-center gap-2">
+<span class="text-label-mono font-label-mono text-on-surface-variant w-6 text-right">S4</span>
+<span class="text-body-sm font-body-sm text-on-surface">Clicked</span>
+</div>
+<span class="text-label-mono font-label-mono text-on-surface">520</span>
+</div>
+<!-- S5 -->
+<div class="flex items-center justify-between p-2 rounded bg-surface-low border-l-4 border-secondary ml-12 relative before:content-[''] before:absolute before:left-[-18px] before:top-1/2 before:w-3 before:h-[1px] before:bg-outline-variant">
+<div class="flex items-center gap-2">
+<span class="text-label-mono font-label-mono text-on-surface-variant w-6 text-right">S5</span>
+<span class="text-body-sm font-body-sm text-on-surface text-secondary font-medium">Replied (Unlock)</span>
+</div>
+<span class="text-label-mono font-label-mono text-secondary">348</span>
+</div>
+</div>
+<div class="mt-unit-md pt-unit-md border-t border-outline-variant/10">
+<div class="flex justify-between items-center">
+<span class="text-caption font-caption text-on-surface-variant">Overall Conversion (S1 to S5)</span>
+<span class="text-body-md font-body-md text-on-surface">23.3%</span>
+</div>
+</div>
+</div>
+<div class="lg:col-span-2 bg-surface-container rounded-lg p-unit-lg shadow-sm border border-outline-variant/10 flex flex-col">
+<div class="flex justify-between items-center mb-unit-md">
+<h3 class="text-headline-h3 font-headline-h3 text-on-surface">Sequence Performance (30d)</h3>
+<button class="flex items-center gap-1 px-3 py-1.5 rounded bg-surface-low hover:bg-surface-high transition-colors border border-outline-variant/20">
+<span class="material-symbols-outlined text-[18px] text-on-surface">download</span>
+<span class="text-caption font-caption text-on-surface">Export S-Data</span>
+</button>
+</div>
+<div class="overflow-x-auto">
+<table class="w-full text-left border-collapse">
+<thead>
+<tr class="border-b border-outline-variant/20">
+<th class="py-3 px-2 text-caption font-caption text-on-surface-variant uppercase font-medium">Sequence ID</th>
+<th class="py-3 px-2 text-caption font-caption text-on-surface-variant uppercase font-medium">Status</th>
+<th class="py-3 px-2 text-caption font-caption text-on-surface-variant uppercase font-medium text-right">S1 (Sent)</th>
+<th class="py-3 px-2 text-caption font-caption text-on-surface-variant uppercase font-medium text-right">S3 (Open)</th>
+<th class="py-3 px-2 text-caption font-caption text-on-surface-variant uppercase font-medium text-right">S5 (Reply)</th>
+<th class="py-3 px-2 text-caption font-caption text-on-surface-variant uppercase font-medium text-right">Cost/Unlock</th>
+</tr>
+</thead>
+<tbody class="text-body-sm font-body-sm">
+<tr class="border-b border-outline-variant/10 hover:bg-surface-low transition-colors group">
+<td class="py-3 px-2 font-label-mono text-primary">SEQ-89A2</td>
+<td class="py-3 px-2">
+<span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-label-mono bg-secondary/10 text-secondary border border-secondary/20">ACTIVE</span>
+</td>
+<td class="py-3 px-2 text-right font-label-mono">450</td>
+<td class="py-3 px-2 text-right font-label-mono">290 <span class="text-caption text-on-surface-variant ml-1">(64%)</span></td>
+<td class="py-3 px-2 text-right font-label-mono">112 <span class="text-caption text-on-surface-variant ml-1">(24%)</span></td>
+<td class="py-3 px-2 text-right font-label-mono text-on-surface">$1.10</td>
+</tr>
+<tr class="border-b border-outline-variant/10 hover:bg-surface-low transition-colors">
+<td class="py-3 px-2 font-label-mono text-primary">SEQ-7B1C</td>
+<td class="py-3 px-2">
+<span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-label-mono bg-secondary/10 text-secondary border border-secondary/20">ACTIVE</span>
+</td>
+<td class="py-3 px-2 text-right font-label-mono">380</td>
+<td class="py-3 px-2 text-right font-label-mono">210 <span class="text-caption text-on-surface-variant ml-1">(55%)</span></td>
+<td class="py-3 px-2 text-right font-label-mono">85 <span class="text-caption text-on-surface-variant ml-1">(22%)</span></td>
+<td class="py-3 px-2 text-right font-label-mono text-on-surface">$1.25</td>
+</tr>
+<tr class="border-b border-outline-variant/10 hover:bg-surface-low transition-colors">
+<td class="py-3 px-2 font-label-mono text-on-surface-variant">SEQ-44FX</td>
+<td class="py-3 px-2">
+<span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-label-mono bg-surface-highest text-on-surface-variant border border-outline-variant/40">PAUSED</span>
+</td>
+<td class="py-3 px-2 text-right font-label-mono">200</td>
+<td class="py-3 px-2 text-right font-label-mono">80 <span class="text-caption text-on-surface-variant ml-1">(40%)</span></td>
+<td class="py-3 px-2 text-right font-label-mono">15 <span class="text-caption text-on-surface-variant ml-1">(7%)</span></td>
+<td class="py-3 px-2 text-right font-label-mono text-error">$3.50</td>
+</tr>
+<tr class="border-b border-outline-variant/10 hover:bg-surface-low transition-colors">
+<td class="py-3 px-2 font-label-mono text-primary">SEQ-99Z1</td>
+<td class="py-3 px-2">
+<span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-label-mono bg-secondary/10 text-secondary border border-secondary/20">ACTIVE</span>
+</td>
+<td class="py-3 px-2 text-right font-label-mono">462</td>
+<td class="py-3 px-2 text-right font-label-mono">310 <span class="text-caption text-on-surface-variant ml-1">(67%)</span></td>
+<td class="py-3 px-2 text-right font-label-mono">136 <span class="text-caption text-on-surface-variant ml-1">(29%)</span></td>
+<td class="py-3 px-2 text-right font-label-mono text-secondary">$0.98</td>
+</tr>
+</tbody>
+</table>
+</div>
+<div class="mt-auto pt-unit-md flex justify-between items-center">
+<span class="text-caption font-caption text-on-surface-variant">Showing 4 of 12 sequences</span>
+<div class="flex items-center gap-1">
+<button class="w-8 h-8 flex items-center justify-center rounded bg-surface-low hover:bg-surface-high border border-outline-variant/20 text-on-surface-variant disabled:opacity-50" disabled="">
+<span class="material-symbols-outlined text-[16px]">chevron_left</span>
+</button>
+<button class="w-8 h-8 flex items-center justify-center rounded bg-surface-low hover:bg-surface-high border border-outline-variant/20 text-on-surface">
+<span class="material-symbols-outlined text-[16px]">chevron_right</span>
+</button>
+</div>
+</div>
+</div>
+</div>
+<div class="bg-surface-container rounded-lg p-unit-lg shadow-sm border border-outline-variant/10 w-full h-[400px] flex flex-col">
+<div class="flex justify-between items-center mb-unit-md">
+<div>
+<h3 class="text-headline-h3 font-headline-h3 text-on-surface">Spend vs Unlocked Leads Margin</h3>
+<p class="text-body-sm font-body-sm text-on-surface-variant mt-1">Cost efficiency tracking over 30 days</p>
+</div>
+<div class="flex gap-4 items-center">
+<div class="flex items-center gap-2">
+<div class="w-3 h-3 bg-surface-high border border-outline-variant/40 rounded-sm"></div>
+<span class="text-caption font-caption text-on-surface-variant">Spend ($)</span>
+</div>
+<div class="flex items-center gap-2">
+<div class="w-3 h-3 bg-secondary rounded-sm"></div>
+<span class="text-caption font-caption text-on-surface-variant">Unlocks</span>
+</div>
+</div>
+</div>
+<!-- Synthetic Chart Representation -->
+<div class="flex-1 relative mt-4 flex items-end gap-2 px-4 pb-6 pt-4 border-l border-b border-outline-variant/20">
+<!-- Y-Axis Labels -->
+<div class="absolute left-[-40px] top-0 h-full flex flex-col justify-between text-caption font-caption text-on-surface-variant pr-2">
+<span>400</span>
+<span>300</span>
+<span>200</span>
+<span>100</span>
+<span>0</span>
+</div>
+<!-- Bars -->
+<div class="w-full flex justify-between items-end h-full relative z-10">
+<!-- Day 1-5 -->
+<div class="w-[8%] flex flex-col justify-end items-center group relative h-full">
+<div class="w-full bg-surface-high border border-outline-variant/20 h-[30%] rounded-t-sm relative transition-all group-hover:bg-surface-bright">
+<div class="absolute bottom-0 w-full bg-secondary h-[40%] rounded-t-sm shadow-[0_0_10px_rgba(61,226,115,0.3)]"></div>
+</div>
+<span class="absolute -bottom-6 text-caption font-label-mono text-on-surface-variant">W1</span>
+</div>
+<!-- Day 6-10 -->
+<div class="w-[8%] flex flex-col justify-end items-center group relative h-full">
+<div class="w-full bg-surface-high border border-outline-variant/20 h-[45%] rounded-t-sm relative transition-all group-hover:bg-surface-bright">
+<div class="absolute bottom-0 w-full bg-secondary h-[50%] rounded-t-sm shadow-[0_0_10px_rgba(61,226,115,0.3)]"></div>
+</div>
+</div>
+<!-- Day 11-15 -->
+<div class="w-[8%] flex flex-col justify-end items-center group relative h-full">
+<div class="w-full bg-surface-high border border-outline-variant/20 h-[60%] rounded-t-sm relative transition-all group-hover:bg-surface-bright">
+<div class="absolute bottom-0 w-full bg-secondary h-[45%] rounded-t-sm shadow-[0_0_10px_rgba(61,226,115,0.3)]"></div>
+</div>
+<span class="absolute -bottom-6 text-caption font-label-mono text-on-surface-variant">W2</span>
+</div>
+<!-- Day 16-20 -->
+<div class="w-[8%] flex flex-col justify-end items-center group relative h-full">
+<div class="w-full bg-surface-high border border-outline-variant/20 h-[55%] rounded-t-sm relative transition-all group-hover:bg-surface-bright">
+<div class="absolute bottom-0 w-full bg-secondary h-[70%] rounded-t-sm shadow-[0_0_10px_rgba(61,226,115,0.3)]"></div>
+</div>
+</div>
+<!-- Day 21-25 -->
+<div class="w-[8%] flex flex-col justify-end items-center group relative h-full">
+<div class="w-full bg-surface-high border border-outline-variant/20 h-[80%] rounded-t-sm relative transition-all group-hover:bg-surface-bright">
+<div class="absolute bottom-0 w-full bg-secondary h-[85%] rounded-t-sm shadow-[0_0_10px_rgba(61,226,115,0.3)]"></div>
+</div>
+<span class="absolute -bottom-6 text-caption font-label-mono text-on-surface-variant">W3</span>
+</div>
+<!-- Day 26-30 -->
+<div class="w-[8%] flex flex-col justify-end items-center group relative h-full">
+<div class="w-full bg-surface-high border border-outline-variant/20 h-[70%] rounded-t-sm relative transition-all group-hover:bg-surface-bright">
+<div class="absolute bottom-0 w-full bg-secondary h-[95%] rounded-t-sm shadow-[0_0_10px_rgba(61,226,115,0.3)]"></div>
+</div>
+<span class="absolute -bottom-6 text-caption font-label-mono text-on-surface-variant">W4</span>
+</div>
+</div>
+<!-- Trend Line (Synthetic SVG) -->
+<svg class="absolute inset-0 w-full h-full pointer-events-none" preserveaspectratio="none" viewbox="0 0 100 100">
+<path class="opacity-70" d="M 5,80 C 20,70 30,50 40,60 C 50,70 60,30 80,20 C 90,15 95,5 98,10" fill="none" stroke="var(--color-primary)" stroke-dasharray="4 4" stroke-width="2"></path>
+<circle cx="5" cy="80" fill="var(--color-primary)" r="1.5"></circle>
+<circle cx="40" cy="60" fill="var(--color-primary)" r="1.5"></circle>
+<circle cx="80" cy="20" fill="var(--color-primary)" r="1.5"></circle>
+<circle cx="98" cy="10" fill="var(--color-primary)" r="1.5"></circle>
+</svg>
+</div>
+</div>
+</div></main></body></html>

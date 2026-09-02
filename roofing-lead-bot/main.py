@@ -21,9 +21,13 @@ def cmd_serve(args):
     """Start Waitress server with production concurrency tuning."""
     from waitress import serve
     from app import app
+    from worker import start_worker
+    from src.core.scheduler import start_scheduler
+    start_worker()
+    start_scheduler()
     port = getattr(args, "port", 5000) or 5000
     host = getattr(args, "host", "0.0.0.0") or "0.0.0.0"
-    threads = getattr(args, "threads", 8) or 8
+    threads = getattr(args, "threads", 24) or 24
     logger.info(f"Starting T2B waitress server on {host}:{port} with {threads} threads...")
     serve(app, host=host, port=port, threads=threads, channel_timeout=120)
 
@@ -145,7 +149,7 @@ def main():
     p_serve = subparsers.add_parser("serve", help="Start HTTP waitress server")
     p_serve.add_argument("--host", default="0.0.0.0", help="Host address to bind")
     p_serve.add_argument("--port", type=int, default=5000, help="Port to listen on")
-    p_serve.add_argument("--threads", type=int, default=8, help="Waitress worker threads")
+    p_serve.add_argument("--threads", type=int, default=24, help="Waitress worker threads")
     p_serve.set_defaults(func=cmd_serve)
 
     # migrate

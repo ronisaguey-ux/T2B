@@ -10,7 +10,13 @@ CSRF_TTL_SECONDS = 28800  # 8 hours
 
 
 def _get_secret() -> str:
-    return settings.session_secret or "dev-insecure-session-secret-csrf"
+    secret = settings.csrf_secret or settings.session_secret
+    if not secret:
+        if settings.environment.lower() == "production":
+            raise RuntimeError("CSRF_SECRET must be configured in production")
+        logger.warning("CSRF_SECRET is empty in development")
+        secret = "ephemeral-dev-csrf-secret"
+    return secret
 
 
 def _sign(raw: str) -> str:

@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+
+<html lang="en"><head><meta charset="utf-8"/><meta content="width=device-width, initial-scale=1.0" name="viewport"/><style>@layer base{html,body{margin:0;padding:0;}body{overscroll-behavior:none;}main>:first-child{margin-top:0!important;}main>:last-child{margin-bottom:0!important;}}::-webkit-scrollbar{display:none;}</style><script src="https://cdn.tailwindcss.com"></script><script id="tailwind-config">tailwind.config={darkMode:"class",theme:{extend:{"colors":{"on-tertiary":"#412c18","on-secondary-fixed-variant":"#005322","error-container":"#93000a","background":"#131314","on-tertiary-fixed":"#2a1706","primary-fixed-dim":"#b5c9d8","tertiary-container":"#e3c0a4","on-error-container":"#ffdad6","on-primary-fixed-variant":"#364955","surface-container-lowest":"#0e0e0f","surface-low":"#1b1c1c","error":"#ffb4ab","surface-container":"#201f20","inverse-surface":"#e5e2e3","inverse-on-surface":"#313031","surface-variant":"#353436","tertiary":"#ffdcc1","on-secondary-container":"#004a1e","tertiary-fixed":"#ffdcc1","outline":"#8d9195","secondary-fixed":"#66ff8e","on-surface-variant":"#c3c7cb","surface":"#131314","on-primary-fixed":"#091e29","on-tertiary-fixed-variant":"#5a422d","surface-highest":"#343536","on-secondary-fixed":"#002109","on-surface":"#e5e2e3","on-error":"#690005","surface-mid":"#1f2020","surface-container-high":"#2a2a2b","outline-variant":"#43474b","tertiary-fixed-dim":"#e3c0a4","surface-dim":"#131314","on-secondary":"#003915","surface-lowest":"#0d0e0f","primary-container":"#b5c9d8","surface-bright":"#39393a","on-tertiary-fixed-variant":"#5a422d","secondary":"#3de273","inverse-primary":"#4e616e","surface-high":"#292a2b","secondary-fixed-dim":"#3de273","surface-tint":"#b5c9d8","surface-container-low":"#1c1b1c","secondary-container":"#00c55a","on-background":"#e5e2e3","on-primary-container":"#425561","primary":"#d1e5f4","on-primary":"#20333e","surface-container-highest":"#353436","primary-fixed":"#d1e5f5","border-subtle":"rgba(67, 71, 75, 0.4)"},"borderRadius":{"DEFAULT":"0.25rem","lg":"0.5rem","xl":"0.75rem","full":"9999px"},"spacing":{"unit-lg":"24px","touch-target":"44px","container-max":"1280px","unit-sm":"8px","gutter-mobile":"16px","unit-xl":"32px","unit-md":"16px","gutter-desktop":"24px","unit-xs":"4px"},"fontFamily":{"body-sm":["Inter"],"headline-h2-mobile":["Space Grotesk"],"body-md":["Inter"],"headline-h1-mobile":["Space Grotesk"],"headline-h2":["Space Grotesk"],"caption":["Inter"],"headline-h1":["Space Grotesk"],"label-mono":["JetBrains Mono"],"headline-h3":["Space Grotesk"]},"fontSize":{"body-sm":["15px",{"lineHeight":"1.6","fontWeight":"400"}],"headline-h2-mobile":["28px",{"lineHeight":"1.2","fontWeight":"700"}],"body-md":["16px",{"lineHeight":"1.6","fontWeight":"400"}],"headline-h1-mobile":["36px",{"lineHeight":"1.2","fontWeight":"700"}],"headline-h2":["40px",{"lineHeight":"1.2","letterSpacing":"-0.01em","fontWeight":"700"}],"caption":["12px",{"lineHeight":"1.4","fontWeight":"400"}],"headline-h1":["60px",{"lineHeight":"1.1","letterSpacing":"-0.01em","fontWeight":"700"}],"label-mono":["14px",{"lineHeight":"1.4","fontWeight":"500"}],"headline-h3":["24px",{"lineHeight":"1.3","fontWeight":"700"}]}}}}</script>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@100..900&family=JetBrains+Mono:wght@100..900&family=Space+Grotesk:wght@100..900&display=swap" rel="stylesheet"/></head><body class="bg-background font-body-md text-on-background flex items-center justify-center min-h-screen"><main class="w-full max-w-md"><div class="flex flex-col w-full h-full items-center justify-center p-gutter-mobile md:p-gutter-desktop min-h-[calc(100vh-64px)] relative overflow-hidden">
+<!-- Decorative Background Grid -->
+<div class="absolute inset-0 pointer-events-none opacity-20">
+<svg height="100%" width="100%" xmlns="http://www.w3.org/2000/svg">
+<defs>
+<pattern height="40" id="grid" patternunits="userSpaceOnUse" width="40">
+<path class="text-outline-variant" d="M 40 0 L 0 0 0 40" fill="none" stroke="currentColor" stroke-width="0.5"></path>
+</pattern>
+</defs>
+<rect fill="url(#grid)" height="100%" width="100%"></rect>
+</svg>
+</div>
+<!-- Ambient Glow -->
+<div class="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[600px] h-[600px] bg-secondary/5 rounded-full blur-[100px] pointer-events-none"></div>
+<!-- Main Auth Container -->
+<div class="relative w-full max-w-[420px] bg-surface-low rounded-xl shadow-2xl overflow-hidden transition-all duration-500 ease-[cubic-bezier(0.2,0.8,0.2,1)] z-10" id="auth-container">
+<!-- Top Accent Bar -->
+<div class="h-1 w-full bg-gradient-to-r from-primary to-secondary"></div>
+<div class="p-unit-lg md:p-unit-xl relative">
+<!-- Logo/Brand Mark -->
+<div class="mb-unit-xl flex justify-center">
+<svg fill="none" height="48" viewbox="0 0 48 48" width="48" xmlns="http://www.w3.org/2000/svg">
+<rect fill="var(--color-primary)" height="14" width="14" x="8" y="8"></rect>
+<rect fill="var(--color-secondary)" height="14" width="14" x="26" y="8"></rect>
+<rect fill="var(--color-secondary)" height="14" width="14" x="8" y="26"></rect>
+<path d="M26 26H40V40H26V26Z" fill="var(--color-primary)"></path>
+</svg>
+</div>
+<!-- View: Identify (Step 1) -->
+<div class="flex flex-col w-full transition-opacity duration-300" id="view-identify">
+<!-- Mode Toggle -->
+<div class="flex p-1 mb-unit-lg bg-surface-container rounded-lg">
+<button class="flex-1 py-2 text-center rounded-md bg-surface-high text-on-surface font-body-sm font-[500] transition-colors shadow-sm focus:outline-none focus:ring-2 focus:ring-secondary" id="toggle-signin">Sign in</button>
+<button class="flex-1 py-2 text-center rounded-md text-on-surface-variant font-body-sm transition-colors hover:text-on-surface focus:outline-none focus:ring-2 focus:ring-secondary" id="toggle-signup">Create account</button>
+</div>
+<form class="space-y-unit-md flex flex-col" id="form-identify">
+<div class="flex flex-col space-y-unit-xs">
+<label class="font-label-mono text-caption text-on-surface-variant uppercase tracking-wider" for="email">Email Address</label>
+<div class="relative">
+<span class="absolute left-3 top-1/2 -translate-y-1/2 text-outline material-symbols-outlined text-[20px]">mail</span>
+<input class="w-full bg-surface-mid text-on-surface font-label-mono text-body-sm py-3 pl-10 pr-4 rounded-lg focus:outline-none focus:ring-2 focus:ring-secondary transition-shadow border-none placeholder-outline-variant" id="email" placeholder="system@operator.com" required="" type="email"/>
+</div>
+</div>
+<div class="flex flex-col space-y-unit-xs">
+<div class="flex justify-between items-center">
+<label class="font-label-mono text-caption text-on-surface-variant uppercase tracking-wider" for="password">Password</label>
+<a class="font-label-mono text-caption text-primary hover:text-primary-fixed transition-colors" href="#">Forgot?</a>
+</div>
+<div class="relative">
+<span class="absolute left-3 top-1/2 -translate-y-1/2 text-outline material-symbols-outlined text-[20px]">lock</span>
+<input class="w-full bg-surface-mid text-on-surface font-label-mono text-body-sm py-3 pl-10 pr-4 rounded-lg focus:outline-none focus:ring-2 focus:ring-secondary transition-shadow border-none placeholder-outline-variant" id="password" placeholder="••••••••" required="" type="password"/>
+</div>
+</div>
+<div class="pt-unit-sm">
+<button class="w-full bg-secondary text-on-secondary font-label-mono text-body-md font-[700] py-3 rounded-lg hover:bg-secondary-fixed transition-all active:scale-[0.98] shadow-[0_0_15px_rgba(61,226,115,0.15)] hover:shadow-[0_0_25px_rgba(61,226,115,0.3)] min-h-[44px] flex items-center justify-center space-x-2" id="btn-submit" type="submit">
+<span id="btn-text">Sign in</span>
+<span class="material-symbols-outlined text-[20px]">arrow_forward</span>
+</button>
+</div>
+</form>
+</div>
+<!-- View: OTP (Step 2) -->
+<div class="hidden flex-col w-full absolute top-0 left-0 p-unit-lg md:p-unit-xl h-full bg-surface-low z-20" id="view-otp">
+<button class="absolute top-unit-lg left-unit-lg text-on-surface-variant hover:text-on-surface transition-colors p-2 -ml-2 rounded-full hover:bg-surface-container focus:outline-none focus:ring-2 focus:ring-secondary" id="btn-back">
+<span class="material-symbols-outlined">arrow_back</span>
+</button>
+<div class="mt-unit-xl pt-unit-md flex flex-col items-center text-center">
+<span class="material-symbols-outlined text-[48px] text-secondary mb-unit-sm">dialpad</span>
+<h2 class="font-headline-h3 text-headline-h3 text-on-surface mb-2">Verify Access</h2>
+<p class="font-body-sm text-body-sm text-on-surface-variant max-w-[280px]">We texted a 6-digit code to <br/><strong class="text-on-surface font-label-mono">+1 (555) 123-4567</strong>.</p>
+</div>
+<form class="mt-unit-lg flex flex-col items-center" id="form-otp">
+<div class="flex space-x-2 justify-center w-full mb-unit-lg" id="otp-inputs">
+<!-- 6x Inputs -->
+<input class="w-[48px] h-[60px] md:w-[56px] md:h-[68px] bg-surface-mid text-on-surface font-label-mono text-headline-h2 text-center rounded-lg focus:outline-none focus:ring-2 focus:ring-secondary transition-shadow border-none caret-secondary" inputmode="numeric" maxlength="1" type="text"/>
+<input class="w-[48px] h-[60px] md:w-[56px] md:h-[68px] bg-surface-mid text-on-surface font-label-mono text-headline-h2 text-center rounded-lg focus:outline-none focus:ring-2 focus:ring-secondary transition-shadow border-none caret-secondary" inputmode="numeric" maxlength="1" type="text"/>
+<input class="w-[48px] h-[60px] md:w-[56px] md:h-[68px] bg-surface-mid text-on-surface font-label-mono text-headline-h2 text-center rounded-lg focus:outline-none focus:ring-2 focus:ring-secondary transition-shadow border-none caret-secondary" inputmode="numeric" maxlength="1" type="text"/>
+<input class="w-[48px] h-[60px] md:w-[56px] md:h-[68px] bg-surface-mid text-on-surface font-label-mono text-headline-h2 text-center rounded-lg focus:outline-none focus:ring-2 focus:ring-secondary transition-shadow border-none caret-secondary" inputmode="numeric" maxlength="1" type="text"/>
+<input class="w-[48px] h-[60px] md:w-[56px] md:h-[68px] bg-surface-mid text-on-surface font-label-mono text-headline-h2 text-center rounded-lg focus:outline-none focus:ring-2 focus:ring-secondary transition-shadow border-none caret-secondary" inputmode="numeric" maxlength="1" type="text"/>
+<input class="w-[48px] h-[60px] md:w-[56px] md:h-[68px] bg-surface-mid text-on-surface font-label-mono text-headline-h2 text-center rounded-lg focus:outline-none focus:ring-2 focus:ring-secondary transition-shadow border-none caret-secondary" inputmode="numeric" maxlength="1" type="text"/>
+</div>
+<div class="text-center font-label-mono text-caption text-on-surface-variant">
+<span id="resend-text">Resend code in <span class="text-secondary" id="countdown">00:30</span></span>
+<button class="hidden text-primary hover:text-primary-fixed underline focus:outline-none" id="btn-resend" type="button">Resend Code</button>
+</div>
+</form>
+</div>
+</div>
+</div>
+<!-- Success Toast (Hidden) -->
+<div class="fixed bottom-gutter-mobile md:bottom-gutter-desktop left-1/2 -translate-x-1/2 translate-y-[150%] bg-surface-high text-on-surface px-unit-lg py-unit-md rounded-full shadow-xl border border-secondary/30 flex items-center space-x-3 transition-transform duration-500 ease-out z-50" id="toast-success">
+<div class="w-8 h-8 rounded-full bg-secondary/20 flex items-center justify-center">
+<span class="material-symbols-outlined text-secondary text-[20px]">check</span>
+</div>
+<span class="font-label-mono text-body-sm">Trial started — 3 credits loaded</span>
+</div>
+</div>
+<script>
+  document.addEventListener('DOMContentLoaded', () => {
+    // Elements
+    const toggleSignIn = document.getElementById('toggle-signin');
+    const toggleSignUp = document.getElementById('toggle-signup');
+    const btnText = document.getElementById('btn-text');
+    const formIdentify = document.getElementById('form-identify');
+    const viewIdentify = document.getElementById('view-identify');
+    const viewOtp = document.getElementById('view-otp');
+    const btnBack = document.getElementById('btn-back');
+    const otpInputs = document.querySelectorAll('#otp-inputs input');
+    const countdownEl = document.getElementById('countdown');
+    const resendText = document.getElementById('resend-text');
+    const btnResend = document.getElementById('btn-resend');
+    const toastSuccess = document.getElementById('toast-success');
+    
+    let isSignUp = false;
+    let timerInterval;
+
+    // Toggle Modes
+    const setMode = (signup) => {
+      isSignUp = signup;
+      if (signup) {
+        toggleSignUp.className = "flex-1 py-2 text-center rounded-md bg-surface-high text-on-surface font-body-sm font-[500] transition-colors shadow-sm focus:outline-none focus:ring-2 focus:ring-secondary";
+        toggleSignIn.className = "flex-1 py-2 text-center rounded-md text-on-surface-variant font-body-sm transition-colors hover:text-on-surface focus:outline-none focus:ring-2 focus:ring-secondary";
+        btnText.textContent = "Start your 1-week free trial";
+      } else {
+        toggleSignIn.className = "flex-1 py-2 text-center rounded-md bg-surface-high text-on-surface font-body-sm font-[500] transition-colors shadow-sm focus:outline-none focus:ring-2 focus:ring-secondary";
+        toggleSignUp.className = "flex-1 py-2 text-center rounded-md text-on-surface-variant font-body-sm transition-colors hover:text-on-surface focus:outline-none focus:ring-2 focus:ring-secondary";
+        btnText.textContent = "Sign in";
+      }
+    };
+
+    toggleSignIn.addEventListener('click', () => setMode(false));
+    toggleSignUp.addEventListener('click', () => setMode(true));
+
+    // Handle Identify Submit
+    formIdentify.addEventListener('submit', (e) => {
+      e.preventDefault();
+      
+      // Animate out identify
+      viewIdentify.style.opacity = '0';
+      
+      setTimeout(() => {
+        viewIdentify.style.display = 'none';
+        viewOtp.classList.remove('hidden');
+        viewOtp.classList.add('flex');
+        
+        // Focus first OTP input
+        setTimeout(() => otpInputs[0].focus(), 50);
+        
+        startTimer();
+      }, 300);
+    });
+
+    // Handle Back
+    btnBack.addEventListener('click', () => {
+      clearInterval(timerInterval);
+      viewOtp.classList.add('hidden');
+      viewOtp.classList.remove('flex');
+      viewIdentify.style.display = 'flex';
+      setTimeout(() => {
+        viewIdentify.style.opacity = '1';
+      }, 50);
+    });
+
+    // OTP Input Logic
+    otpInputs.forEach((input, index) => {
+      input.addEventListener('input', (e) => {
+        if (e.target.value.length === 1) {
+          if (index < otpInputs.length - 1) {
+            otpInputs[index + 1].focus();
+          } else {
+            // Auto submit on last digit
+            input.blur();
+            showSuccess();
+          }
+        }
+      });
+
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Backspace' && !e.target.value && index > 0) {
+          otpInputs[index - 1].focus();
+        }
+      });
+      
+      // Prevent non-numeric
+      input.addEventListener('keypress', (e) => {
+        if (!/[0-9]/.test(e.key)) {
+          e.preventDefault();
+        }
+      });
+    });
+
+    // Timer Logic
+    function startTimer() {
+      let timeLeft = 30;
+      resendText.classList.remove('hidden');
+      btnResend.classList.add('hidden');
+      
+      clearInterval(timerInterval);
+      
+      timerInterval = setInterval(() => {
+        timeLeft--;
+        countdownEl.textContent = `00:${timeLeft < 10 ? '0' : ''}${timeLeft}`;
+        
+        if (timeLeft <= 0) {
+          clearInterval(timerInterval);
+          resendText.classList.add('hidden');
+          btnResend.classList.remove('hidden');
+        }
+      }, 1000);
+    }
+
+    btnResend.addEventListener('click', () => {
+      // Simulate resend
+      otpInputs.forEach(i => i.value = '');
+      otpInputs[0].focus();
+      startTimer();
+    });
+
+    // Success State
+    function showSuccess() {
+      // Small delay for realism
+      setTimeout(() => {
+        toastSuccess.style.transform = 'translate(-50%, 0)';
+        
+        // Simulate redirect
+        setTimeout(() => {
+           toastSuccess.style.transform = 'translate(-50%, 150%)';
+        }, 3000);
+      }, 500);
+    }
+  });
+</script></main></body></html>

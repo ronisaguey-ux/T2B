@@ -2,9 +2,23 @@ import hmac
 import logging
 import os
 import httpx
+import threading
 from typing import Dict, Any, Optional, Tuple
 
 logger = logging.getLogger('channels.telegram')
+
+_tg_client: Optional[httpx.Client] = None
+_tg_lock = threading.Lock()
+
+
+def _get_tg_client() -> httpx.Client:
+    global _tg_client
+    if _tg_client is None or _tg_client.is_closed:
+        with _tg_lock:
+            if _tg_client is None or _tg_client.is_closed:
+                _tg_client = httpx.Client(timeout=10.0)
+    return _tg_client
+
 
 def make_invite_link(lead_token: str, bot_username: Optional[str] = None) -> str:
     username = bot_username or os.getenv('TELEGRAM_BOT_USERNAME', 't2b_sales_bot')
@@ -39,9 +53,9 @@ class TelegramAdapter:
 
         url = f'https://api.telegram.org/bot{self.bot_token}/sendMessage'
         try:
-            with httpx.Client(timeout=10.0) as client:
-                resp = client.post(url, json={'chat_id': recipient, 'text': text})
-                return resp.json()
+            client = _get_tg_client()
+            resp = client.post(url, json={'chat_id': recipient, 'text': text})
+            return resp.json()
         except Exception as e:
             logger.error(f'Telegram sendMessage failed to {recipient}: {e}')
             return {'ok': False, 'error': str(e)}
@@ -64,13 +78,22 @@ class TelegramAdapter:
         return chat_id, text, extra
 
     def handle_start_payload(self, chat_id: str, lead_token: str) -> Dict[str, Any]:
+        import re
         from monitor import increment_counter
-        increment_counter('telegram_upgraded')
-        logger.info(f'Lead token {lead_token} resolved to Telegram chat_id {chat_id}')
-        # State upgrade logic in state_store
+
+        if not lead_token or not re.match(r"^[A-Za-z0-9_-]{16,64}$", lead_token):
+            logger.warning(f"Malformed lead token received on /start: {lead_token}")
+            return {"ok": False, "error": "invalid link"}
+
         try:
             from state_store import upgrade_lead_to_telegram
-            upgrade_lead_to_telegram(lead_token, chat_id)
+            success = upgrade_lead_to_telegram(lead_token, chat_id)
+            if success:
+                increment_counter('telegram_upgraded')
+                logger.info(f'Lead token {lead_token} resolved to Telegram chat_id {chat_id}')
+                return {'ok': True, 'chat_id': chat_id, 'lead_token': lead_token}
+            else:
+                return {'ok': False, 'error': 'invalid link'}
         except Exception as e:
             logger.error(f'Failed upgrading lead to telegram: {e}')
-        return {'status': 'upgraded', 'chat_id': chat_id, 'lead_token': lead_token}
+            return {'ok': False, 'error': str(e)}
