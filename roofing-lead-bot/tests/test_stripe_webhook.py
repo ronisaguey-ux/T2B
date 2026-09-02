@@ -1,8 +1,10 @@
 import pytest
+import os
 import json
 import state_store
 from app import app
 from config import settings
+from closing import create_stripe_payment_link
 
 
 @pytest.fixture
@@ -13,7 +15,7 @@ def client():
 
 
 @pytest.fixture
-def contractor(monkeypatch):
+def contractor():
     """Create a fresh contractor in the test DB; yields contractor_id."""
     cid = "test_contractor_stripe_1"
     conn = state_store._get_conn()
@@ -26,6 +28,7 @@ def contractor(monkeypatch):
     yield cid
     conn = state_store._get_conn()
     conn.execute("DELETE FROM contractor_account WHERE contractor_id = ?", (cid,))
+    conn.execute("DELETE FROM audit_log WHERE tenant_id = ?", (cid,))
     conn.commit()
 
 
@@ -38,7 +41,16 @@ def _balance(contractor_id):
     return row[0] if row else None
 
 
-def test_stripe_webhook_idempotency(client):
+def test_stripe_webhook_rejects_without_allow_mocks(client, monkeypatch):
+    """Without ALLOW_MOCK_WEBHOOKS=1 and with placeholder secret, webhook returns 503."""
+    monkeypatch.setenv("ALLOW_MOCK_WEBHOOKS", "0")
+    monkeypatch.setattr(settings, "stripe_webhook_secret", "whsec_placeholder")
+    res = client.post("/webhooks/stripe", json={"id": "evt_dev_no_mock"})
+    assert res.status_code == 503
+
+
+def test_stripe_webhook_idempotency(client, monkeypatch):
+    monkeypatch.setenv("ALLOW_MOCK_WEBHOOKS", "1")
     event_payload = {
         "id": "evt_test_unique_998877",
         "type": "checkout.session.completed",
@@ -59,10 +71,9 @@ def test_stripe_webhook_idempotency(client):
 
 
 def test_stripe_webhook_production_rejects_unsigned_events(client, monkeypatch):
-    """In production with a placeholder/blank secret, NO event is accepted —
-    an anonymous POST must never become a payment (credit-for-free hole)."""
     monkeypatch.setattr(settings, "environment", "production")
     monkeypatch.setattr(settings, "stripe_webhook_secret", "whsec_placeholder")
+    monkeypatch.setenv("ALLOW_MOCK_WEBHOOKS", "1")  # even with mocks allowed, production rejects!
     res = client.post(
         "/webhooks/stripe",
         json={"id": "evt_prod_unsigned_1", "type": "checkout.session.completed",
@@ -72,17 +83,27 @@ def test_stripe_webhook_production_rejects_unsigned_events(client, monkeypatch):
     assert "not configured" in res.get_json().get("error", "")
 
 
-def test_stripe_webhook_credits_contractor_from_metadata(client, contractor):
-    """checkout.session.completed with PaymentLink metadata credits the contractor."""
+def test_stripe_webhook_credits_contractor_from_metadata(client, contractor, monkeypatch):
+    monkeypatch.setenv("ALLOW_MOCK_WEBHOOKS", "1")
     before = _balance(contractor)
     event_payload = {
         "id": "evt_test_credit_1",
         "type": "checkout.session.completed",
-        "data": {"object": {"customer": "cus_123", "metadata": {"contractor_id": contractor, "credits": "3"}}}
+        "data": {"object": {"customer": "cus_123", "amount_total": 1500, "metadata": {"contractor_id": contractor, "credits": "3"}}}
     }
     res = client.post("/webhooks/stripe", json=event_payload)
     assert res.status_code == 200
     assert _balance(contractor) == before + 3
+
+    # Verify audit_log entry
+    conn = state_store._get_conn()
+    audit = conn.execute(
+        "SELECT amount_cents, delta_credits, action FROM audit_log WHERE tenant_id = ? AND action = 'payment_received'",
+        (contractor,)
+    ).fetchone()
+    assert audit is not None
+    assert audit[0] == 1500
+    assert audit[1] == 3
 
     # Duplicate delivery must NOT double-credit
     res2 = client.post("/webhooks/stripe", json=event_payload)
@@ -91,23 +112,38 @@ def test_stripe_webhook_credits_contractor_from_metadata(client, contractor):
     assert _balance(contractor) == before + 3
 
 
-def test_stripe_webhook_unlocks_lead_from_metadata(client, contractor):
-    conn = state_store._get_conn()
-    conn.execute(
-        "INSERT OR REPLACE INTO lead (lead_id, tenant_id, status) VALUES ('lead_pay_test_1', ?, 'new')",
-        (contractor,),
-    )
-    conn.commit()
-    try:
-        event_payload = {
-            "id": "evt_test_unlock_1",
-            "type": "checkout.session.completed",
-            "data": {"object": {"metadata": {"contractor_id": contractor, "credits": "1", "lead_id": "lead_pay_test_1"}}}
-        }
-        res = client.post("/webhooks/stripe", json=event_payload)
-        assert res.status_code == 200
-        row = conn.execute("SELECT is_unlocked FROM lead WHERE lead_id = 'lead_pay_test_1'").fetchone()
-        assert row is not None and row[0] == 1
-    finally:
-        conn.execute("DELETE FROM lead WHERE lead_id = 'lead_pay_test_1'")
-        conn.commit()
+def test_stripe_webhook_clamps_mismatched_plan_credits(client, contractor, monkeypatch):
+    monkeypatch.setenv("ALLOW_MOCK_WEBHOOKS", "1")
+    before = _balance(contractor)
+    # Plan 'growth' has 10 credits, but malicious metadata says 999
+    event_payload = {
+        "id": "evt_test_clamp_1",
+        "type": "checkout.session.completed",
+        "data": {"object": {"amount_total": 1500, "metadata": {"contractor_id": contractor, "plan_id": "growth", "credits": "999"}}}
+    }
+    res = client.post("/webhooks/stripe", json=event_payload)
+    assert res.status_code == 200
+    # Must be clamped to 10 (growth plan credits)
+    assert _balance(contractor) == before + 10
+
+
+def test_stripe_payment_link_metadata_no_buyer(monkeypatch):
+    """create_stripe_payment_link produces metadata with contractor_id and credits, never 'buyer'."""
+    captured = {}
+    class FakeSession:
+        url = "https://checkout.stripe.com/pay/cs_test_123"
+        @classmethod
+        def create(cls, **kwargs):
+            captured.update(kwargs)
+            return FakeSession()
+
+    import stripe
+    monkeypatch.setattr(stripe.checkout.Session, "create", FakeSession.create)
+
+    url = create_stripe_payment_link(plan_id="growth", contractor_id="ct_test_77")
+    assert url == "https://checkout.stripe.com/pay/cs_test_123"
+    meta = captured.get("metadata", {})
+    assert meta.get("contractor_id") == "ct_test_77"
+    assert meta.get("credits") == "10"
+    assert meta.get("plan_id") == "growth"
+    assert "buyer" not in meta

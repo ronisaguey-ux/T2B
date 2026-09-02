@@ -6,6 +6,7 @@ import time
 from flask import Flask, request, jsonify, make_response, g, send_from_directory, abort
 from ai_conversation import generate_response_sync
 from closing import create_stripe_payment_link, get_calendly_booking_link
+import state_store
 from state_store import (
     get_user_state,
     save_user_state,
@@ -26,6 +27,8 @@ from api import (
     subscription_bp,
     settings_bp,
     plans_bp,
+    billing_bp,
+    contact_bp,
 )
 
 app = Flask(__name__)
@@ -65,6 +68,8 @@ app.register_blueprint(usage_bp, url_prefix="/api")
 app.register_blueprint(subscription_bp, url_prefix="/api")
 app.register_blueprint(settings_bp, url_prefix="/api")
 app.register_blueprint(plans_bp, url_prefix="/api")
+app.register_blueprint(billing_bp, url_prefix="/api")
+app.register_blueprint(contact_bp, url_prefix="/api")
 
 
 @app.after_request
@@ -119,15 +124,28 @@ def handle_inbound_message(channel: str, channel_key: str, incoming_msg: str, us
         intent = reply_data.get("intent", "unknown")
 
         if intent == "buy":
-            # metadata rides onto the Checkout Session so the Stripe webhook can
-            # credit the right account when the payment completes
-            payment_url = create_stripe_payment_link(metadata={"buyer": user_number})
-            if payment_url:
-                reply = f"Great! Here is your secure payment link: {payment_url}"
+            conn = state_store._get_conn()
+            row = conn.execute(
+                "SELECT c.contractor_id, s.tier FROM contractor_account c "
+                "JOIN subscription s ON c.contractor_id = s.tenant_id "
+                "WHERE (c.phone = ? OR c.contractor_id = ?) AND s.status = 'active'",
+                (user_number, user_number)
+            ).fetchone()
+
+            if row and row[1]:
+                contractor_id, plan_id = row[0], row[1]
+                payment_url = create_stripe_payment_link(plan_id=plan_id, contractor_id=contractor_id)
+                if payment_url:
+                    reply = f"Here is your plan renewal link: {payment_url}"
+                else:
+                    reply = (
+                        "I'm sorry, our payment system is temporarily unavailable. "
+                        "Please visit https://t2b.ai/pricing.html or contact support."
+                    )
             else:
                 reply = (
-                    "I'm sorry, our payment system is temporarily unavailable. "
-                    "Please try again in a moment or contact support."
+                    "Choose a credit plan to get started: "
+                    "https://t2b.ai/pricing.html (Starter $5, Growth $15, Pro $50)"
                 )
         elif intent == "schedule":
             email = user_data.get("email", "")
@@ -262,19 +280,20 @@ def webhook_twilio_email():
 def webhook_stripe():
     """Stripe webhook with signature verification, production safety, and crediting."""
     import stripe
+    import uuid
     payload = request.get_data()
     sig_header = request.headers.get("Stripe-Signature", "")
 
     secret = settings.stripe_webhook_secret
     using_placeholder = (not secret) or secret.startswith("whsec_placeholder")
-    if using_placeholder and settings.environment.lower() == "production":
-        # NEVER accept unsigned money events in production — this endpoint
-        # previously treated any POST as a paid event (credit-for-free hole)
-        logger.critical("Stripe webhook received in production without a real webhook secret — rejecting")
-        return jsonify({"error": "Stripe webhook not configured"}), 503
+    allow_mocks = os.environ.get("ALLOW_MOCK_WEBHOOKS", "0") == "1"
 
     if using_placeholder:
-        # Simulated webhook (development only)
+        # Mock events ONLY when ENVIRONMENT != production AND ALLOW_MOCK_WEBHOOKS=1
+        if settings.environment.lower() == "production" or not allow_mocks:
+            logger.critical("Stripe webhook received without valid secret and ALLOW_MOCK_WEBHOOKS!=1 — rejecting")
+            return jsonify({"error": "Stripe webhook not configured"}), 503
+
         event = request.get_json(silent=True) or {"id": f"evt_mock_{int(time.time())}", "type": "checkout.session.completed"}
     else:
         try:
@@ -296,13 +315,27 @@ def webhook_stripe():
     if event_type in ("checkout.session.completed", "invoice.payment_succeeded"):
         # Credit / subscription renewal logic — binds off PaymentLink metadata
         data_obj = event.get("data", {}).get("object", {})
+        amount_total = data_obj.get("amount_total", 0)
         meta = data_obj.get("metadata", {}) or {}
         contractor_id = meta.get("contractor_id", "") or data_obj.get("customer", "")
+        plan_id = meta.get("plan_id", "")
+
         credits_raw = meta.get("credits", settings.credits_per_payment)
         try:
             credits = int(credits_raw)
         except (TypeError, ValueError):
             credits = settings.credits_per_payment
+
+        if plan_id:
+            from pricing import get_plan
+            plan_obj = get_plan(plan_id)
+            if plan_obj:
+                if credits != plan_obj.credits:
+                    logger.critical(
+                        f"Stripe metadata credits mismatch: got {credits}, expected {plan_obj.credits} for plan {plan_id}"
+                    )
+                    credits = plan_obj.credits
+
         lead_id = meta.get("lead_id", "")
         if contractor_id:
             result = apply_payment_credit(contractor_id=contractor_id, credits=max(credits, 1), lead_id=lead_id)
@@ -313,6 +346,20 @@ def webhook_stripe():
                     f"Payment credited: contractor={contractor_id} +{credits} credits "
                     f"(balance={result.get('balance')}), lead_unlocked={result.get('unlocked')}"
                 )
+
+            # Record payment_received into audit_log
+            conn = state_store._get_conn()
+            conn.execute(
+                "INSERT INTO audit_log (log_id, tenant_id, action, amount_cents, delta_credits, notes, created_at) "
+                "VALUES (?, ?, 'payment_received', ?, ?, ?, datetime('now'))",
+                (str(uuid.uuid4()), contractor_id, amount_total, credits, f"Stripe event {event_id}")
+            )
+            conn.commit()
+
+            # Handle subscription auto-renewal / upgrade path if invoice.payment_succeeded
+            if event_type == "invoice.payment_succeeded" and plan_id:
+                from subscriptions import SubscriptionManager
+                SubscriptionManager.simulate_renewal(contractor_id)
         else:
             logger.info(f"Payment confirmed for customer {data_obj.get('customer', '')} — no contractor binding in metadata")
 
