@@ -58,27 +58,33 @@ def process_one_turn(row: tuple) -> bool:
         )
 
     try:
-        from ai_conversation import generate_response_sync
+        from src.core.pipeline import run_inbound
         from state_store import get_user_state, save_user_state
+        import json
 
         user_data = get_user_state(user_number, channel=channel)
-        context = user_data.get("context", "")
-        lead_name = user_data.get("name", "")
+        pipeline_res = run_inbound(incoming_msg, lead_state=user_data)
+        reply_text = pipeline_res.reply or FALLBACK_REPLY
 
-        # Generate LLM response
-        res = generate_response_sync(incoming_msg, context=context)
-        reply_text = res.get("response") or FALLBACK_REPLY
+        # Persist conversation turn and lead updates
+        with conn:
+            conn.execute(
+                "INSERT INTO conversation_turn (turn_id, lead_id, channel, direction, content, intent, extraction_json, created_at) "
+                "VALUES (?, ?, ?, 'inbound', ?, ?, ?, datetime('now'))",
+                (turn_id, user_number, channel, incoming_msg, pipeline_res.intent.value, pipeline_res.extraction.model_dump_json())
+            )
+            conn.execute(
+                "UPDATE lead SET score = ?, score_json = ?, extraction_json = ?, needs_human_review = ? "
+                "WHERE json_extract(lead_data, '$.phone') = ? OR lead_id = ?",
+                (pipeline_res.score, json.dumps(pipeline_res.factors), pipeline_res.extraction.model_dump_json(),
+                 1 if pipeline_res.needs_human_review else 0, user_number, user_number)
+            )
 
-        # Update context
-        new_context = f"{context}\nUser: {incoming_msg}\nAssistant: {reply_text}".strip()
-        save_user_state(user_number, {"name": lead_name, "context": new_context[-2000:]}, channel=channel)
-
-        # Dispatch outbound message via appropriate channel adapter
+        # Dispatch outbound message via channel adapter
         adapter = get_channel(channel)
         send_res = adapter.send_text(user_number, reply_text)
         logger.info(f"Worker delivered reply for turn {turn_id} to {user_number}: {send_res}")
 
-        # Mark completed
         with conn:
             conn.execute(
                 "UPDATE outbound_messages SET status = 'sent', sent_at = datetime('now'), body = ? WHERE id = ?",
@@ -86,23 +92,48 @@ def process_one_turn(row: tuple) -> bool:
             )
         return True
 
-    except Exception as e:
-        logger.error(f"Worker failed processing turn {turn_id}: {e}")
-        check_and_record_event(f"err_{turn_id}", "webhook_error", conn=conn)
-
-        # Send graceful fallback reply
+    except Exception as pipe_err:
+        logger.warning(f"Pipeline v2 processing failed for turn {turn_id}: {pipe_err}. Falling back to legacy generate_response_sync.")
         try:
-            adapter = get_channel(channel)
-            adapter.send_text(user_number, FALLBACK_REPLY)
-        except Exception as send_err:
-            logger.error(f"Could not send fallback reply to {user_number}: {send_err}")
+            from ai_conversation import generate_response_sync
+            from state_store import get_user_state, save_user_state
 
-        with conn:
-            conn.execute(
-                "UPDATE outbound_messages SET status = 'failed', error_message = ?, retry_count = retry_count + 1 WHERE id = ?",
-                (str(e), msg_id)
-            )
-        return False
+            user_data = get_user_state(user_number, channel=channel)
+            context = user_data.get("context", "")
+            lead_name = user_data.get("name", "")
+
+            res = generate_response_sync(incoming_msg, context=context)
+            reply_text = res.get("response") or FALLBACK_REPLY
+
+            new_context = f"{context}\nUser: {incoming_msg}\nAssistant: {reply_text}".strip()
+            save_user_state(user_number, {"name": lead_name, "context": new_context[-2000:]}, channel=channel)
+
+            adapter = get_channel(channel)
+            adapter.send_text(user_number, reply_text)
+
+            with conn:
+                conn.execute(
+                    "UPDATE outbound_messages SET status = 'sent', sent_at = datetime('now'), body = ? WHERE id = ?",
+                    (reply_text, msg_id)
+                )
+            return True
+
+        except Exception as e:
+            logger.error(f"Worker failed processing turn {turn_id}: {e}")
+            check_and_record_event(f"err_{turn_id}", "webhook_error", conn=conn)
+
+            try:
+                adapter = get_channel(channel)
+                adapter.send_text(user_number, FALLBACK_REPLY)
+            except Exception as send_err:
+                logger.error(f"Could not send fallback reply to {user_number}: {send_err}")
+
+            with conn:
+                conn.execute(
+                    "UPDATE outbound_messages SET status = 'failed', error_message = ?, retry_count = retry_count + 1 WHERE id = ?",
+                    (str(e), msg_id)
+                )
+            return False
 
 
 def drain_queue(limit: int = 20) -> int:
