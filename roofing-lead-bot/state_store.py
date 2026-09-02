@@ -640,6 +640,60 @@ def _ensure_tenant_tables(conn: sqlite3.Connection = None) -> None:
         )"""
     )
 
+    # B9 Analytics & Monitoring tables
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS events (
+            event_id TEXT PRIMARY KEY,
+            tenant_id TEXT,
+            event_name TEXT NOT NULL,
+            ts TEXT DEFAULT (datetime('now')),
+            props TEXT
+        )"""
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_events_name_ts ON events(event_name, ts)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_events_tenant ON events(tenant_id)")
+
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS daily_metrics (
+            date TEXT,
+            tenant_id TEXT,
+            metrics_json TEXT,
+            updated_at TEXT DEFAULT (datetime('now')),
+            PRIMARY KEY (date, tenant_id)
+        )"""
+    )
+
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS experiments (
+            key TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            status TEXT DEFAULT 'active',
+            created_at TEXT DEFAULT (datetime('now'))
+        )"""
+    )
+
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS assignments (
+            assignment_id TEXT PRIMARY KEY,
+            phone_hash TEXT NOT NULL,
+            experiment_key TEXT NOT NULL,
+            variant TEXT NOT NULL,
+            assigned_at TEXT DEFAULT (datetime('now')),
+            expires_at TEXT NOT NULL,
+            UNIQUE(phone_hash, experiment_key)
+        )"""
+    )
+
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS variant_config (
+            experiment_key TEXT,
+            variant TEXT,
+            config_json TEXT,
+            weight REAL DEFAULT 1.0,
+            PRIMARY KEY (experiment_key, variant)
+        )"""
+    )
+
     sub_cols = [r[1] for r in conn.execute("PRAGMA table_info(subscription)").fetchall()]
     if "pending_downgrade_plan" not in sub_cols:
         conn.execute("ALTER TABLE subscription ADD COLUMN pending_downgrade_plan TEXT")
@@ -692,3 +746,38 @@ def find_fuzzy_duplicate_lead(name: str, zip_code: str, days: int = 30) -> Optio
             pass
 
     return None
+
+
+WHITELISTED_EVENT_PROPS = {
+    "price_tier", "model", "variant", "intent", "seq_step", "channel",
+    "vertical", "amount_cents", "latency_ms", "cost_cents", "error_code", "total_tokens"
+}
+
+FORBIDDEN_PROPS = {
+    "phone", "phone_number", "body", "text", "message", "email", "name", "address"
+}
+
+
+def record_event(
+    event_name: str,
+    tenant_id: str = "system",
+    props: Optional[Dict[str, Any]] = None,
+    ts: Optional[str] = None,
+) -> str:
+    """Record an analytics event with strict PII validation against hard whitelist."""
+    props = props or {}
+    for k in props.keys():
+        if k in FORBIDDEN_PROPS or "phone" in k.lower() or "body" in k.lower() or "email" in k.lower():
+            raise ValueError(f"PII violation: forbidden property '{k}' in event props")
+        if k not in WHITELISTED_EVENT_PROPS:
+            raise ValueError(f"Whitelist violation: property '{k}' is not in WHITELISTED_EVENT_PROPS")
+
+    event_id = f"evt_{secrets.token_hex(8)}"
+    conn = _get_conn()
+    with conn:
+        conn.execute(
+            "INSERT INTO events (event_id, tenant_id, event_name, ts, props) "
+            "VALUES (?, ?, ?, COALESCE(?, datetime('now')), ?)",
+            (event_id, tenant_id, event_name, ts, json.dumps(props))
+        )
+    return event_id
