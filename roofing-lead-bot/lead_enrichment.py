@@ -21,6 +21,13 @@ _enrich_cache: TTLCache = TTLCache(maxsize=4096, ttl=86400)
 findymail_breaker = CircuitBreaker(name="findymail", failure_threshold=5, recovery_timeout=60.0)
 
 
+def read_csv_with_bom_handling(filename: str) -> List[Dict]:
+    """Read CSV file handling possible UTF-8 BOM encoding."""
+    with open(filename, mode="r", encoding="utf-8-sig") as f:
+        reader = csv.DictReader(f)
+        return list(reader)
+
+
 def _cache_key(lead: Dict) -> Tuple[str, str, str]:
     return (
         str(lead.get("company_domain", "")).strip().lower(),
@@ -29,17 +36,125 @@ def _cache_key(lead: Dict) -> Tuple[str, str, str]:
     )
 
 
-def _is_transient_http_error(exc: Exception) -> bool:
-    """Return True if the exception represents a retryable HTTP status."""
-    status = None
-    if isinstance(exc, requests.exceptions.HTTPError) and exc.response is not None:
-        status = exc.response.status_code
-    return status in (429, 502, 503, 504)
+import re
+import dns.resolver
+from email_validator import validate_email, EmailNotValidError
+from rapidfuzz import fuzz
+
+# 24h cache for domain MX lookups
+_domain_mx_cache: TTLCache = TTLCache(maxsize=4096, ttl=86400)
+
+
+def probe_domain_mx(domain: str) -> Tuple[bool, str]:
+    """Probe domain MX records with 24h cache and 3s timeout."""
+    domain_clean = domain.strip().lower().rstrip(".")
+    if not domain_clean:
+        return (False, "Empty domain")
+
+    if domain_clean in _domain_mx_cache:
+        return _domain_mx_cache[domain_clean]
+
+    try:
+        answers = dns.resolver.resolve(domain_clean, "MX")
+        if answers and len(answers) > 0:
+            mx_host = str(answers[0].exchange).rstrip(".")
+            res = (True, f"MX found: {mx_host}")
+        else:
+            res = (False, "Null MX: no mail exchanger")
+    except Exception as e:
+        res = (False, f"DNS MX error: {e}")
+
+    _domain_mx_cache[domain_clean] = res
+    return res
+
+
+def generate_email_permutations(first_name: str, last_name: str, domain: str) -> List[str]:
+    """Generate candidate email permutations."""
+    fn = re.sub(r"[^a-zA-Z0-9]", "", first_name.lower())
+    ln = re.sub(r"[^a-zA-Z0-9]", "", last_name.lower())
+    domain = domain.lower().strip()
+
+    candidates = []
+    if fn and ln:
+        candidates.append(f"{fn}.{ln}@{domain}")
+        candidates.append(f"{fn[0]}{ln}@{domain}")
+        candidates.append(f"{fn}@{domain}")
+        candidates.append(f"{fn}{ln}@{domain}")
+    elif fn:
+        candidates.append(f"{fn}@{domain}")
+    elif ln:
+        candidates.append(f"{ln}@{domain}")
+    else:
+        candidates.append(f"contact@{domain}")
+    return candidates
+
+
+def enrich_lead_oss(lead: Dict) -> Dict:
+    """OSS email enrichment using email-validator, dnspython MX lookup, and permutation scoring."""
+    score = lead.get("score")
+    q_score = lead.get("quality_score")
+    status = str(lead.get("status", "")).lower()
+    has_low_score = (score is not None and score < 45) or (q_score is not None and q_score < 45)
+    if has_low_score or status in ("unqualified", "optout", "opt_out"):
+        lead["email"] = ""
+        lead["email_status"] = "invalid"
+        lead["enrichment_status"] = "skipped_low_score"
+        return lead
+
+    domain = lead.get("company_domain", "").strip()
+    first_name = lead.get("first_name", "").strip()
+    last_name = lead.get("last_name", "").strip()
+
+    if not domain:
+        lead["email"] = ""
+        lead["email_status"] = "invalid"
+        lead["enrichment_status"] = "missing_domain"
+        return lead
+
+    # 1. DNS MX Probe
+    has_mx, mx_evidence = probe_domain_mx(domain)
+    if not has_mx:
+        lead["email"] = ""
+        lead["email_status"] = "invalid"
+        lead["enrichment_status"] = "no_mx"
+        lead["evidence"] = mx_evidence
+        return lead
+
+    # 2. Permutation candidates + syntax validation
+    candidates = generate_email_permutations(first_name, last_name, domain)
+    chosen_email = None
+    for cand in candidates:
+        try:
+            val = validate_email(cand, check_deliverability=True)
+            chosen_email = val.normalized
+            break
+        except EmailNotValidError:
+            continue
+
+    if chosen_email:
+        lead["email"] = chosen_email
+        lead["email_status"] = "valid"
+        lead["enrichment_status"] = "success"
+        lead["evidence"] = mx_evidence
+    else:
+        lead["email"] = ""
+        lead["email_status"] = "invalid"
+        lead["enrichment_status"] = "invalid_syntax"
+
+    return lead
 
 
 @retry_with_backoff(max_retries=3, base_delay=2.0, backoff_factor=3.0)
 def _enrich_single(lead: Dict) -> Dict:
-    if lead.get("email"):
+    # Enrichment gate: only execute when score >= 45 and not unqualified/optout
+    score = lead.get("score")
+    q_score = lead.get("quality_score")
+    status = str(lead.get("status", "")).lower()
+    has_low_score = (score is not None and score < 45) or (q_score is not None and q_score < 45)
+    if has_low_score or status in ("unqualified", "optout", "opt_out"):
+        logger.info(f"Skipping enrichment for {lead.get('first_name')}: score={score} < 45 or status={status}")
+        lead["email"] = ""
+        lead["enrichment_status"] = "skipped_low_score"
         return lead
 
     key = _cache_key(lead)
@@ -135,6 +250,16 @@ async def enrich_emails_async(leads: List[Dict], max_concurrency: int = 10) -> L
     sem = asyncio.Semaphore(max_concurrency)
 
     async def _enrich_one(lead: Dict) -> Dict:
+        # Enrichment gate: only execute when score >= 45 and not unqualified/optout
+        score = lead.get("score")
+        q_score = lead.get("quality_score")
+        status = str(lead.get("status", "")).lower()
+        has_low_score = (score is not None and score < 45) or (q_score is not None and q_score < 45)
+        if has_low_score or status in ("unqualified", "optout", "opt_out"):
+            lead["email"] = ""
+            lead["enrichment_status"] = "skipped_low_score"
+            return lead
+
         if lead.get("email"):
             return lead
 

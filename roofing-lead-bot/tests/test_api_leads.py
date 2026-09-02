@@ -110,3 +110,11 @@ def test_lead_dispute_refund(auth_client):
     conn = _get_conn()
     balance = conn.execute("SELECT credit_balance FROM contractor_account WHERE contractor_id = ?", (contractor_id,)).fetchone()[0]
     assert balance == 3  # was 2, refunded 1 credit
+
+    # Verify is_unlocked was revoked to 0
+    is_unlocked = conn.execute("SELECT is_unlocked FROM lead WHERE lead_id = 'unlocked_002'").fetchone()[0]
+    assert is_unlocked == 0
+
+    # Verify attempting to unlock a disputed lead returns 409
+    res_reunlock = client.post("/api/leads/unlocked_002/unlock")
+    assert res_reunlock.status_code == 409

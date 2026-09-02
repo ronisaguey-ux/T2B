@@ -8,7 +8,12 @@ logger = logging.getLogger("security.sessions")
 
 
 def get_serializer() -> URLSafeTimedSerializer:
-    secret = settings.session_secret or "dev-session-token-fallback-local-testing-only"
+    secret = settings.session_secret
+    if not secret:
+        if settings.environment.lower() == "production":
+            raise RuntimeError("SESSION_SECRET must be configured in production")
+        logger.warning("SESSION_SECRET is empty in development")
+        secret = "ephemeral-dev-session-secret"
     return URLSafeTimedSerializer(
         secret_key=secret,
         salt="t2b-session-token"

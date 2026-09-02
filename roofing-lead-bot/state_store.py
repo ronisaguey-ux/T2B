@@ -1,9 +1,12 @@
 import json
 import os
+import re
+import secrets
 import logging
 import sqlite3
 import threading
 import time
+from typing import Optional, Dict, Any, List
 
 logger = logging.getLogger("state_store")
 # Env-overridable so Docker can mount the DB on a persistent volume (T2B_DB_PATH=/app/data/user_state.db)
@@ -16,13 +19,24 @@ _checkpoint_lock = threading.Lock()
 
 
 def _checkpoint_wal() -> None:
-    """Perform WAL checkpoint to truncate the WAL file and free disk space."""
+    """Perform passive WAL checkpoint without blocking active readers."""
     try:
         conn = _get_conn()
-        conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
-        logger.debug("WAL checkpoint completed")
+        conn.execute("PRAGMA wal_checkpoint(PASSIVE);")
+        logger.debug("Passive WAL checkpoint completed")
     except Exception as e:
         logger.error(f"WAL checkpoint failed: {e}")
+
+
+def backup_db(backup_path: str) -> None:
+    """Create an online backup of the SQLite database with full truncate checkpoint."""
+    conn = _get_conn()
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+    dest = sqlite3.connect(backup_path)
+    with dest:
+        conn.backup(dest)
+    dest.close()
+    logger.info(f"Database backed up successfully to {backup_path}")
 
 
 def _start_checkpoint_thread() -> None:
@@ -239,20 +253,82 @@ def apply_payment_credit(contractor_id: str, credits: int = 1, lead_id: str = ""
         return {"credited": False, "balance": None, "unlocked": False, "error": str(e)}
 
 
+LEAD_TOKEN_REGEX = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
+
+
+def mint_lead_token() -> str:
+    """Mint a cryptographically secure 32-char token for deep linking."""
+    return secrets.token_urlsafe(24)
+
+
 def upgrade_lead_to_telegram(lead_token: str, chat_id: str) -> bool:
-    """Upgrade lead key from lead_token/phone to Telegram chat_id."""
+    """Upgrade lead key from lead_token to Telegram chat_id via EXACT match on lead_token column."""
+    if not lead_token or not LEAD_TOKEN_REGEX.match(lead_token):
+        logger.warning(f"Invalid lead_token format for telegram upgrade: {lead_token}")
+        return False
+
     conn = _get_conn()
     try:
-        conn.execute("BEGIN IMMEDIATE")
-        conn.execute(
-            "UPDATE user_state SET channel = 'telegram', channel_key = ? WHERE channel_key = ? OR state_json LIKE ?",
-            (chat_id, lead_token, f"%{lead_token}%")
-        )
-        conn.commit()
-        return True
+        with conn:
+            lead = conn.execute(
+                "SELECT lead_id, tenant_id FROM lead WHERE lead_token = ?",
+                (lead_token,)
+            ).fetchone()
+            if not lead:
+                logger.warning(f"No lead found with exact lead_token: {lead_token}")
+                return False
+
+            lead_id, tenant_id = lead
+            conn.execute(
+                "UPDATE user_state SET channel = 'telegram', channel_key = ? WHERE channel_key = ?",
+                (chat_id, lead_id)
+            )
+            logger.info(f"Upgraded lead {lead_id} to Telegram chat {chat_id} via exact lead_token match")
+            return True
     except Exception as e:
         logger.error(f"Error upgrading lead to telegram: {e}")
         return False
+
+
+def record_optout(channel: str, channel_key: str, evidence: str, actor_ip: str = "127.0.0.1", conn: sqlite3.Connection = None) -> None:
+    """Record an opt-out event in optout_ledger and mark lead as opted out."""
+    if conn is None:
+        conn = _get_conn()
+    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    with conn:
+        # Update matching leads (by phone in lead_data, channel_key, or lead_id)
+        conn.execute(
+            "UPDATE lead SET optout_at = ?, optout_evidence = ? "
+            "WHERE json_extract(lead_data, '$.phone') = ? OR lead_id = ?",
+            (now, evidence, channel_key, channel_key)
+        )
+        ledger_id = f"opt_{secrets.token_hex(6)}"
+        conn.execute(
+            "INSERT INTO optout_ledger (ledger_id, phone, action, ts, evidence, actor_ip) "
+            "VALUES (?, ?, 'opt_out', ?, ?, ?)",
+            (ledger_id, channel_key, now, evidence, actor_ip)
+        )
+        check_and_record_event(f"optout_{ledger_id}", "stop_optout", conn=conn)
+    logger.info(f"Recorded opt-out for {channel_key} via {channel}")
+
+
+def is_opted_out(phone: str, conn: sqlite3.Connection = None) -> bool:
+    """Check if a phone number or user key has opted out."""
+    if not phone:
+        return False
+    if conn is None:
+        conn = _get_conn()
+    row = conn.execute(
+        "SELECT 1 FROM optout_ledger WHERE phone = ? LIMIT 1",
+        (phone,)
+    ).fetchone()
+    if row:
+        return True
+    row_lead = conn.execute(
+        "SELECT 1 FROM lead WHERE (json_extract(lead_data, '$.phone') = ? OR lead_id = ?) AND optout_at IS NOT NULL LIMIT 1",
+        (phone, phone)
+    ).fetchone()
+    return bool(row_lead)
 
 
 def _ensure_outbound_table(conn: sqlite3.Connection = None) -> None:
@@ -262,15 +338,34 @@ def _ensure_outbound_table(conn: sqlite3.Connection = None) -> None:
     conn.execute(
         "CREATE TABLE IF NOT EXISTS outbound_messages ("
         "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        "  turn_id TEXT,"
+        "  channel TEXT DEFAULT 'sms',"
         "  user_number TEXT NOT NULL,"
-        "  body TEXT NOT NULL,"
+        "  incoming_msg TEXT,"
+        "  body TEXT DEFAULT '',"
         "  created_at TEXT DEFAULT (datetime('now')),"
+        "  started_at REAL,"
         "  sent_at TEXT,"
         "  status TEXT DEFAULT 'pending',"
         "  retry_count INTEGER DEFAULT 0,"
-        "  error_message TEXT"
+        "  error_message TEXT,"
+        "  worker_pid INTEGER"
         ")"
     )
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(outbound_messages)").fetchall()]
+    if "turn_id" not in cols:
+        conn.execute("ALTER TABLE outbound_messages ADD COLUMN turn_id TEXT")
+    if "channel" not in cols:
+        conn.execute("ALTER TABLE outbound_messages ADD COLUMN channel TEXT DEFAULT 'sms'")
+    if "incoming_msg" not in cols:
+        conn.execute("ALTER TABLE outbound_messages ADD COLUMN incoming_msg TEXT")
+    if "started_at" not in cols:
+        conn.execute("ALTER TABLE outbound_messages ADD COLUMN started_at REAL")
+    if "worker_pid" not in cols:
+        conn.execute("ALTER TABLE outbound_messages ADD COLUMN worker_pid INTEGER")
+
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_outbound_turn_id ON outbound_messages(turn_id) WHERE turn_id IS NOT NULL")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_outbound_status ON outbound_messages(status)")
     conn.commit()
 
 
@@ -401,7 +496,7 @@ def _ensure_tenant_tables(conn: sqlite3.Connection = None) -> None:
         "  password_hash TEXT,"
         "  phone TEXT,"
         "  business_name TEXT,"
-        "  credit_balance INTEGER DEFAULT 5,"
+        "  credit_balance INTEGER DEFAULT 3,"
         "  created_at TEXT DEFAULT (datetime('now'))"
         ")"
     )
@@ -412,6 +507,200 @@ def _ensure_tenant_tables(conn: sqlite3.Connection = None) -> None:
     if "contractor_id" not in lead_cols:
         conn.execute("ALTER TABLE lead ADD COLUMN contractor_id TEXT")
         conn.execute("UPDATE lead SET contractor_id = tenant_id WHERE contractor_id IS NULL")
+    if "lead_token" not in lead_cols:
+        conn.execute("ALTER TABLE lead ADD COLUMN lead_token TEXT")
+    if "consent_at" not in lead_cols:
+        conn.execute("ALTER TABLE lead ADD COLUMN consent_at TEXT")
+    if "consent_source" not in lead_cols:
+        conn.execute("ALTER TABLE lead ADD COLUMN consent_source TEXT")
+    if "optout_at" not in lead_cols:
+        conn.execute("ALTER TABLE lead ADD COLUMN optout_at TEXT")
+    if "optout_evidence" not in lead_cols:
+        conn.execute("ALTER TABLE lead ADD COLUMN optout_evidence TEXT")
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_lead_token ON lead(lead_token) WHERE lead_token IS NOT NULL")
+
+    # TCPA optout_ledger and consent_record tables
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS optout_ledger ("
+        "  ledger_id TEXT PRIMARY KEY,"
+        "  phone TEXT NOT NULL,"
+        "  action TEXT NOT NULL,"
+        "  ts TEXT NOT NULL,"
+        "  evidence TEXT,"
+        "  actor_ip TEXT"
+        ")"
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_optout_phone ON optout_ledger(phone)")
+
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS consent_record ("
+        "  consent_id TEXT PRIMARY KEY,"
+        "  phone TEXT NOT NULL,"
+        "  checkbox_copy_hash TEXT NOT NULL,"
+        "  consent_at TEXT NOT NULL,"
+        "  ip TEXT,"
+        "  user_agent TEXT"
+        ")"
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_consent_phone ON consent_record(phone)")
+
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_user_state_user_number ON user_state(user_number)")
+
+    # B6 schema additions on lead
+    b6_lead_cols = [
+        ("score", "INTEGER"),
+        ("score_json", "TEXT"),
+        ("score_version", "INTEGER DEFAULT 2"),
+        ("extraction_json", "TEXT"),
+        ("extraction_confidence", "REAL"),
+        ("needs_human_review", "INTEGER DEFAULT 0"),
+        ("phone_e164", "TEXT"),
+        ("normalized_address", "TEXT"),
+        ("first_contact_at", "TEXT"),
+        ("last_contact_at", "TEXT"),
+        ("is_returning", "INTEGER DEFAULT 0"),
+        ("returning_turn_count", "INTEGER DEFAULT 0"),
+        ("consent", "TEXT"),
+        ("sequence_id", "TEXT"),
+        ("sequence_state", "TEXT"),
+        ("sequence_step", "INTEGER DEFAULT 0"),
+        ("score_fallback_used", "INTEGER DEFAULT 0"),
+        ("unlocked_at", "TEXT"),
+        ("first_reply_at", "TEXT"),
+    ]
+    for col_name, col_type in b6_lead_cols:
+        if col_name not in lead_cols:
+            conn.execute(f"ALTER TABLE lead ADD COLUMN {col_name} {col_type}")
+
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_lead_phone_e164 ON lead(phone_e164) WHERE phone_e164 IS NOT NULL")
+
+    # B6 new tables
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS conversation_turn (
+            turn_id TEXT PRIMARY KEY,
+            lead_id TEXT,
+            channel TEXT,
+            direction TEXT,
+            content TEXT,
+            intent TEXT,
+            extraction_json TEXT,
+            created_at TEXT DEFAULT (datetime('now'))
+        )"""
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_turn_lead ON conversation_turn(lead_id)")
+
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS slot_store (
+            slot_id TEXT PRIMARY KEY,
+            lead_id TEXT,
+            slot_name TEXT,
+            slot_value TEXT,
+            confidence REAL,
+            evidence TEXT,
+            updated_at TEXT DEFAULT (datetime('now'))
+        )"""
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_slot_lead ON slot_store(lead_id)")
+
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS sequence_run (
+            run_id TEXT PRIMARY KEY,
+            lead_id TEXT,
+            sequence_id TEXT,
+            status TEXT,
+            current_step INTEGER DEFAULT 0,
+            started_at TEXT DEFAULT (datetime('now')),
+            updated_at TEXT DEFAULT (datetime('now'))
+        )"""
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_seq_lead ON sequence_run(lead_id)")
+
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS sequence_event (
+            event_id TEXT PRIMARY KEY,
+            run_id TEXT,
+            step INTEGER,
+            action TEXT,
+            status TEXT,
+            executed_at TEXT DEFAULT (datetime('now')),
+            UNIQUE(run_id, step)
+        )"""
+    )
+
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS turn_metrics (
+            turn_id TEXT PRIMARY KEY,
+            lead_id TEXT,
+            model TEXT,
+            prompt_tokens INTEGER DEFAULT 0,
+            completion_tokens INTEGER DEFAULT 0,
+            cost REAL DEFAULT 0.0,
+            latency_ms REAL DEFAULT 0.0,
+            created_at TEXT DEFAULT (datetime('now'))
+        )"""
+    )
+
+    # B9 Analytics & Monitoring tables
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS events (
+            event_id TEXT PRIMARY KEY,
+            tenant_id TEXT,
+            event_name TEXT NOT NULL,
+            ts TEXT DEFAULT (datetime('now')),
+            props TEXT
+        )"""
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_events_name_ts ON events(event_name, ts)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_events_tenant ON events(tenant_id)")
+
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS daily_metrics (
+            date TEXT,
+            tenant_id TEXT,
+            metrics_json TEXT,
+            updated_at TEXT DEFAULT (datetime('now')),
+            PRIMARY KEY (date, tenant_id)
+        )"""
+    )
+
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS experiments (
+            key TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            status TEXT DEFAULT 'active',
+            created_at TEXT DEFAULT (datetime('now'))
+        )"""
+    )
+
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS assignments (
+            assignment_id TEXT PRIMARY KEY,
+            phone_hash TEXT NOT NULL,
+            experiment_key TEXT NOT NULL,
+            variant TEXT NOT NULL,
+            assigned_at TEXT DEFAULT (datetime('now')),
+            expires_at TEXT NOT NULL,
+            UNIQUE(phone_hash, experiment_key)
+        )"""
+    )
+
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS variant_config (
+            experiment_key TEXT,
+            variant TEXT,
+            config_json TEXT,
+            weight REAL DEFAULT 1.0,
+            PRIMARY KEY (experiment_key, variant)
+        )"""
+    )
+
+    sub_cols = [r[1] for r in conn.execute("PRAGMA table_info(subscription)").fetchall()]
+    if "pending_downgrade_plan" not in sub_cols:
+        conn.execute("ALTER TABLE subscription ADD COLUMN pending_downgrade_plan TEXT")
+
+    audit_cols = [r[1] for r in conn.execute("PRAGMA table_info(audit_log)").fetchall()]
+    if "delta_credits" not in audit_cols:
+        conn.execute("ALTER TABLE audit_log ADD COLUMN delta_credits INTEGER DEFAULT 0")
 
     conn.commit()
     logger.info("Multi-tenant schema tables ensured")
@@ -419,3 +708,76 @@ def _ensure_tenant_tables(conn: sqlite3.Connection = None) -> None:
 
 # Auto-create tenant tables on first connection in production
 _ensure_tenant_tables()
+
+
+def find_fuzzy_duplicate_lead(name: str, zip_code: str, days: int = 30) -> Optional[Dict[str, Any]]:
+    """Fuzzy dedupe at ingress using rapidfuzz:
+    Matches same normalized name + zip within 30 days.
+    """
+    from rapidfuzz import fuzz
+    import json
+
+    conn = _get_conn()
+    rows = conn.execute(
+        "SELECT lead_id, lead_data, created_at FROM lead WHERE created_at >= datetime('now', ? || ' days')",
+        (f"-{days}",)
+    ).fetchall()
+
+    clean_name = name.strip()
+    clean_zip = str(zip_code).strip()
+
+    for lead_id, lead_data_str, created_at in rows:
+        try:
+            data = json.loads(lead_data_str or "{}")
+            lead_name = (data.get("name") or f"{data.get('first_name', '')} {data.get('last_name', '')}").strip()
+            lead_zip = str(data.get("zip") or data.get("zip_code") or "").strip()
+
+            if clean_zip and lead_zip and clean_zip == lead_zip:
+                sim = fuzz.token_sort_ratio(clean_name, lead_name)
+                if sim >= 80.0:
+                    logger.info(f"Fuzzy duplicate detected for '{name} {zip_code}' matching lead {lead_id} ('{lead_name} {lead_zip}', sim={sim:.1f}%)")
+                    return {
+                        "lead_id": lead_id,
+                        "matched_name": lead_name,
+                        "similarity": sim,
+                        "created_at": created_at,
+                    }
+        except Exception:
+            pass
+
+    return None
+
+
+WHITELISTED_EVENT_PROPS = {
+    "price_tier", "model", "variant", "intent", "seq_step", "channel",
+    "vertical", "amount_cents", "latency_ms", "cost_cents", "error_code", "total_tokens"
+}
+
+FORBIDDEN_PROPS = {
+    "phone", "phone_number", "body", "text", "message", "email", "name", "address"
+}
+
+
+def record_event(
+    event_name: str,
+    tenant_id: str = "system",
+    props: Optional[Dict[str, Any]] = None,
+    ts: Optional[str] = None,
+) -> str:
+    """Record an analytics event with strict PII validation against hard whitelist."""
+    props = props or {}
+    for k in props.keys():
+        if k in FORBIDDEN_PROPS or "phone" in k.lower() or "body" in k.lower() or "email" in k.lower():
+            raise ValueError(f"PII violation: forbidden property '{k}' in event props")
+        if k not in WHITELISTED_EVENT_PROPS:
+            raise ValueError(f"Whitelist violation: property '{k}' is not in WHITELISTED_EVENT_PROPS")
+
+    event_id = f"evt_{secrets.token_hex(8)}"
+    conn = _get_conn()
+    with conn:
+        conn.execute(
+            "INSERT INTO events (event_id, tenant_id, event_name, ts, props) "
+            "VALUES (?, ?, ?, COALESCE(?, datetime('now')), ?)",
+            (event_id, tenant_id, event_name, ts, json.dumps(props))
+        )
+    return event_id

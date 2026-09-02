@@ -1,22 +1,60 @@
 import logging
 import os
+from datetime import datetime
 from typing import Dict, Any, Optional, Tuple
 from twilio.request_validator import RequestValidator
+from state_store import is_opted_out
+from monitor import redact, increment_counter
 
 logger = logging.getLogger('channels.sms')
 
+
+def is_quiet_hours(recipient: str, current_dt: Optional[datetime] = None) -> bool:
+    """Check if recipient local time is currently within TCPA/TX quiet hours.
+    Permitted windows:
+    - Mon - Sat: 09:00 - 20:00 (outside is quiet hours)
+    - Sun: 12:00 - 21:00 (outside is quiet hours)
+    """
+    try:
+        import phonenumbers
+        from phonenumbers.timezone import time_zones_for_number
+        import zoneinfo
+
+        parsed = phonenumbers.parse(recipient, "US")
+        tz_names = time_zones_for_number(parsed)
+        tz_str = tz_names[0] if tz_names else "America/New_York"
+        if tz_str == "Etc/Unknown":
+            tz_str = "America/New_York"
+        tz = zoneinfo.ZoneInfo(tz_str)
+        now = current_dt or datetime.now(tz)
+        weekday = now.weekday()  # 0=Mon, ..., 6=Sun
+        hour = now.hour
+        minute = now.minute
+        time_val = hour + minute / 60.0
+
+        if weekday == 6:  # Sunday: 12:00 - 21:00
+            return time_val < 12.0 or time_val >= 21.0
+        else:  # Mon - Sat: 09:00 - 20:00
+            return time_val < 9.0 or time_val >= 20.0
+    except Exception as e:
+        logger.debug(f"Error checking quiet hours for {redact(recipient)}: {e}")
+        return False
+
+
 class SmsAdapter:
-    """Twilio SMS channel adapter with signature verification and E.164 parsing."""
+    """Twilio SMS channel adapter with signature verification, send guard, and quiet hours."""
 
     def __init__(
         self,
         account_sid: Optional[str] = None,
         auth_token: Optional[str] = None,
         messaging_sid: Optional[str] = None,
+        from_number: Optional[str] = None,
     ):
         self.account_sid = account_sid or os.getenv('TWILIO_ACCOUNT_SID', '')
         self.auth_token = auth_token or os.getenv('TWILIO_AUTH_TOKEN', '')
         self.messaging_sid = messaging_sid or os.getenv('TWILIO_MESSAGING_SID', '')
+        self.from_number = from_number or os.getenv('T2B_SMS_FROM') or os.getenv('TWILIO_PHONE_NUMBER', '+15005550001')
 
     def verify_signature(self, uri: str, params: Dict[str, Any], signature: str) -> bool:
         if not self.auth_token:
@@ -24,18 +62,28 @@ class SmsAdapter:
         validator = RequestValidator(self.auth_token)
         return validator.validate(uri, params, signature)
 
-    def send_text(self, recipient: str, text: str, tenant_id: str = 'default') -> Dict[str, Any]:
+    def send_text(self, recipient: str, text: str, tenant_id: str = 'default', current_dt: Optional[datetime] = None) -> Dict[str, Any]:
+        # 1. Send Guard: verify recipient has not opted out
+        if is_opted_out(recipient):
+            logger.warning(f"Refusing SMS to opted-out recipient {redact(recipient)}")
+            return {'status': 'refused_optout', 'error': 'Recipient has opted out'}
+
+        # 2. Quiet hours guard
+        if is_quiet_hours(recipient, current_dt=current_dt):
+            logger.info(f"Quiet hours in effect for {redact(recipient)} — deferring message")
+            return {'status': 'deferred_quiet_hours', 'deferred': True}
+
+        # 3. Rate limiting
         from src.channels.adapter import get_outbound_limiter
         limiter = get_outbound_limiter(tenant_id, 'sms')
         if not limiter.consume(1):
-            logger.warning(f'Outbound rate limit hit for SMS to {recipient}')
+            logger.warning(f'Outbound rate limit hit for SMS to {redact(recipient)}')
             return {'status': 'rate_limited', 'retry_after_seconds': 1}
 
-        from monitor import increment_counter
         increment_counter('sms_sent')
 
         if not self.account_sid or self.account_sid.startswith(('AC_placeholder', 'test', 'sk-')):
-            logger.info(f'[TEST/MOCK] Outbound Twilio SMS to {recipient}: {text[:60]}...')
+            logger.info(f'[TEST/MOCK] Outbound Twilio SMS to {redact(recipient)}: {text[:60]}...')
             return {'sid': 'SM_mock_simulated_id', 'status': 'queued', 'to': recipient}
 
         try:
@@ -45,12 +93,11 @@ class SmsAdapter:
             if self.messaging_sid:
                 kwargs['messaging_service_sid'] = self.messaging_sid
             else:
-                from_num = os.getenv('TWILIO_PHONE_NUMBER', '+15005550006')
-                kwargs['from_'] = from_num
+                kwargs['from_'] = self.from_number
             message = client.messages.create(**kwargs)
             return {'sid': message.sid, 'status': message.status, 'to': recipient}
         except Exception as e:
-            logger.error(f'Twilio SMS send error to {recipient}: {e}')
+            logger.error(f'Twilio SMS send error to {redact(recipient)}: {e}')
             return {'status': 'failed', 'error': str(e)}
 
     def parse_inbound(self, params: Dict[str, Any]) -> Tuple[str, str, Dict[str, Any]]:
@@ -65,8 +112,8 @@ class SmsAdapter:
         return from_phone, body, extra
 
 
-def send_sms_message(to_number: str, body: str) -> str:
+def send_sms_message(to_number: str, body: str, from_number: Optional[str] = None) -> str:
     """Convenience procedural helper for SMS sending."""
-    adapter = SmsAdapter()
+    adapter = SmsAdapter(from_number=from_number)
     res = adapter.send_text(to_number, body)
     return res.get('sid', 'error_sms_failed')
