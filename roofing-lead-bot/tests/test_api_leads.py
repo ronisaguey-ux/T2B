@@ -40,8 +40,12 @@ def auth_client():
         )
 
     token = create_session_token({"contractor_id": contractor_id, "tenant_id": contractor_id})
+    from security.csrf import issue_csrf_token
+    csrf_token = issue_csrf_token()
     with app.test_client() as client:
         client.set_cookie("t2b_session", token)
+        client.set_cookie("t2b_csrf", csrf_token)
+        client.environ_base["HTTP_X_CSRF_TOKEN"] = csrf_token
         yield client, contractor_id
 
 

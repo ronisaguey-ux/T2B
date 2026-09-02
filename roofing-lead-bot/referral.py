@@ -4,9 +4,10 @@ import uuid
 import logging
 from typing import Dict
 from state_store import _get_conn, get_user_state, save_user_state
+from config import settings
 
 logger = logging.getLogger("referral")
-MAX_DISCOUNT_PCT = 100.0
+MAX_DISCOUNT_PCT = float(getattr(settings, "referral_max_discount_pct", 45.0))
 DISCOUNT_PER_REFERRAL_PCT = 15.0
 
 

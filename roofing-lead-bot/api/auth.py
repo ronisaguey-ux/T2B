@@ -4,6 +4,7 @@ from flask import Blueprint, request, jsonify, make_response, g
 from security.passwords import hash_password, verify_password
 from security.sessions import create_session_token, auth_required
 from security.otp import request_otp, verify_otp
+from security.csrf import set_csrf_cookie, CSRF_COOKIE
 from state_store import _get_conn
 
 logger = logging.getLogger("api.auth")
@@ -68,9 +69,10 @@ def register():
         token,
         httponly=True,
         samesite="Lax",
-        secure=False,  # Allow http in development
+        secure=False,
         max_age=86400 * 7
     )
+    set_csrf_cookie(resp)
     return resp
 
 
@@ -120,6 +122,7 @@ def login():
         secure=False,
         max_age=86400 * 7
     )
+    set_csrf_cookie(resp)
     return resp
 
 
@@ -159,6 +162,7 @@ def api_verify_otp():
 def logout():
     resp = make_response(jsonify({"success": True, "message": "Logged out successfully"}), 200)
     resp.delete_cookie("t2b_session")
+    resp.delete_cookie(CSRF_COOKIE)
     return resp
 
 
@@ -175,11 +179,13 @@ def get_me():
     if not row:
         return jsonify({"error": "Contractor not found"}), 404
 
-    return jsonify({
+    resp = make_response(jsonify({
         "contractor_id": row[0],
         "email": row[1],
         "phone": row[2],
         "business_name": row[3],
         "credit_balance": row[4],
         "created_at": row[5]
-    }), 200
+    }), 200)
+    set_csrf_cookie(resp)
+    return resp

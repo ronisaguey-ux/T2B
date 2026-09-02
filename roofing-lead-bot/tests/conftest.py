@@ -32,3 +32,11 @@ def setup_test_db(monkeypatch):
                 os.remove(path)
             except Exception:
                 pass
+
+
+@pytest.fixture
+def client():
+    from app import app
+    app.config["TESTING"] = True
+    with app.test_client() as c:
+        yield c
