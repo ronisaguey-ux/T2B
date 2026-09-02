@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+
+<html lang="en"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>T2B PORTAL</title>
+<style>
+        @layer base {
+            html, body { margin: 0; padding: 0; }
+            body { overscroll-behavior: none; }
+            main > :first-child { margin-top: 0 !important; }
+            main > :last-child { margin-bottom: 0 !important; }
+        }
+        ::-webkit-scrollbar { display: none; }
+        .tab-content { display: none; }
+        .tab-content.active { display: flex; }
+    </style>
+<script src="https://cdn.tailwindcss.com"></script>
+<script id="tailwind-config">
+        tailwind.config = {
+            darkMode: "class",
+            theme: {
+                extend: {
+                    "colors": {
+                        "on-surface-variant": "#c3c7cb",
+                        "tertiary-fixed-dim": "#e3c0a4",
+                        "surface-mid": "#1f2020",
+                        "on-surface": "#e5e2e3",
+                        "on-tertiary-container": "#674d37",
+                        "primary-fixed-dim": "#b5c9d8",
+                        "surface-tint": "#b5c9d8",
+                        "surface-highest": "#343536",
+                        "secondary": "#3de273",
+                        "primary-container": "#b5c9d8",
+                        "on-error": "#690005",
+                        "inverse-surface": "#e5e2e3",
+                        "on-secondary": "#003915",
+                        "on-primary-fixed-variant": "#364955",
+                        "on-error-container": "#ffdad6",
+                        "tertiary": "#ffdcc1",
+                        "surface-bright": "#39393a",
+                        "surface": "#131314",
+                        "primary-fixed": "#d1e5f5",
+                        "surface-container-highest": "#353436",
+                        "tertiary-container": "#e3c0a4",
+                        "surface-variant": "#353436",
+                        "surface-container-lowest": "#0e0e0f",
+                        "on-secondary-fixed": "#002109",
+                        "error": "#ffb4ab",
+                        "secondary-container": "#00c55a",
+                        "surface-container": "#201f20",
+                        "on-primary": "#20333e",
+                        "on-primary-container": "#425561",
+                        "surface-low": "#1b1c1c",
+                        "on-tertiary": "#412c18",
+                        "border-subtle": "rgba(67, 71, 75, 0.4)",
+                        "on-secondary-fixed-variant": "#005322",
+                        "inverse-primary": "#4e616e",
+                        "on-primary-fixed": "#091e29",
+                        "surface-container-high": "#2a2a2b",
+                        "on-tertiary-fixed": "#2a1706",
+                        "secondary-fixed": "#66ff8e",
+                        "secondary-fixed-dim": "#3de273",
+                        "surface-lowest": "#0d0e0f",
+                        "outline": "#8d9195",
+                        "background": "#131314",
+                        "tertiary-fixed": "#ffdcc1",
+                        "outline-variant": "#43474b",
+                        "on-secondary-container": "#004a1e",
+                        "on-background": "#e5e2e3",
+                        "on-tertiary-fixed-variant": "#5a422d",
+                        "surface-container-low": "#1c1b1c",
+                        "surface-dim": "#131314",
+                        "inverse-on-surface": "#313031",
+                        "primary": "#d1e5f4",
+                        "error-container": "#93000a",
+                        "surface-high": "#292a2b"
+                    },
+                    "borderRadius": {
+                        "DEFAULT": "0.25rem",
+                        "lg": "0.5rem",
+                        "xl": "0.75rem",
+                        "full": "9999px"
+                    },
+                    "spacing": {
+                        "unit-lg": "24px",
+                        "unit-xl": "32px",
+                        "gutter-desktop": "24px",
+                        "container-max": "1280px",
+                        "gutter-mobile": "16px",
+                        "unit-sm": "8px",
+                        "touch-target": "44px",
+                        "unit-md": "16px",
+                        "unit-xs": "4px"
+                    },
+                    "fontFamily": {
+                        "label-mono": ["JetBrains Mono"],
+                        "headline-h1": ["Space Grotesk"],
+                        "caption": ["Inter"],
+                        "headline-h2": ["Space Grotesk"],
+                        "headline-h3": ["Space Grotesk"],
+                        "headline-h1-mobile": ["Space Grotesk"],
+                        "body-md": ["Inter"],
+                        "body-sm": ["Inter"],
+                        "headline-h2-mobile": ["Space Grotesk"]
+                    },
+                    "fontSize": {
+                        "label-mono": ["14px", { "lineHeight": "1.4", "fontWeight": "500" }],
+                        "headline-h1": ["60px", { "lineHeight": "1.1", "letterSpacing": "-0.01em", "fontWeight": "700" }],
+                        "caption": ["12px", { "lineHeight": "1.4", "fontWeight": "400" }],
+                        "headline-h2": ["40px", { "lineHeight": "1.2", "letterSpacing": "-0.01em", "fontWeight": "700" }],
+                        "headline-h3": ["24px", { "lineHeight": "1.3", "fontWeight": "700" }],
+                        "headline-h1-mobile": ["36px", { "lineHeight": "1.2", "fontWeight": "700" }],
+                        "body-md": ["16px", { "lineHeight": "1.6", "fontWeight": "400" }],
+                        "body-sm": ["15px", { "lineHeight": "1.6", "fontWeight": "400" }],
+                        "headline-h2-mobile": ["28px", { "lineHeight": "1.2", "fontWeight": "700" }]
+                    }
+                }
+            }
+        };
+    </script>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@100..900&amp;family=JetBrains+Mono:wght@100..900&amp;family=Space+Grotesk:wght@100..900&amp;display=swap" rel="stylesheet"/>
+</head>
+<body class="bg-background font-body-md text-on-background">
+<header class="fixed top-0 w-full z-50 bg-surface/90 backdrop-blur-md border-b border-outline-variant">
+<div class="h-16 w-full px-gutter-desktop flex items-center justify-between">
+<div class="flex items-center gap-unit-md">
+<svg class="h-7 w-auto text-secondary fill-current" viewbox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+<path d="M12 2L2 22h20L12 2zm0 3.8l6.1 12.2H5.9L12 5.8z"></path>
+</svg>
+<span class="font-headline-h3 text-[18px] text-on-surface tracking-tighter">T2B PORTAL</span>
+</div>
+<nav class="flex items-center h-full gap-unit-xl">
+<button class="tab-btn h-full flex items-center px-unit-sm transition-all text-secondary border-b-2 border-secondary" data-target="pipeline-view">Pipeline</button>
+<button class="tab-btn h-full flex items-center px-unit-sm text-body-sm text-on-surface-variant hover:text-on-surface transition-all" data-target="dashboard-view">Dashboard</button>
+<button class="tab-btn h-full flex items-center px-unit-sm text-body-sm text-on-surface-variant hover:text-on-surface transition-all" data-target="settings-view">Settings</button>
+</nav>
+<div class="flex items-center gap-unit-md">
+<div class="flex items-center gap-unit-xs px-unit-md py-unit-xs bg-surface-container rounded-full border border-outline-variant">
+<div class="w-2 h-2 rounded-full bg-secondary shadow-[0_0_8px_rgba(61,226,115,0.4)]"></div>
+<span class="font-label-mono text-caption text-on-surface uppercase" id="nav-credits">4 credits</span>
+<span class="material-symbols-outlined text-[16px] text-on-surface-variant">expand_more</span>
+</div>
+<button class="text-caption font-bold text-on-surface-variant hover:text-error transition-colors">Sign out</button>
+<div class="w-8 h-8 rounded-full bg-primary flex items-center justify-center">
+<span class="text-on-primary font-bold text-caption uppercase">JD</span>
+</div>
+</div>
+</div>
+<div class="h-10 w-full bg-surface-container-low border-b border-outline-variant overflow-x-auto hide-scrollbar flex items-center px-gutter-desktop gap-unit-xl">
+<div class="flex items-center gap-unit-sm shrink-0">
+<span class="text-[10px] px-1.5 py-0.5 rounded bg-secondary text-on-secondary font-bold">1</span>
+<span class="text-[11px] text-on-surface font-label-mono uppercase">Account</span>
+</div>
+<div class="flex items-center gap-unit-sm shrink-0">
+<span class="text-[10px] px-1.5 py-0.5 rounded bg-secondary text-on-secondary font-bold">2</span>
+<span class="text-[11px] text-on-surface font-label-mono uppercase">Verified</span>
+</div>
+<div class="flex items-center gap-unit-sm shrink-0">
+<span class="text-[10px] px-1.5 py-0.5 rounded bg-secondary text-on-secondary font-bold">3</span>
+<span class="text-[11px] text-on-surface font-label-mono uppercase">Credits</span>
+</div>
+<div class="flex items-center gap-unit-sm shrink-0">
+<span class="text-[10px] px-1.5 py-0.5 rounded bg-outline-variant text-on-surface-variant font-bold">4</span>
+<span class="text-[11px] text-on-surface-variant font-label-mono uppercase">First Unlock</span>
+</div>
+<div class="flex items-center gap-unit-sm shrink-0">
+<span class="text-[10px] px-1.5 py-0.5 rounded bg-outline-variant text-on-surface-variant font-bold">5</span>
+<span class="text-[11px] text-on-surface-variant font-label-mono uppercase">Test Text</span>
+</div>
+<div class="flex items-center gap-unit-sm shrink-0">
+<span class="text-[10px] px-1.5 py-0.5 rounded bg-outline-variant text-on-surface-variant font-bold">6</span>
+<span class="text-[11px] text-on-surface-variant font-label-mono uppercase">Hot Lead</span>
+</div>
+</div>
+</header>
+<main class="relative pt-[104px] w-full min-h-screen bg-background">
+<!-- Trial Banner -->
+<div class="w-full bg-error-container text-on-error-container text-body-sm font-label-mono px-gutter-desktop py-unit-sm flex justify-center items-center gap-unit-md shadow-sm">
+<span class="material-symbols-outlined text-[18px]">warning</span>
+<span>You have 3 credits remaining in your trial. Upgrade to keep unlocking leads.</span>
+<button class="bg-on-error-container text-error-container px-unit-md py-unit-xs rounded text-caption font-bold ml-unit-xl hover:bg-white transition-colors">UPGRADE NOW</button>
+</div>
+<!-- Pipeline View -->
+<div class="tab-content active flex-col w-full h-full relative" id="pipeline-view">
+<div class="w-full px-gutter-desktop py-unit-lg flex flex-col gap-unit-lg">
+<!-- Toolbar -->
+<div class="flex flex-col md:flex-row md:items-center justify-between gap-unit-md">
+<div class="flex items-center gap-unit-md w-full md:w-auto">
+<div class="relative w-full md:w-64">
+<span class="material-symbols-outlined absolute left-unit-sm top-1/2 -translate-y-1/2 text-on-surface-variant text-[18px]">search</span>
+<input class="w-full bg-surface-mid rounded text-body-sm text-on-surface px-unit-md py-unit-sm pl-10 focus:outline-none focus:ring-2 focus:ring-secondary transition-all" placeholder="Search leads..." type="text"/>
+</div>
+<div class="relative w-full md:w-48 hidden md:block">
+<span class="material-symbols-outlined absolute right-unit-sm top-1/2 -translate-y-1/2 text-on-surface-variant text-[18px] pointer-events-none">expand_more</span>
+<select class="w-full bg-surface-mid rounded text-body-sm text-on-surface px-unit-md py-unit-sm appearance-none focus:outline-none focus:ring-2 focus:ring-secondary transition-all">
+<option>Sort: Most Recent</option>
+<option>Sort: Highest Score</option>
+<option>Sort: Needs Review</option>
+</select>
+</div>
+</div>
+<div class="flex items-center gap-unit-sm overflow-x-auto hide-scrollbar pb-1 md:pb-0 w-full md:w-auto shrink-0">
+<button class="px-unit-md py-1.5 rounded-full bg-secondary text-on-secondary text-caption font-bold whitespace-nowrap">All</button>
+<button class="px-unit-md py-1.5 rounded-full bg-surface-mid text-on-surface-variant text-caption font-bold hover:bg-surface-high transition-colors whitespace-nowrap">Hot</button>
+<button class="px-unit-md py-1.5 rounded-full bg-surface-mid text-on-surface-variant text-caption font-bold hover:bg-surface-high transition-colors whitespace-nowrap">Warm</button>
+<button class="px-unit-md py-1.5 rounded-full bg-surface-mid text-on-surface-variant text-caption font-bold hover:bg-surface-high transition-colors whitespace-nowrap">Nurture</button>
+<button class="px-unit-md py-1.5 rounded-full bg-surface-mid text-on-surface-variant text-caption font-bold hover:bg-surface-high transition-colors whitespace-nowrap">Needs Review</button>
+</div>
+</div>
+<!-- Grid -->
+<div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-unit-md w-full" id="leads-container">
+<!-- Populated by JS -->
+</div>
+</div>
+</div>
+<!-- Dashboard View -->
+<div class="tab-content flex-col w-full relative z-0" id="dashboard-view">
+<div class="px-gutter-desktop py-unit-lg flex flex-col gap-unit-xl max-w-container-max mx-auto w-full">
+<div class="flex flex-col gap-unit-sm">
+<h1 class="font-headline-h2 text-headline-h2 text-on-background">Performance Overview</h1>
+<p class="font-label-mono text-body-sm text-on-surface-variant">Last 30 Days // AUTO-GENERATED</p>
+</div>
+<!-- Metric Cards -->
+<div class="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-5 gap-unit-md">
+<div class="bg-surface-container p-unit-md rounded-xl flex flex-col justify-between min-h-[140px] shadow-sm hover:shadow-md transition-shadow relative overflow-hidden group">
+<div class="absolute top-0 right-0 p-unit-sm text-secondary-container opacity-50 group-hover:opacity-100 transition-opacity">
+<span class="material-symbols-outlined">inbox</span>
+</div>
+<span class="font-label-mono text-caption text-on-surface-variant uppercase tracking-wider">Leads In</span>
+<div class="flex items-baseline gap-unit-sm mt-unit-auto">
+<span class="font-headline-h1-mobile text-headline-h1-mobile text-on-surface" data-metric="leads_in">---</span>
+<span class="font-label-mono text-caption text-secondary flex items-center"><span class="material-symbols-outlined text-[14px]">arrow_upward</span> <span id="leads-in-delta">--</span>%</span>
+</div>
+</div>
+<!-- Add other metric cards similarly... -->
+<div class="bg-surface-container p-unit-md rounded-xl flex flex-col justify-between min-h-[140px] shadow-sm hover:shadow-md transition-shadow relative overflow-hidden group">
+<div class="absolute left-0 top-0 bottom-0 w-1 bg-secondary rounded-l-xl"></div>
+<div class="absolute top-0 right-0 p-unit-sm text-secondary-container opacity-50 group-hover:opacity-100 transition-opacity">
+<span class="material-symbols-outlined">lock_open</span>
+</div>
+<span class="font-label-mono text-caption text-on-surface-variant uppercase tracking-wider ml-unit-xs">Unlocked Leads</span>
+<div class="flex items-baseline gap-unit-sm mt-unit-auto ml-unit-xs">
+<span class="font-headline-h1-mobile text-headline-h1-mobile text-on-surface" data-metric="unlocked">---</span>
+<span class="font-label-mono text-caption text-secondary flex items-center"><span class="material-symbols-outlined text-[14px]">arrow_upward</span> <span id="unlocked-delta">--</span>%</span>
+</div>
+</div>
+<!-- ... -->
+</div>
+<!-- Funnel & Churn (simplified for brevity in this mock) -->
+<div class="grid grid-cols-1 lg:grid-cols-3 gap-unit-lg">
+<div class="lg:col-span-2 bg-surface-container rounded-xl shadow-sm p-unit-lg flex flex-col gap-unit-md relative overflow-hidden">
+<h3 class="font-headline-h3 text-on-surface">Pipeline Funnel</h3>
+<div class="flex flex-col gap-2 w-full" id="funnel-container">
+<!-- Populated by JS -->
+</div>
+</div>
+</div>
+</div>
+</div>
+<!-- Settings View (Stub) -->
+<div class="tab-content flex-col w-full relative z-0" id="settings-view">
+<div class="px-gutter-desktop py-unit-lg flex flex-col gap-unit-xl max-w-container-max mx-auto w-full">
+<h1 class="font-headline-h2 text-headline-h2 text-on-background">Settings</h1>
+<p class="text-on-surface-variant">Settings configuration here.</p>
+</div>
+</div>
+</main>
+<script type="module">
+    import api from './assets/api.js';
+
+    // Tab Logic
+    const tabs = document.querySelectorAll('.tab-btn');
+    const contents = document.querySelectorAll('.tab-content');
+
+    tabs.forEach(tab => {
+        tab.addEventListener('click', () => {
+            tabs.forEach(t => {
+                t.classList.remove('text-secondary', 'border-b-2', 'border-secondary');
+                t.classList.add('text-on-surface-variant');
+            });
+            tab.classList.add('text-secondary', 'border-b-2', 'border-secondary');
+            tab.classList.remove('text-on-surface-variant');
+
+            contents.forEach(c => c.classList.remove('active'));
+            document.getElementById(tab.dataset.target).classList.add('active');
+        });
+    });
+
+    // Render Data
+    async function loadData() {
+        const metrics = await api('/api/metrics');
+        const leads = await api('/api/leads');
+        
+        // Populate Dashboard
+        document.querySelector('[data-metric="leads_in"]').textContent = metrics.leads_in.val;
+        document.getElementById('leads-in-delta').textContent = metrics.leads_in.delta;
+        
+        document.querySelector('[data-metric="unlocked"]').textContent = metrics.unlocked.val;
+        document.getElementById('unlocked-delta').textContent = metrics.unlocked.delta;
+
+        // Populate Funnel
+        const funnelContainer = document.getElementById('funnel-container');
+        funnelContainer.innerHTML = metrics.funnel.map(f => `
+            <div class="flex items-center gap-unit-md w-full">
+                <div class="w-24 text-right font-label-mono text-caption text-on-surface-variant shrink-0">${f.label}</div>
+                <div class="flex-grow h-8 bg-surface-highest relative overflow-hidden rounded">
+                    <div class="absolute top-0 left-0 h-full bg-surface-variant" style="width: ${f.pct}%"></div>
+                </div>
+                <div class="w-16 text-right font-label-mono text-body-sm text-on-surface shrink-0">${f.n}</div>
+            </div>
+        `).join('');
+
+        // Populate Leads Pipeline
+        const leadsContainer = document.getElementById('leads-container');
+        leadsContainer.innerHTML = leads.map(lead => `
+            <div class="bg-surface-low rounded-xl flex flex-col relative group cursor-pointer hover:-translate-y-1 transition-transform duration-300 shadow-md">
+                ${lead.band === 'hot' ? '<div class="absolute top-0 left-0 bottom-0 w-[3px] bg-secondary rounded-l-xl"></div>' : ''}
+                <div class="p-unit-md flex flex-col gap-unit-md">
+                    <div class="flex items-start justify-between">
+                        <div class="flex flex-col gap-1">
+                            <div class="flex items-center gap-2">
+                                <span class="font-headline-h3 text-on-surface">${lead.id}</span>
+                                ${lead.band === 'hot' ? '<span class="px-2 py-0.5 rounded-full bg-secondary text-on-secondary text-[10px] font-bold uppercase tracking-wider">HOT</span>' : ''}
+                            </div>
+                            <span class="text-caption text-on-surface-variant font-label-mono">${lead.recency_min} mins ago</span>
+                        </div>
+                        <div class="flex items-center gap-1">
+                            <span class="text-caption font-bold ${lead.band === 'hot' ? 'text-secondary' : 'text-on-surface'}">${lead.score}</span>
+                        </div>
+                    </div>
+                    <div class="flex flex-wrap gap-unit-xs">
+                        ${lead.facts_chips ? lead.facts_chips.map(chip => `<span class="px-2 py-1 rounded bg-surface-mid text-on-surface text-caption font-label-mono">${chip.label}</span>`).join('') : ''}
+                    </div>
+                    <p class="text-body-sm text-on-surface-variant line-clamp-2">"${lead.facts}"</p>
+                </div>
+                <div class="border-t border-outline-variant/50 p-unit-md flex items-center justify-between bg-surface-lowest/50 rounded-b-xl">
+                    <div class="flex items-center gap-2">
+                        <div class="w-6 h-6 rounded-full bg-surface-highest flex items-center justify-center">
+                            <span class="material-symbols-outlined text-[14px] text-on-surface-variant">person</span>
+                        </div>
+                        <span class="text-caption text-on-surface-variant blur-[4px] select-none">Client</span>
+                    </div>
+                    ${lead.status === 'unlocked' ? '<span class="text-secondary font-bold text-caption">Unlocked</span>' : `
+                    <button class="bg-primary hover:bg-primary-fixed transition-colors text-on-primary px-unit-md py-1.5 rounded font-bold text-caption flex items-center gap-1 group-hover:shadow-[0_0_15px_rgba(209,229,244,0.3)]">
+                        Unlock <span class="material-symbols-outlined text-[14px]">arrow_right</span> 1 credit
+                    </button>
+                    `}
+                </div>
+            </div>
+        `).join('');
+    }
+
+    loadData();
+</script>
+</body></html>
