@@ -83,3 +83,23 @@ PRICING_TIERS = {
         features=["5 x $80 premium leads/month", "Save 37% vs pay-per-use"],
     ),
 }
+
+
+class DisputeReason(Enum):
+    WRONG_NUMBER = "wrong_number"
+    OUT_OF_SERVICE_AREA = "out_of_service_area"
+    ALREADY_CONTRACTED = "already_contracted"
+    SPAM_OR_BOT = "spam_or_bot"
+    DISCONNECTED = "disconnected"
+
+
+def calculate_dispute_refund(reason: str, quality_tier: str = "standard") -> dict:
+    """Calculate dispute refund credit and auto-approval status."""
+    valid_reasons = {r.value for r in DisputeReason}
+    if reason not in valid_reasons:
+        return {"approved": False, "refund_credits": 0, "message": f"Invalid reason. Choose one of: {', '.join(valid_reasons)}"}
+    return {
+        "approved": True,
+        "refund_credits": 1,
+        "message": f"Dispute accepted for reason '{reason}'. 1 credit refunded to balance."
+    }

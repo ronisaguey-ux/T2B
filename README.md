@@ -1,37 +1,167 @@
-# T2B
-lead gen algp
+# T2B Engine — Autonomous Trade Contractor Lead Qualification Platform
 
-AI-powered lead generation & sales automation platform (Python/Flask). Automates the full
-lifecycle of B2B lead sourcing, enrichment, qualification, outreach, conversation, and
-closing — targeting home-service contractors (roofing, HVAC, solar) via WhatsApp
-(Whapi.cloud), with Stripe payments, Calendly scheduling, Apollo.io lead data, Findymail
-email enrichment, and OpenRouter LLM inference.
+[![CI](https://github.com/ronisaguey-ux/T2B/actions/workflows/ci.yml/badge.svg)](https://github.com/ronisaguey-ux/T2B/actions)
+[![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-> Legacy restore (2026-09-01): this folder was never on a repo; archived from
-> `tomer_algorithm_local`. Secrets live ONLY in `.env` (gitignored); `.env.example`
-> documents the required variables.
+T2B Engine is a high-margin autonomous qualification and sales engagement engine for commercial and residential trade contractors (Roofing, Solar PV, HVAC). It ingests raw property/permit leads, initiates multi-channel conversational qualification via Twilio SMS, seamlessly upgrades conversations to Telegram (zero per-message fees), and delivers verified, paywall-protected leads into a contractor portal.
 
-## Layout
+---
 
-- **`roofing-lead-bot/`** — the application. Flask webhook server + pipeline modules
-  (`ai_conversation`, `ai_filter`, `lead_sourcing`, `lead_enrichment`, `closing`,
-  `state_store`, `subscriptions` …). `src/` holds the layered core (api / config /
-  core / llm / modules), `verticals/` holds per-industry validation (roofing, hvac,
-  solar). `venv/`, caches and local state (`.env`, `*.db`, `user_state.json*`) are
-  gitignored — install with `pip install -r requirements.txt`.
-- **`docs/`** — the full audit & planning corpus from 6/26–6/30 (Kimi / DeepSeek /
-  Gemini / Claude audits, 10-step implementation plan, expansion & monetization
-  strategy, AI audit summaries).
-- **`verify/`** — the per-step verification scripts (`verify_1_2.py` … `verify_10.py`).
-  (FRED/FMP + alt data), kept alongside as it lived in the same archive.
-- **`README_T2B.md`** — the original long-form readme (architecture deep-dive).
+## 1. System Architecture
 
-## Quick start
+```
+                                    +-----------------------+
+                                    | Property / Permit ETL |
+                                    +-----------+-----------+
+                                                |
+                                                v
++-----------------------+           +-----------+-----------+           +-----------------------+
+|  Inbound SMS (Twilio) | --------> |  T2B Conversational   | <-------> | Telegram Bot API (v21)|
+|  Signature Verified   |           |    Engine (Flask)     |           | Secret Header Verified|
++-----------------------+           +-----------+-----------+           +-----------------------+
+                                                |
+                                                v
+                                    +-----------+-----------+
+                                    |   LLM Router (Multi)  |
+                                    | DeepSeek / Claude-3   |
+                                    +-----------+-----------+
+                                                |
+                                                v
+                                    +-----------+-----------+
+                                    | SQLite WAL State Store|
+                                    |  (Multi-Tenant V2)    |
+                                    +-----------+-----------+
+                                                |
+                                                v
+                                    +-----------+-----------+
+                                    |  Contractor Portal UI |
+                                    |  (/app/ & /api/leads) |
+                                    +-----------------------+
+```
+
+---
+
+## 2. Core Capabilities
+
+- **Unified Channel Architecture:** Abstract `ChannelAdapter` with concrete implementations for `SmsAdapter` (Twilio with SHA-1 HMAC verification) and `TelegramAdapter` (Telegram Bot API with constant-time secret token validation).
+- **Zero-Fee Channel Upgrade:** Generates cryptographically secure Telegram deep links (`https://t.me/<bot>?start=<lead_token>`). When leads tap the link, their conversation channel is atomically upgraded to Telegram, cutting per-turn SMS costs to $0.00.
+- **Cost-Optimized LLM Router:** Clamped multi-tier inference routing (`deepseek/deepseek-chat` primary at $0.14/1M tokens, `anthropic/claude-3-haiku` fallback at 350-token limits). Multi-candidate arbitration is strictly reserved for high-value deposit/booking turns.
+- **Single Embedded State Store:** SQLite 3 with Write-Ahead Logging (`PRAGMA journal_mode=WAL`), busy timeout (5,000ms), and automated background checkpointing. Zero cloud database fees or external daemon requirements.
+- **Cryptographic Security Suite:**
+  - Password hashing: Argon2id (`argon2-cffi`).
+  - Session tokens: Signed timestamped cookies (`itsdangerous`).
+  - OTP verification: 5-minute TTL, 5 attempts max, 15-minute lockout.
+  - Security headers: CSP, HSTS, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`.
+- **Paywall & Dispute Engine:**
+  - Locked leads return masked teasers (`+1•••1234`, `D. Miller`, `•••@•••.com`).
+  - `/api/leads/<id>/unlock` executes atomic credit deduction (`UPDATE ... credit_balance - 1 WHERE credit_balance >= 1`) in a single database transaction.
+  - `/api/leads/<id>/dispute` auto-refunds credits upon valid dispute flags (wrong number, disconnected, out of service area).
+
+---
+
+## 3. Directory Layout
+
+```
+.
+├── roofing-lead-bot/          # Backend Application
+│   ├── app.py                 # Flask server, security headers & webhook handlers
+│   ├── main.py                # Production CLI (serve, migrate, seed, import-csv)
+│   ├── config.py              # Pydantic Settings with fail-fast environment validation
+│   ├── state_store.py         # Multi-tenant SQLite WAL database engine
+│   ├── pricing.py             # Subscription tiers, lead quality & dispute refund logic
+│   ├── rate_limiter.py        # Token-bucket rate limiter per tenant/channel
+│   ├── free_tier.py           # Tenant budget manager (daily token & SMS limits)
+│   ├── api/                   # Modular REST Blueprints (/auth, /leads, /plans, /usage)
+│   ├── security/              # Argon2id, signed sessions, OTP, CSRF middleware
+│   ├── src/
+│   │   ├── channels/          # Channel adapters (SMS + Telegram)
+│   │   ├── core/              # Shared HTTP clients & central orchestrator
+│   │   └── llm/               # Tiered LLM router & prompt clamps
+│   ├── verticals/             # Multi-industry heuristic engines (roofing, solar, hvac)
+│   └── tests/                 # Comprehensive test suite (29 pytest tests)
+├── frontend/                  # Zero-Build Production Frontend
+│   ├── index.html             # Landing page & conversion pipeline visualizer
+│   ├── pricing.html           # Lead quality pricing ladder & ROI estimator
+│   ├── how-it-works.html      # Walkthrough & interactive Telegram chat simulator
+│   ├── contact.html           # Enterprise consultation form
+│   ├── app/index.html         # Contractor Dashboard (pipeline, paywall modal, meters)
+│   ├── auth/index.html        # Authentication portal (login, register, SMS OTP)
+│   └── assets/                # CSS custom properties, API client (?mock=1 support), SVG logo
+├── docs/                      # Architectural & Financial Documentation
+│   ├── PROFITABILITY_MODEL.md # Unit economics, CAC/LTV, margins per tier
+│   └── OSS_RESEARCH.md        # Open-source alternatives matrix (max 4 paid external APIs)
+├── Dockerfile                 # Multi-stage Python 3.12-slim non-root container
+├── docker-compose.yml         # Containerized production stack with healthcheck
+└── .github/workflows/ci.yml   # Automated CI test runner
+```
+
+---
+
+## 4. Quickstart
+
+### Local Setup
+```bash
+# 1. Create and activate virtual environment
+python3 -m venv .venv && source .venv/bin/activate
+
+# 2. Install dependencies
+pip install -r roofing-lead-bot/requirements.txt
+
+# 3. Configure environment
+cp roofing-lead-bot/.env.example roofing-lead-bot/.env
+# Edit roofing-lead-bot/.env with your API keys
+
+# 4. Initialize database schema & seed demo contractor
+python3 roofing-lead-bot/main.py migrate
+python3 roofing-lead-bot/main.py seed
+
+# 5. Start production server (Waitress)
+python3 roofing-lead-bot/main.py serve --port 5000
+```
+
+### Static Frontend Preview (Offline Mock Mode)
+```bash
+# Serve frontend with zero backend dependencies using built-in mock engine
+python3 -m http.server 3000 --directory frontend
+# Open http://localhost:3000/?mock=1
+```
+
+### Docker Deployment
+```bash
+docker compose up -d --build
+curl -f http://localhost:5000/health
+```
+
+---
+
+## 5. Testing & Verification
 
 ```bash
-cd roofing-lead-bot
-python -m venv venv && source venv/bin/activate   # or venv\Scripts\activate on Windows
-pip install -r requirements.txt
-cp .env.example .env          # then fill in real keys
-python main.py                # or uvicorn app:app
+# Run pytest test suite
+cd roofing-lead-bot && python3 -m pytest tests -v
+
+# Run owner verification scripts
+cd .. && for f in verify/verify_*.py; do python3 "$f" || exit 1; done
 ```
+
+---
+
+## 6. API Reference
+
+| Endpoint | Method | Description |
+|---|---|---|
+| `/health` | `GET` | Healthcheck & system status |
+| `/api/auth/register` | `POST` | Create contractor account (seeds 5 free credits) |
+| `/api/auth/login` | `POST` | Authenticate via email/password, returns signed session |
+| `/api/auth/request-otp`| `POST` | Dispatch SMS/Email 6-digit verification code |
+| `/api/auth/verify-otp` | `POST` | Validate OTP code and authenticate |
+| `/api/leads` | `GET` | Retrieve leads (returns masked teasers for locked leads) |
+| `/api/leads/<id>` | `GET` | Get lead details (enforces paywall masking) |
+| `/api/leads/<id>/unlock`| `POST` | Atomically deduct 1 credit and unlock full contact data |
+| `/api/leads/<id>/dispute`| `POST`| Dispute invalid lead and auto-refund 1 credit |
+| `/api/usage` | `GET` | Daily token usage & channel meter status |
+| `/api/plans` | `GET` | Current subscription tiers and pricing ladder |
+| `/webhooks/twilio-sms` | `POST` | Inbound Twilio SMS webhook with signature verification |
+| `/webhooks/telegram` | `POST` | Inbound Telegram webhook with secret token header |
+| `/webhooks/stripe` | `POST` | Inbound Stripe payment & subscription webhook |

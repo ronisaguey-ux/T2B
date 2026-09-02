@@ -90,3 +90,19 @@ def test_lead_atomic_unlock(auth_client):
     conn = _get_conn()
     balance = conn.execute("SELECT credit_balance FROM contractor_account WHERE contractor_id = ?", (contractor_id,)).fetchone()[0]
     assert balance == 1  # was 2, decremented by 1
+
+
+def test_lead_dispute_refund(auth_client):
+    client, contractor_id = auth_client
+
+    # Dispute unlocked lead
+    res = client.post("/api/leads/unlocked_002/dispute", json={"reason": "wrong_number"})
+    assert res.status_code == 200
+    data = res.get_json()
+    assert data["success"] is True
+    assert data["status"] == "disputed"
+
+    # Verify credit balance incremented
+    conn = _get_conn()
+    balance = conn.execute("SELECT credit_balance FROM contractor_account WHERE contractor_id = ?", (contractor_id,)).fetchone()[0]
+    assert balance == 3  # was 2, refunded 1 credit
