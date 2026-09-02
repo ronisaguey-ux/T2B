@@ -69,16 +69,22 @@ app.register_blueprint(plans_bp, url_prefix="/api")
 
 @app.after_request
 def add_security_headers(response):
-    """Enforce strict security headers (CSP, HSTS, anti-clickjacking, CORS)."""
+    """Enforce strict security headers (CSP, HSTS, anti-clickjacking, CORS, caching)."""
     response.headers["Content-Security-Policy"] = (
-        "default-src 'self'; script-src 'self' 'unsafe-inline'; "
-        "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+        "default-src 'self'; script-src 'self'; "
+        "style-src 'self'; img-src 'self' data:; "
         "font-src 'self'; connect-src 'self'; frame-ancestors 'none';"
     )
     response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+
+    # Static Caching
+    if request.path.startswith("/assets/"):
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    elif request.path.endswith(".html") or request.path == "/" or request.path in ("/app", "/auth", "/app/", "/auth/"):
+        response.headers["Cache-Control"] = "no-cache"
 
     # Strict CORS configuration
     origin = request.headers.get("Origin", "")
