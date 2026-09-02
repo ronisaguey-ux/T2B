@@ -312,3 +312,35 @@ def lead_dispute(lead_id: str):
         logger.error(f"Error processing dispute for lead {lead_id}: {e}")
         return jsonify({"error": "Failed to process dispute"}), 500
 
+
+@leads_bp.route("/steps", methods=["GET"])
+@auth_required
+def get_steps_funnel():
+    """Return sequence step funnel analytics and leaderboard."""
+    conn = _get_conn()
+    step_names = ["S0", "S1", "S2", "S3", "S4", "S5", "d45"]
+    step_counts = {k: 0 for k in step_names}
+
+    try:
+        rows = conn.execute("SELECT action, COUNT(*) FROM sequence_event GROUP BY action").fetchall()
+        for r in rows:
+            if r[0] in step_counts:
+                step_counts[r[0]] = r[1]
+    except Exception:
+        pass
+
+    try:
+        total_active = conn.execute("SELECT COUNT(*) FROM sequence_run WHERE status = 'active'").fetchone()[0] or 0
+        total_completed = conn.execute("SELECT COUNT(*) FROM sequence_run WHERE status = 'completed'").fetchone()[0] or 0
+    except Exception:
+        total_active = 0
+        total_completed = 0
+
+    base_s0 = max(1, step_counts["S0"])
+    return jsonify({
+        "steps": step_counts,
+        "total_active_sequences": total_active,
+        "total_completed": total_completed,
+        "funnel": [{"step": s, "count": step_counts[s], "pct": round(step_counts[s] / base_s0 * 100, 1)} for s in step_names]
+    }), 200
+

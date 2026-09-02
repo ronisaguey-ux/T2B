@@ -46,7 +46,15 @@ def _is_transient_http_error(exc: Exception) -> bool:
 
 @retry_with_backoff(max_retries=3, base_delay=2.0, backoff_factor=3.0)
 def _enrich_single(lead: Dict) -> Dict:
-    if lead.get("email"):
+    # Enrichment gate: only execute when score >= 45 and not unqualified/optout
+    score = lead.get("score")
+    q_score = lead.get("quality_score")
+    status = str(lead.get("status", "")).lower()
+    has_low_score = (score is not None and score < 45) or (q_score is not None and q_score < 45)
+    if has_low_score or status in ("unqualified", "optout", "opt_out"):
+        logger.info(f"Skipping enrichment for {lead.get('first_name')}: score={score} < 45 or status={status}")
+        lead["email"] = ""
+        lead["enrichment_status"] = "skipped_low_score"
         return lead
 
     key = _cache_key(lead)
@@ -142,6 +150,16 @@ async def enrich_emails_async(leads: List[Dict], max_concurrency: int = 10) -> L
     sem = asyncio.Semaphore(max_concurrency)
 
     async def _enrich_one(lead: Dict) -> Dict:
+        # Enrichment gate: only execute when score >= 45 and not unqualified/optout
+        score = lead.get("score")
+        q_score = lead.get("quality_score")
+        status = str(lead.get("status", "")).lower()
+        has_low_score = (score is not None and score < 45) or (q_score is not None and q_score < 45)
+        if has_low_score or status in ("unqualified", "optout", "opt_out"):
+            lead["email"] = ""
+            lead["enrichment_status"] = "skipped_low_score"
+            return lead
+
         if lead.get("email"):
             return lead
 
