@@ -454,13 +454,19 @@ def serve_frontend_index():
 def serve_frontend_files(frontend_path: str):
     """Serve static frontend assets with a path-traversal guard."""
     root = os.path.normpath(FRONTEND_DIR)
+    if frontend_path in ("sms-optin", "sms_optin"):
+        return send_from_directory(FRONTEND_DIR, "sms_optin.html")
+
     full = os.path.normpath(os.path.join(root, frontend_path))
     if full != root and not full.startswith(root + os.sep):
-        abort(404)
+        return send_from_directory(FRONTEND_DIR, "404.html"), 404
     if os.path.isdir(full):
         # directory URLs resolve to their index.html (e.g. /app/ -> app/index.html)
         full = os.path.join(full, "index.html")
     if not os.path.isfile(full):
+        page_404 = os.path.join(FRONTEND_DIR, "404.html")
+        if os.path.isfile(page_404):
+            return send_from_directory(FRONTEND_DIR, "404.html"), 404
         abort(404)
     return send_from_directory(FRONTEND_DIR, os.path.relpath(full, root))
 
