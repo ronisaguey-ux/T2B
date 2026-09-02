@@ -11,7 +11,7 @@ _otp_store: Dict[str, dict] = {}
 _otp_lock = __import__('threading').Lock()
 
 OTP_TTL_SECONDS = 300  # 5 minutes
-MAX_ATTEMPTS = 5
+MAX_ATTEMPTS = 6
 LOCKOUT_SECONDS = 900  # 15 minutes
 
 def _normalize_target(target: str) -> str:

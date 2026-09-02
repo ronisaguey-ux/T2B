@@ -1,5 +1,7 @@
 import json
 import os
+import re
+import secrets
 import logging
 import sqlite3
 import threading
@@ -239,17 +241,38 @@ def apply_payment_credit(contractor_id: str, credits: int = 1, lead_id: str = ""
         return {"credited": False, "balance": None, "unlocked": False, "error": str(e)}
 
 
+LEAD_TOKEN_REGEX = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
+
+
+def mint_lead_token() -> str:
+    """Mint a cryptographically secure 32-char token for deep linking."""
+    return secrets.token_urlsafe(24)
+
+
 def upgrade_lead_to_telegram(lead_token: str, chat_id: str) -> bool:
-    """Upgrade lead key from lead_token/phone to Telegram chat_id."""
+    """Upgrade lead key from lead_token to Telegram chat_id via EXACT match on lead_token column."""
+    if not lead_token or not LEAD_TOKEN_REGEX.match(lead_token):
+        logger.warning(f"Invalid lead_token format for telegram upgrade: {lead_token}")
+        return False
+
     conn = _get_conn()
     try:
-        conn.execute("BEGIN IMMEDIATE")
-        conn.execute(
-            "UPDATE user_state SET channel = 'telegram', channel_key = ? WHERE channel_key = ? OR state_json LIKE ?",
-            (chat_id, lead_token, f"%{lead_token}%")
-        )
-        conn.commit()
-        return True
+        with conn:
+            lead = conn.execute(
+                "SELECT lead_id, tenant_id FROM lead WHERE lead_token = ?",
+                (lead_token,)
+            ).fetchone()
+            if not lead:
+                logger.warning(f"No lead found with exact lead_token: {lead_token}")
+                return False
+
+            lead_id, tenant_id = lead
+            conn.execute(
+                "UPDATE user_state SET channel = 'telegram', channel_key = ? WHERE channel_key = ?",
+                (chat_id, lead_id)
+            )
+            logger.info(f"Upgraded lead {lead_id} to Telegram chat {chat_id} via exact lead_token match")
+            return True
     except Exception as e:
         logger.error(f"Error upgrading lead to telegram: {e}")
         return False
@@ -412,6 +435,9 @@ def _ensure_tenant_tables(conn: sqlite3.Connection = None) -> None:
     if "contractor_id" not in lead_cols:
         conn.execute("ALTER TABLE lead ADD COLUMN contractor_id TEXT")
         conn.execute("UPDATE lead SET contractor_id = tenant_id WHERE contractor_id IS NULL")
+    if "lead_token" not in lead_cols:
+        conn.execute("ALTER TABLE lead ADD COLUMN lead_token TEXT")
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_lead_token ON lead(lead_token) WHERE lead_token IS NOT NULL")
 
     sub_cols = [r[1] for r in conn.execute("PRAGMA table_info(subscription)").fetchall()]
     if "pending_downgrade_plan" not in sub_cols:

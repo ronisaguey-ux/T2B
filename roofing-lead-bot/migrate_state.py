@@ -97,6 +97,17 @@ def migrate(db_path: str = None) -> None:
         conn.commit()
         logger.info('Migration v2 applied successfully.')
 
+    # Migration v3: lead_token column and unique partial index
+    if current_v < 3:
+        logger.info('Applying migration v3: lead_token column and index...')
+        cols = [r[1] for r in conn.execute("PRAGMA table_info(lead)").fetchall()]
+        if 'lead_token' not in cols:
+            conn.execute("ALTER TABLE lead ADD COLUMN lead_token TEXT")
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_lead_token ON lead(lead_token) WHERE lead_token IS NOT NULL")
+        conn.execute("INSERT OR IGNORE INTO schema_version (version) VALUES (3)")
+        conn.commit()
+        logger.info('Migration v3 applied successfully.')
+
     logger.info('All migrations up to date.')
 
 if __name__ == '__main__':

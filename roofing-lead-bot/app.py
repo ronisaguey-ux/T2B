@@ -63,6 +63,7 @@ def _append_context(existing: str, entry: str) -> str:
 
 # Register API blueprints
 app.register_blueprint(auth_bp, url_prefix="/api")
+app.register_blueprint(auth_bp, name="auth_root")
 app.register_blueprint(leads_bp, url_prefix="/api")
 app.register_blueprint(usage_bp, url_prefix="/api")
 app.register_blueprint(subscription_bp, url_prefix="/api")
@@ -200,11 +201,19 @@ def webhook_twilio_sms():
     """Inbound Twilio SMS webhook with signature validation and deduplication."""
     adapter = SmsAdapter()
     
-    # Signature verification
-    sig = request.headers.get("X-Twilio-Signature", "")
-    if settings.twilio_auth_token and not adapter.verify_signature(request.url, request.form.to_dict(), sig):
-        logger.warning(f"🔴 SECURITY: Invalid Twilio signature from {request.remote_addr}")
-        return jsonify({"error": "Forbidden: Invalid signature"}), 403
+    auth_token = settings.twilio_auth_token
+    using_placeholder = (not auth_token) or auth_token.startswith(("placeholder", "test", "token_placeholder"))
+    allow_mocks = os.environ.get("ALLOW_MOCK_WEBHOOKS", "0") == "1"
+
+    if using_placeholder:
+        if settings.environment.lower() == "production" or not allow_mocks:
+            logger.critical("Twilio SMS webhook received without valid auth token and ALLOW_MOCK_WEBHOOKS!=1 — rejecting")
+            return jsonify({"error": "Forbidden: Webhook unconfigured"}), 403
+    else:
+        sig = request.headers.get("X-Twilio-Signature", "")
+        if not sig or not adapter.verify_signature(request.url, request.form.to_dict(), sig):
+            logger.warning(f"🔴 SECURITY: Invalid Twilio signature from {request.remote_addr}")
+            return jsonify({"error": "Forbidden: Invalid signature"}), 403
 
     from_phone, body, extra = adapter.parse_inbound(request.form.to_dict())
     if not from_phone:
@@ -231,9 +240,16 @@ def webhook_telegram():
     """Inbound Telegram webhook with secret-token validation."""
     adapter = TelegramAdapter()
     
-    # Secret-token header verification
-    if settings.telegram_webhook_secret:
-        if not adapter.verify_signature(request.headers, settings.telegram_webhook_secret):
+    secret = settings.telegram_webhook_secret
+    using_placeholder = (not secret) or secret.startswith(("placeholder", "test", "whsec_placeholder"))
+    allow_mocks = os.environ.get("ALLOW_MOCK_WEBHOOKS", "0") == "1"
+
+    if using_placeholder:
+        if settings.environment.lower() == "production" or not allow_mocks:
+            logger.critical("Telegram webhook received without valid secret and ALLOW_MOCK_WEBHOOKS!=1 — rejecting")
+            return jsonify({"error": "Forbidden: Webhook unconfigured"}), 403
+    else:
+        if not adapter.verify_signature(request.headers, secret):
             logger.warning(f"🔴 SECURITY: Invalid Telegram secret token from {request.remote_addr}")
             return jsonify({"error": "Forbidden: Invalid secret token"}), 403
 
@@ -252,13 +268,17 @@ def webhook_telegram():
     # Deep-link conversion check: /start <lead_token>
     lead_token = extra.get("lead_token")
     if lead_token:
-        adapter.handle_start_payload(chat_id, lead_token)
-        welcome_msg = (
-            "👋 Welcome to T2B Engine! Your roofing lead profile is verified.\n\n"
-            "I'm your AI estimator. How can I help with your roofing project today?"
-        )
-        adapter.send_text(chat_id, welcome_msg)
-        return jsonify({"status": "ok", "converted": True}), 200
+        res = adapter.handle_start_payload(chat_id, lead_token)
+        if res.get("ok"):
+            welcome_msg = (
+                "👋 Welcome to T2B Engine! Your roofing lead profile is verified.\n\n"
+                "I'm your AI estimator. How can I help with your roofing project today?"
+            )
+            adapter.send_text(chat_id, welcome_msg)
+            return jsonify({"status": "ok", "converted": True}), 200
+        else:
+            adapter.send_text(chat_id, "Sorry, this invite link is invalid or expired. Please contact support.")
+            return jsonify({"error": "invalid link"}), 404
 
     result, status_code = handle_inbound_message("telegram", chat_id, text)
     reply_text = result.get("reply", "")

@@ -82,3 +82,21 @@ def get_conversion_stats() -> dict:
             "sms_to_tg_conversion_rate": round(rate, 4),
         }
 
+
+def redact(val: str | None) -> str:
+    """Redact phone numbers and emails for safe logging.
+    Phone: middle digits redacted (e.g. +1954••••34).
+    Email: name redacted (e.g. j•••e@example.com).
+    """
+    if not val:
+        return ""
+    s = str(val).strip()
+    if "@" in s:
+        parts = s.split("@", 1)
+        name = parts[0]
+        masked = (name[0] + "•••" + name[-1]) if len(name) > 2 else "•••"
+        return f"{masked}@{parts[1]}"
+    if len(s) >= 7:
+        return f"{s[:4]}••••{s[-2:]}"
+    return "••••"
+
