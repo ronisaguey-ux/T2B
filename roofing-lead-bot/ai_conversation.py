@@ -6,6 +6,7 @@ import atexit
 import httpx
 from typing import List, Dict, Optional
 from config import KEYS
+from circuit_breaker import openrouter_breaker, CircuitBreakerOpenError
 
 logger = logging.getLogger("ai_conversation")
 
@@ -158,27 +159,35 @@ async def generate_response(
 
     try:
         client = await _get_client()
-        res = await client.post(
-            "https://openrouter.ai/api/v1/chat/completions",
-            json=payload,
-        )
-        res.raise_for_status()
-        # Report success to circuit breaker
-        from circuit_breaker import openrouter_breaker
-        openrouter_breaker.failure_count = 0
+
+        async def _post_llm() -> httpx.Response:
+            res = await client.post(
+                "https://openrouter.ai/api/v1/chat/completions",
+                json=payload,
+            )
+            res.raise_for_status()
+            return res
+
+        # Real circuit breaker: OPEN gate cuts calls outright (no 25s thread stall),
+        # HALF_OPEN probe failures re-open the circuit instead of being counted away.
+        res = await openrouter_breaker.async_call(_post_llm)
         content = res.json()["choices"][0]["message"]["content"]
         parsed = json.loads(content)
         return {
             "response": parsed.get("response", ""),
             "intent": parsed.get("intent", "unknown"),
         }
+    except CircuitBreakerOpenError as e:
+        logger.warning(f"OpenRouter circuit OPEN — serving fallback: {e}")
+        return {
+            "response": (
+                "Thanks for your message. Would you like:\n"
+                "1. Buy now\n2. Schedule a call"
+            ),
+            "intent": "unknown",
+        }
     except Exception as e:
-        from circuit_breaker import openrouter_breaker
         logger.error(f"Conversation LLM error: {e}")
-        openrouter_breaker.failure_count += 1
-        openrouter_breaker.last_failure_time = __import__('time').monotonic()
-        if openrouter_breaker.failure_count >= openrouter_breaker.failure_threshold:
-            logger.critical(f"Circuit breaker OPEN for OpenRouter")
         return {
             "response": (
                 "Thanks for your message. Would you like:\n"

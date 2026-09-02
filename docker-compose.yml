@@ -9,6 +9,9 @@ services:
       - "5000:5000"
     environment:
       - ENVIRONMENT=production
+      # Critical: keep the SQLite DB on the named volume (app_data mount below),
+      # otherwise a container recreate silently wipes all state.
+      - T2B_DB_PATH=/app/data/user_state.db
     volumes:
       - app_data:/app/data
     restart: unless-stopped
