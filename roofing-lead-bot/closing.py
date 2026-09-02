@@ -38,6 +38,7 @@ def create_stripe_payment_link(
     description: str | None = None,
     idempotency_key: str = "",
     user_number: str = "",
+    metadata: dict | None = None,
 ) -> str:
     if amount is None:
         tier_config = _SERVICE_TIERS.get(tier, _SERVICE_TIERS["premium"])
@@ -60,6 +61,10 @@ def create_stripe_payment_link(
                 'quantity': 1,
             }],
             idempotency_key=idem_key,
+            # metadata rides on the PaymentLink and is copied onto the Checkout
+            # Session, letting the webhook credit the right contractor + unlock
+            # the right lead on checkout.session.completed
+            metadata=metadata or {},
         )
         logger.info(f"Stripe payment link created: {link.url}")
         return link.url

@@ -3,7 +3,7 @@ import logging
 import hmac
 import hashlib
 import time
-from flask import Flask, request, jsonify, make_response, g
+from flask import Flask, request, jsonify, make_response, g, send_from_directory, abort
 from ai_conversation import generate_response_sync
 from closing import create_stripe_payment_link, get_calendly_booking_link
 from state_store import (
@@ -11,6 +11,7 @@ from state_store import (
     save_user_state,
     cleanup_connections,
     check_and_record_event,
+    apply_payment_credit,
 )
 from config import settings, KEYS
 from monitor import set_trace_id, clear_trace_id
@@ -112,7 +113,9 @@ def handle_inbound_message(channel: str, channel_key: str, incoming_msg: str, us
         intent = reply_data.get("intent", "unknown")
 
         if intent == "buy":
-            payment_url = create_stripe_payment_link()
+            # metadata rides onto the Checkout Session so the Stripe webhook can
+            # credit the right account when the payment completes
+            payment_url = create_stripe_payment_link(metadata={"buyer": user_number})
             if payment_url:
                 reply = f"Great! Here is your secure payment link: {payment_url}"
             else:
@@ -251,18 +254,26 @@ def webhook_twilio_email():
 
 @app.route("/webhooks/stripe", methods=["POST"])
 def webhook_stripe():
-    """Stripe webhook with signature verification and idempotency."""
+    """Stripe webhook with signature verification, production safety, and crediting."""
     import stripe
     payload = request.get_data()
     sig_header = request.headers.get("Stripe-Signature", "")
 
-    if not settings.stripe_webhook_secret or settings.stripe_webhook_secret.startswith("whsec_placeholder"):
-        # Simulated webhook in test mode
+    secret = settings.stripe_webhook_secret
+    using_placeholder = (not secret) or secret.startswith("whsec_placeholder")
+    if using_placeholder and settings.environment.lower() == "production":
+        # NEVER accept unsigned money events in production — this endpoint
+        # previously treated any POST as a paid event (credit-for-free hole)
+        logger.critical("Stripe webhook received in production without a real webhook secret — rejecting")
+        return jsonify({"error": "Stripe webhook not configured"}), 503
+
+    if using_placeholder:
+        # Simulated webhook (development only)
         event = request.get_json(silent=True) or {"id": f"evt_mock_{int(time.time())}", "type": "checkout.session.completed"}
     else:
         try:
             event = stripe.Webhook.construct_event(
-                payload, sig_header, settings.stripe_webhook_secret
+                payload, sig_header, secret
             )
         except Exception as e:
             logger.warning(f"Stripe signature verification failed: {e}")
@@ -277,12 +288,64 @@ def webhook_stripe():
     logger.info(f"Processing Stripe event: {event_type} ({event_id})")
 
     if event_type in ("checkout.session.completed", "invoice.payment_succeeded"):
-        # Credit / subscription renewal logic
+        # Credit / subscription renewal logic — binds off PaymentLink metadata
         data_obj = event.get("data", {}).get("object", {})
-        customer_id = data_obj.get("customer", "")
-        logger.info(f"Payment confirmed for customer {customer_id}")
+        meta = data_obj.get("metadata", {}) or {}
+        contractor_id = meta.get("contractor_id", "") or data_obj.get("customer", "")
+        credits_raw = meta.get("credits", settings.credits_per_payment)
+        try:
+            credits = int(credits_raw)
+        except (TypeError, ValueError):
+            credits = settings.credits_per_payment
+        lead_id = meta.get("lead_id", "")
+        if contractor_id:
+            result = apply_payment_credit(contractor_id=contractor_id, credits=max(credits, 1), lead_id=lead_id)
+            if result.get("error"):
+                logger.error(f"Payment credit failed for {contractor_id}: {result['error']}")
+            else:
+                logger.info(
+                    f"Payment credited: contractor={contractor_id} +{credits} credits "
+                    f"(balance={result.get('balance')}), lead_unlocked={result.get('unlocked')}"
+                )
+        else:
+            logger.info(f"Payment confirmed for customer {data_obj.get('customer', '')} — no contractor binding in metadata")
 
     return jsonify({"status": "success", "event_id": event_id}), 200
+
+
+# --- Static frontend serving (README "Option A": one process serves the whole app) ---
+_PKG_DIR = os.path.dirname(os.path.abspath(__file__))
+_FRONTEND_CANDIDATES = (
+    os.path.join(_PKG_DIR, "frontend"),
+    os.path.join(_PKG_DIR, "..", "frontend"),
+)
+FRONTEND_DIR = os.environ.get(
+    "T2B_FRONTEND_DIR",
+    next((p for p in _FRONTEND_CANDIDATES if os.path.isdir(p)), _FRONTEND_CANDIDATES[0]),
+)
+if os.path.isdir(FRONTEND_DIR):
+    logger.info(f"Serving frontend from {FRONTEND_DIR}")
+
+
+@app.route("/")
+def serve_frontend_index():
+    """Serve the landing page from the frontend directory."""
+    index = os.path.join(FRONTEND_DIR, "index.html")
+    if not os.path.isfile(index):
+        return jsonify({"error": "frontend not installed", "hint": "set T2B_FRONTEND_DIR or deploy frontend/ next to the app"}), 404
+    return send_from_directory(FRONTEND_DIR, "index.html")
+
+
+@app.route("/<path:frontend_path>")
+def serve_frontend_files(frontend_path: str):
+    """Serve static frontend assets with a path-traversal guard."""
+    root = os.path.normpath(FRONTEND_DIR)
+    full = os.path.normpath(os.path.join(root, frontend_path))
+    if full != root and not full.startswith(root + os.sep):
+        abort(404)
+    if not os.path.isfile(full):
+        abort(404)
+    return send_from_directory(FRONTEND_DIR, frontend_path)
 
 
 @app.route("/health", methods=["GET"])

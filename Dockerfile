@@ -18,6 +18,7 @@ RUN groupadd -g 10001 appgroup && \
 
 COPY --from=builder /root/.local /home/appuser/.local
 COPY --chown=appuser:appgroup roofing-lead-bot/ /app/
+COPY --chown=appuser:appgroup frontend/ /app/frontend/
 
 ENV PATH=/home/appuser/.local/bin:$PATH
 ENV PYTHONUNBUFFERED=1

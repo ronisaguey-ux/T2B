@@ -6,7 +6,8 @@ import threading
 import time
 
 logger = logging.getLogger("state_store")
-DB_FILE = "user_state.db"
+# Env-overridable so Docker can mount the DB on a persistent volume (T2B_DB_PATH=/app/data/user_state.db)
+DB_FILE = os.environ.get("T2B_DB_PATH", "user_state.db")
 _local = threading.local()
 
 # Background WAL checkpoint management
@@ -198,6 +199,44 @@ def check_and_record_event(event_id: str, source: str, conn: sqlite3.Connection 
     except Exception as e:
         logger.error(f"Error recording event {event_id}: {e}")
         return True
+
+
+def apply_payment_credit(contractor_id: str, credits: int = 1, lead_id: str = "", conn: sqlite3.Connection = None) -> dict:
+    """Apply a confirmed payment: credit the contractor account and optionally unlock a lead.
+
+    Atomic via BEGIN IMMEDIATE (single write lock, no partial state). Returns:
+    {"credited": bool, "balance": int|None, "unlocked": bool, "error": str|None}
+    """
+    if conn is None:
+        conn = _get_conn()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        cur = conn.execute(
+            "UPDATE contractor_account SET credit_balance = credit_balance + ? WHERE contractor_id = ?",
+            (credits, contractor_id)
+        )
+        credited = cur.rowcount > 0
+        balance = None
+        if credited:
+            row = conn.execute(
+                "SELECT credit_balance FROM contractor_account WHERE contractor_id = ?",
+                (contractor_id,)
+            ).fetchone()
+            balance = row[0] if row else None
+        unlocked = False
+        if lead_id:
+            cur2 = conn.execute("UPDATE lead SET is_unlocked = 1 WHERE lead_id = ?", (lead_id,))
+            unlocked = cur2.rowcount > 0
+        conn.commit()
+        logger.info(f"Payment applied: contractor={contractor_id} +{credits} credits (balance={balance}), lead_unlocked={unlocked}")
+        return {"credited": credited, "balance": balance, "unlocked": unlocked, "error": None}
+    except Exception as e:
+        logger.error(f"Error applying payment credit for {contractor_id}: {e}")
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        return {"credited": False, "balance": None, "unlocked": False, "error": str(e)}
 
 
 def upgrade_lead_to_telegram(lead_token: str, chat_id: str) -> bool:
