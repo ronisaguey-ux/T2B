@@ -144,6 +144,27 @@ def migrate(db_path: str = None) -> None:
         conn.commit()
         logger.info('Migration v4 applied successfully.')
 
+    # Migration v5: idx_user_state_user_number & outbound_messages columns
+    if current_v < 5:
+        logger.info('Applying migration v5: latency indexes and outbound_messages columns...')
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_user_state_user_number ON user_state(user_number)")
+        cols = [r[1] for r in conn.execute("PRAGMA table_info(outbound_messages)").fetchall()]
+        if "turn_id" not in cols:
+            conn.execute("ALTER TABLE outbound_messages ADD COLUMN turn_id TEXT")
+        if "channel" not in cols:
+            conn.execute("ALTER TABLE outbound_messages ADD COLUMN channel TEXT DEFAULT 'sms'")
+        if "incoming_msg" not in cols:
+            conn.execute("ALTER TABLE outbound_messages ADD COLUMN incoming_msg TEXT")
+        if "started_at" not in cols:
+            conn.execute("ALTER TABLE outbound_messages ADD COLUMN started_at REAL")
+        if "worker_pid" not in cols:
+            conn.execute("ALTER TABLE outbound_messages ADD COLUMN worker_pid INTEGER")
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_outbound_turn_id ON outbound_messages(turn_id) WHERE turn_id IS NOT NULL")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_outbound_status ON outbound_messages(status)")
+        conn.execute("INSERT OR IGNORE INTO schema_version (version) VALUES (5)")
+        conn.commit()
+        logger.info('Migration v5 applied successfully.')
+
     logger.info('All migrations up to date.')
 
 if __name__ == '__main__':
