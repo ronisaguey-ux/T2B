@@ -236,3 +236,71 @@ def lead_action(lead_id: str):
         else:
             conn.execute("UPDATE lead SET status = 'archived' WHERE lead_id = ? AND (tenant_id = ? OR contractor_id = ?)", (lead_id, contractor_id, contractor_id))
             return jsonify({"success": True, "action": "archived", "lead_id": lead_id}), 200
+
+
+@leads_bp.route("/leads/<lead_id>/dispute", methods=["POST"])
+@auth_required
+def lead_dispute(lead_id: str):
+    """Dispute a bad lead (e.g. wrong number, disconnected, out of area) and auto-refund credit."""
+    contractor_id = g.contractor_id or "demo_contractor_1"
+    body = request.get_json(silent=True) or {}
+    reason = body.get("reason", "wrong_number").lower()
+
+    from pricing import calculate_dispute_refund
+    calc = calculate_dispute_refund(reason)
+    if not calc["approved"]:
+        return jsonify({"error": calc["message"]}), 400
+
+    conn = _get_conn()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        lead = conn.execute(
+            "SELECT lead_id, is_unlocked, status FROM lead WHERE lead_id = ? AND (tenant_id = ? OR contractor_id = ?)",
+            (lead_id, contractor_id, contractor_id)
+        ).fetchone()
+
+        if not lead:
+            conn.rollback()
+            return jsonify({"error": "Lead not found"}), 404
+
+        lead_status = lead[2] if len(lead) > 2 else lead["status"]
+        is_unlocked = bool(lead[1] if len(lead) > 1 else lead["is_unlocked"])
+
+        if lead_status == "disputed":
+            conn.rollback()
+            return jsonify({"error": "Lead has already been disputed"}), 400
+
+        # Mark lead as disputed
+        conn.execute("UPDATE lead SET status = 'disputed' WHERE lead_id = ?", (lead_id,))
+
+        # Refund 1 credit if lead was previously unlocked
+        if is_unlocked:
+            conn.execute(
+                "UPDATE contractor_account SET credit_balance = credit_balance + 1 WHERE contractor_id = ?",
+                (contractor_id,)
+            )
+            conn.execute(
+                """INSERT INTO audit_log (log_id, tenant_id, action, amount_cents)
+                   VALUES (?, ?, 'lead_dispute_refund', 0)""",
+                (str(uuid.uuid4())[:8], contractor_id)
+            )
+
+        conn.commit()
+
+        # Get updated balance
+        bal_row = conn.execute("SELECT credit_balance FROM contractor_account WHERE contractor_id = ?", (contractor_id,)).fetchone()
+        new_balance = bal_row[0] if bal_row else 0
+
+        return jsonify({
+            "success": True,
+            "message": calc["message"],
+            "lead_id": lead_id,
+            "status": "disputed",
+            "new_credit_balance": new_balance
+        }), 200
+
+    except Exception as e:
+        conn.rollback()
+        logger.error(f"Error processing dispute for lead {lead_id}: {e}")
+        return jsonify({"error": "Failed to process dispute"}), 500
+
