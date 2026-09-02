@@ -57,6 +57,8 @@ class Settings(BaseSettings):
     calendly_base_url: str = Field(default="https://calendly.com", alias="CALENDLY_BASE_URL")
     referral_max_discount_pct: float = Field(default=45.0, alias="REFERRAL_MAX_DISCOUNT_PCT")
     credits_per_payment: int = Field(default=5, alias="CREDITS_PER_PAYMENT")
+    t2b_otp_from: str = Field(default="+15005550006", alias="T2B_OTP_FROM")
+    t2b_sms_from: str = Field(default="+15005550001", alias="T2B_SMS_FROM")
 
     @model_validator(mode="after")
     def validate_production_keys(self) -> "Settings":

@@ -1,4 +1,5 @@
 import os
+import re
 import logging
 import hmac
 import hashlib
@@ -29,6 +30,7 @@ from api import (
     plans_bp,
     billing_bp,
     contact_bp,
+    consent_bp,
 )
 
 app = Flask(__name__)
@@ -71,6 +73,7 @@ app.register_blueprint(settings_bp, url_prefix="/api")
 app.register_blueprint(plans_bp, url_prefix="/api")
 app.register_blueprint(billing_bp, url_prefix="/api")
 app.register_blueprint(contact_bp, url_prefix="/api")
+app.register_blueprint(consent_bp, url_prefix="/api")
 
 
 @app.after_request
@@ -108,6 +111,16 @@ def handle_inbound_message(channel: str, channel_key: str, incoming_msg: str, us
     """Shared channel-agnostic qualification engine across SMS and Telegram."""
     user_number = user_number or channel_key
     clear_trace_id()
+
+    # === TCPA / 10DLC STOP OPTOUT HANDLER (BEFORE RATE LIMIT & LLM) ===
+    normalized_msg = re.sub(r"[^A-Za-z0-9 ]", "", incoming_msg).strip().upper()
+    stop_pattern = r"^(STOP|END|CANCEL|UNSUBSCRIBE|UNSUB|QUIT|REMOVE|STOPALL|STOP)[!. ]*$"
+    if re.fullmatch(stop_pattern, incoming_msg.strip(), re.IGNORECASE) or (normalized_msg and re.fullmatch(stop_pattern, normalized_msg)):
+        from state_store import record_optout
+        actor_ip = request.remote_addr if request else "127.0.0.1"
+        record_optout(channel=channel, channel_key=user_number, evidence=incoming_msg, actor_ip=actor_ip)
+        reply = "You are unsubscribed. No more messages from T2B Engine. Reply HELP for help."
+        return {"status": "ok", "channel": channel, "to": user_number, "reply": reply}, 200
 
     # === PER-USER RATE LIMITING ===
     user_limiter = _get_user_rate_limiter(user_number)
