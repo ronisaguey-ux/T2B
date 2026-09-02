@@ -278,6 +278,47 @@ def upgrade_lead_to_telegram(lead_token: str, chat_id: str) -> bool:
         return False
 
 
+def record_optout(channel: str, channel_key: str, evidence: str, actor_ip: str = "127.0.0.1", conn: sqlite3.Connection = None) -> None:
+    """Record an opt-out event in optout_ledger and mark lead as opted out."""
+    if conn is None:
+        conn = _get_conn()
+    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    with conn:
+        # Update matching leads (by phone in lead_data, channel_key, or lead_id)
+        conn.execute(
+            "UPDATE lead SET optout_at = ?, optout_evidence = ? "
+            "WHERE json_extract(lead_data, '$.phone') = ? OR lead_id = ?",
+            (now, evidence, channel_key, channel_key)
+        )
+        ledger_id = f"opt_{secrets.token_hex(6)}"
+        conn.execute(
+            "INSERT INTO optout_ledger (ledger_id, phone, action, ts, evidence, actor_ip) "
+            "VALUES (?, ?, 'opt_out', ?, ?, ?)",
+            (ledger_id, channel_key, now, evidence, actor_ip)
+        )
+        check_and_record_event(f"optout_{ledger_id}", "stop_optout", conn=conn)
+    logger.info(f"Recorded opt-out for {channel_key} via {channel}")
+
+
+def is_opted_out(phone: str, conn: sqlite3.Connection = None) -> bool:
+    """Check if a phone number or user key has opted out."""
+    if not phone:
+        return False
+    if conn is None:
+        conn = _get_conn()
+    row = conn.execute(
+        "SELECT 1 FROM optout_ledger WHERE phone = ? LIMIT 1",
+        (phone,)
+    ).fetchone()
+    if row:
+        return True
+    row_lead = conn.execute(
+        "SELECT 1 FROM lead WHERE (json_extract(lead_data, '$.phone') = ? OR lead_id = ?) AND optout_at IS NOT NULL LIMIT 1",
+        (phone, phone)
+    ).fetchone()
+    return bool(row_lead)
+
+
 def _ensure_outbound_table(conn: sqlite3.Connection = None) -> None:
     """Create the outbound_messages table if it doesn't exist."""
     if conn is None:
@@ -437,7 +478,40 @@ def _ensure_tenant_tables(conn: sqlite3.Connection = None) -> None:
         conn.execute("UPDATE lead SET contractor_id = tenant_id WHERE contractor_id IS NULL")
     if "lead_token" not in lead_cols:
         conn.execute("ALTER TABLE lead ADD COLUMN lead_token TEXT")
+    if "consent_at" not in lead_cols:
+        conn.execute("ALTER TABLE lead ADD COLUMN consent_at TEXT")
+    if "consent_source" not in lead_cols:
+        conn.execute("ALTER TABLE lead ADD COLUMN consent_source TEXT")
+    if "optout_at" not in lead_cols:
+        conn.execute("ALTER TABLE lead ADD COLUMN optout_at TEXT")
+    if "optout_evidence" not in lead_cols:
+        conn.execute("ALTER TABLE lead ADD COLUMN optout_evidence TEXT")
     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_lead_token ON lead(lead_token) WHERE lead_token IS NOT NULL")
+
+    # TCPA optout_ledger and consent_record tables
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS optout_ledger ("
+        "  ledger_id TEXT PRIMARY KEY,"
+        "  phone TEXT NOT NULL,"
+        "  action TEXT NOT NULL,"
+        "  ts TEXT NOT NULL,"
+        "  evidence TEXT,"
+        "  actor_ip TEXT"
+        ")"
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_optout_phone ON optout_ledger(phone)")
+
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS consent_record ("
+        "  consent_id TEXT PRIMARY KEY,"
+        "  phone TEXT NOT NULL,"
+        "  checkbox_copy_hash TEXT NOT NULL,"
+        "  consent_at TEXT NOT NULL,"
+        "  ip TEXT,"
+        "  user_agent TEXT"
+        ")"
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_consent_phone ON consent_record(phone)")
 
     sub_cols = [r[1] for r in conn.execute("PRAGMA table_info(subscription)").fetchall()]
     if "pending_downgrade_plan" not in sub_cols:

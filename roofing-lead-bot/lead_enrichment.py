@@ -21,6 +21,13 @@ _enrich_cache: TTLCache = TTLCache(maxsize=4096, ttl=86400)
 findymail_breaker = CircuitBreaker(name="findymail", failure_threshold=5, recovery_timeout=60.0)
 
 
+def read_csv_with_bom_handling(filename: str) -> List[Dict]:
+    """Read CSV file handling possible UTF-8 BOM encoding."""
+    with open(filename, mode="r", encoding="utf-8-sig") as f:
+        reader = csv.DictReader(f)
+        return list(reader)
+
+
 def _cache_key(lead: Dict) -> Tuple[str, str, str]:
     return (
         str(lead.get("company_domain", "")).strip().lower(),

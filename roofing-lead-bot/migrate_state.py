@@ -108,6 +108,42 @@ def migrate(db_path: str = None) -> None:
         conn.commit()
         logger.info('Migration v3 applied successfully.')
 
+    # Migration v4: TCPA consent and optout ledger
+    if current_v < 4:
+        logger.info('Applying migration v4: TCPA consent and optout...')
+        cols = [r[1] for r in conn.execute("PRAGMA table_info(lead)").fetchall()]
+        for c in ('consent_at', 'consent_source', 'optout_at', 'optout_evidence'):
+            if c not in cols:
+                conn.execute(f"ALTER TABLE lead ADD COLUMN {c} TEXT")
+
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS optout_ledger (
+                ledger_id TEXT PRIMARY KEY,
+                phone TEXT NOT NULL,
+                action TEXT NOT NULL,
+                ts TEXT NOT NULL,
+                evidence TEXT,
+                actor_ip TEXT
+            )"""
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_optout_phone ON optout_ledger(phone)")
+
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS consent_record (
+                consent_id TEXT PRIMARY KEY,
+                phone TEXT NOT NULL,
+                checkbox_copy_hash TEXT NOT NULL,
+                consent_at TEXT NOT NULL,
+                ip TEXT,
+                user_agent TEXT
+            )"""
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_consent_phone ON consent_record(phone)")
+
+        conn.execute("INSERT OR IGNORE INTO schema_version (version) VALUES (4)")
+        conn.commit()
+        logger.info('Migration v4 applied successfully.')
+
     logger.info('All migrations up to date.')
 
 if __name__ == '__main__':

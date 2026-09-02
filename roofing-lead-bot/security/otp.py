@@ -46,8 +46,9 @@ def request_otp(target: str, channel: str = 'sms') -> dict:
     if channel in ('sms', 'phone'):
         try:
             from src.channels.sms import send_sms_message
+            from config import settings
             msg = f'Your T2B verification code is: {code}. It expires in 5 minutes.'
-            send_sms_message(target, msg)
+            send_sms_message(target, msg, from_number=settings.t2b_otp_from)
         except Exception as e:
             logger.warning(f'Could not send SMS OTP to {target}: {e}')
     else:

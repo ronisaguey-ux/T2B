@@ -124,6 +124,14 @@ def _sanitize_user_message(text: str) -> str:
     return cleaned[:1000]
 
 
+TCPA_MARKETING_DISCLOSURE = "\n\nMsg & data rates may apply. Reply STOP to opt out."
+
+
+def marketing_disclosure() -> str:
+    """Return mandatory 10DLC marketing disclosure suffix."""
+    return TCPA_MARKETING_DISCLOSURE
+
+
 async def generate_response(
     user_message: str,
     history: Optional[List[Dict[str, str]]] = None,
@@ -168,14 +176,20 @@ async def generate_response(
             res.raise_for_status()
             return res
 
+
         # Real circuit breaker: OPEN gate cuts calls outright (no 25s thread stall),
         # HALF_OPEN probe failures re-open the circuit instead of being counted away.
         res = await openrouter_breaker.async_call(_post_llm)
         content = res.json()["choices"][0]["message"]["content"]
         parsed = json.loads(content)
+        resp_text = parsed.get("response", "")
+        intent = parsed.get("intent", "unknown")
+        if intent in ("buy", "promo", "discount"):
+            resp_text += marketing_disclosure()
+
         return {
-            "response": parsed.get("response", ""),
-            "intent": parsed.get("intent", "unknown"),
+            "response": resp_text,
+            "intent": intent,
         }
     except CircuitBreakerOpenError as e:
         logger.warning(f"OpenRouter circuit OPEN — serving fallback: {e}")
