@@ -80,14 +80,15 @@ def submit_contact():
             (contact_id, name, company, email, message, ip)
         )
 
-    # Best-effort notification to Bob via tg_send.sh
-    tg_script = "/home/roni/Roni_workspace/telebridge/tg_send.sh"
-    if os.path.isfile(tg_script):
-        try:
-            notification = f"📬 New T2B Contact Inquiry\nName: {name}\nCompany: {company}\nEmail: {email}\nMsg: {message[:200]}"
-            subprocess.run([tg_script, notification], timeout=3, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except Exception as e:
-            logger.warning(f"Failed to send Telegram notification for contact {contact_id}: {e}")
+    # Best-effort notification to Bob via tg_send.sh (env-gated to prevent test spam)
+    if os.environ.get("T2B_TG_NOTIFY", "1") != "0":
+        tg_script = "/home/roni/Roni_workspace/telebridge/tg_send.sh"
+        if os.path.isfile(tg_script):
+            try:
+                notification = f"📬 New T2B Contact Inquiry\nName: {name}\nCompany: {company}\nEmail: {email}\nMsg: {message[:200]}"
+                subprocess.run([tg_script, notification], timeout=3, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except Exception as e:
+                logger.warning(f"Failed to send Telegram notification for contact {contact_id}: {e}")
 
     logger.info(f"Contact inquiry received: {contact_id} from {email} (IP: {ip})")
     return jsonify({
