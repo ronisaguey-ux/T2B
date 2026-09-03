@@ -1,4 +1,5 @@
 import logging
+import re
 import uuid
 from flask import Blueprint, request, jsonify, make_response, g
 from security.passwords import hash_password, verify_password
@@ -12,6 +13,19 @@ from config import settings
 logger = logging.getLogger("api.auth")
 auth_bp = Blueprint("auth", __name__)
 
+# M-01: Constant dummy Argon2id hash to ensure uniform execution timing (~138ms)
+# regardless of whether an account exists.
+_DUMMY_HASH = hash_password("timing_dummy_constant_pad_pass_99!")
+
+
+def _is_request_secure() -> bool:
+    """L-03: Determine if cookie Secure flag should be set based on environment and protocol headers."""
+    return (
+        settings.environment.lower() == "production"
+        or request.is_secure
+        or request.headers.get("X-Forwarded-Proto") == "https"
+    )
+
 
 @auth_bp.route("/auth/register", methods=["POST"])
 def register():
@@ -20,16 +34,33 @@ def register():
     if not allowed:
         return jsonify({"error": "Registration rate limit exceeded", "retry_after": retry}), 429, {"Retry-After": str(retry)}
 
-    data = request.get_json(silent=True) or {}
-    email = data.get("email", "").strip().lower()
-    password = data.get("password", "")
-    phone = data.get("phone", "").strip()
-    business_name = data.get("business_name", "").strip() or "Contractor Business"
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Invalid JSON request body"}), 400
+
+    raw_email = data.get("email")
+    raw_password = data.get("password")
+    raw_phone = data.get("phone", "")
+    raw_bname = data.get("business_name", "")
+
+    if not isinstance(raw_email, str) or not isinstance(raw_password, str):
+        return jsonify({"error": "Valid email and password (minimum 8 chars) required"}), 400
+
+    email = re.sub(r"[\r\n\t\x00-\x1f]", "", raw_email).strip().lower()
+    password = raw_password
+    phone = re.sub(r"[\r\n\t\x00-\x1f]", "", str(raw_phone)).strip() if isinstance(raw_phone, str) else ""
+    business_name = (re.sub(r"[\r\n\t\x00-\x1f]", "", str(raw_bname)).strip()[:100] if isinstance(raw_bname, str) else "Contractor Business") or "Contractor Business"
 
     if not email or "@" not in email:
         return jsonify({"error": "Valid email is required"}), 400
     if not password or len(password) < 8:
         return jsonify({"error": "Password must be at least 8 characters"}), 400
+
+    # L-06: Check disposable email domains to prevent trial farming
+    domain = email.split("@")[-1].strip().lower()
+    from email_validator import DISPOSABLE_DOMAINS
+    if domain in DISPOSABLE_DOMAINS:
+        return jsonify({"error": "Disposable email addresses are not allowed for registration"}), 400
 
     contractor_id = f"ct_{uuid.uuid4().hex[:12]}"
     pw_hash = hash_password(password)
@@ -74,7 +105,7 @@ def register():
             "credit_balance": 3
         }
     }), 201)
-    is_secure = settings.environment.lower() == "production"
+    is_secure = _is_request_secure()
     resp.set_cookie(
         "t2b_session",
         token,
@@ -89,9 +120,17 @@ def register():
 
 @auth_bp.route("/auth/login", methods=["POST"])
 def login():
-    data = request.get_json(silent=True) or {}
-    email = data.get("email", "").strip().lower()
-    password = data.get("password", "")
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Email and password are required"}), 400
+
+    raw_email = data.get("email")
+    raw_password = data.get("password")
+    if not isinstance(raw_email, str) or not isinstance(raw_password, str):
+        return jsonify({"error": "Email and password are required"}), 400
+
+    email = re.sub(r"[\r\n\t\x00-\x1f]", "", raw_email).strip().lower()
+    password = raw_password
 
     if not email or not password:
         return jsonify({"error": "Email and password are required"}), 400
@@ -107,7 +146,11 @@ def login():
         (email,)
     ).fetchone()
 
-    if not row or not verify_password(password, row[1]):
+    # M-01: Constant-time verification: Always run Argon2id verify, even when user is nonexistent
+    pw_hash = row[1] if row else _DUMMY_HASH
+    is_valid = verify_password(password, pw_hash)
+
+    if not row or not is_valid:
         return jsonify({"error": "Invalid email or password"}), 401
 
     contractor_id, _, phone, business_name, credit_balance = row
@@ -130,7 +173,7 @@ def login():
             "phone": phone
         }
     }), 200)
-    is_secure = settings.environment.lower() == "production"
+    is_secure = _is_request_secure()
     resp.set_cookie(
         "t2b_session",
         token,
@@ -145,12 +188,23 @@ def login():
 
 @auth_bp.route("/auth/request-otp", methods=["POST"])
 def api_request_otp():
-    data = request.get_json(silent=True) or {}
-    target = data.get("target", "").strip()
-    channel = data.get("channel", "sms").lower()
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Invalid request body"}), 400
 
-    if not target:
+    raw_target = data.get("target")
+    if not isinstance(raw_target, str) or not raw_target.strip():
         return jsonify({"error": "Target (phone or email) is required"}), 400
+
+    raw_channel = data.get("channel", "sms")
+    if not isinstance(raw_channel, str):
+        return jsonify({"error": "Channel must be a string"}), 400
+
+    target = re.sub(r"[\r\n\t\x00-\x1f]", "", raw_target).strip()
+    channel = raw_channel.strip().lower()
+
+    if channel not in ("sms", "phone"):
+        return jsonify({"error": f"Channel '{channel}' is not supported. Please use SMS.", "channel": "sms"}), 400
 
     ip = request.remote_addr or "127.0.0.1"
     allowed_ip, retry_ip = check_sliding_rate_limit(f"otp_ip:{ip}", 10, 86400)
@@ -170,9 +224,17 @@ def api_request_otp():
 
 @auth_bp.route("/auth/verify-otp", methods=["POST"])
 def api_verify_otp():
-    data = request.get_json(silent=True) or {}
-    target = data.get("target", "").strip()
-    code = data.get("code", "").strip()
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Invalid request body"}), 400
+
+    raw_target = data.get("target")
+    raw_code = data.get("code")
+    if not isinstance(raw_target, str) or not isinstance(raw_code, str):
+        return jsonify({"error": "Target and code are required"}), 400
+
+    target = re.sub(r"[\r\n\t\x00-\x1f]", "", raw_target).strip()
+    code = re.sub(r"[\r\n\t\x00-\x1f]", "", raw_code).strip()
 
     if not target or not code:
         return jsonify({"error": "Target and code are required"}), 400
@@ -230,7 +292,7 @@ def api_verify_otp():
         }
     }), 200)
 
-    is_secure = settings.environment.lower() == "production"
+    is_secure = _is_request_secure()
     resp.set_cookie(
         "t2b_session",
         token,

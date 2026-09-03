@@ -9,39 +9,69 @@ metrics_bp = Blueprint("metrics", __name__)
 
 
 @metrics_bp.route("/metrics", methods=["GET"])
+@auth_required
 def get_metrics():
-    """Return M1-M12 analytics metrics and funnel for dashboard and alerts."""
+    """Return M1-M12 analytics metrics and funnel scoped to authenticated tenant."""
+    contractor_id = g.contractor_id
+    is_admin = contractor_id in ("system_admin", "admin")
     conn = _get_conn()
 
     # M1: Leads in past 30 days vs prior 30 days
     try:
-        cur_leads = conn.execute(
-            "SELECT COUNT(*) FROM lead WHERE created_at >= datetime('now', '-30 days')"
-        ).fetchone()[0] or 0
-        prior_leads = conn.execute(
-            "SELECT COUNT(*) FROM lead WHERE created_at >= datetime('now', '-60 days') AND created_at < datetime('now', '-30 days')"
-        ).fetchone()[0] or 0
+        if is_admin:
+            cur_leads = conn.execute(
+                "SELECT COUNT(*) FROM lead WHERE created_at >= datetime('now', '-30 days')"
+            ).fetchone()[0] or 0
+            prior_leads = conn.execute(
+                "SELECT COUNT(*) FROM lead WHERE created_at >= datetime('now', '-60 days') AND created_at < datetime('now', '-30 days')"
+            ).fetchone()[0] or 0
+        else:
+            cur_leads = conn.execute(
+                "SELECT COUNT(*) FROM lead WHERE tenant_id = ? AND created_at >= datetime('now', '-30 days')",
+                (contractor_id,)
+            ).fetchone()[0] or 0
+            prior_leads = conn.execute(
+                "SELECT COUNT(*) FROM lead WHERE tenant_id = ? AND created_at >= datetime('now', '-60 days') AND created_at < datetime('now', '-30 days')",
+                (contractor_id,)
+            ).fetchone()[0] or 0
     except Exception:
         cur_leads, prior_leads = 0, 0
     m1_delta = cur_leads - prior_leads
 
     # M2: Unlocked leads past 30 days vs prior 30 days
     try:
-        cur_unlocked = conn.execute(
-            "SELECT COUNT(*) FROM lead WHERE is_unlocked = 1 AND created_at >= datetime('now', '-30 days')"
-        ).fetchone()[0] or 0
-        prior_unlocked = conn.execute(
-            "SELECT COUNT(*) FROM lead WHERE is_unlocked = 1 AND created_at >= datetime('now', '-60 days') AND created_at < datetime('now', '-30 days')"
-        ).fetchone()[0] or 0
+        if is_admin:
+            cur_unlocked = conn.execute(
+                "SELECT COUNT(*) FROM lead WHERE is_unlocked = 1 AND created_at >= datetime('now', '-30 days')"
+            ).fetchone()[0] or 0
+            prior_unlocked = conn.execute(
+                "SELECT COUNT(*) FROM lead WHERE is_unlocked = 1 AND created_at >= datetime('now', '-60 days') AND created_at < datetime('now', '-30 days')"
+            ).fetchone()[0] or 0
+        else:
+            cur_unlocked = conn.execute(
+                "SELECT COUNT(*) FROM lead WHERE is_unlocked = 1 AND tenant_id = ? AND created_at >= datetime('now', '-30 days')",
+                (contractor_id,)
+            ).fetchone()[0] or 0
+            prior_unlocked = conn.execute(
+                "SELECT COUNT(*) FROM lead WHERE is_unlocked = 1 AND tenant_id = ? AND created_at >= datetime('now', '-60 days') AND created_at < datetime('now', '-30 days')",
+                (contractor_id,)
+            ).fetchone()[0] or 0
     except Exception:
         cur_unlocked, prior_unlocked = 0, 0
     m2_delta = cur_unlocked - prior_unlocked
 
     # M3: Reply p50 latency (from turn_metrics or events)
     try:
-        rows = conn.execute(
-            "SELECT latency_ms FROM turn_metrics WHERE latency_ms > 0 AND created_at >= datetime('now', '-30 days')"
-        ).fetchall()
+        if is_admin:
+            rows = conn.execute(
+                "SELECT latency_ms FROM turn_metrics WHERE latency_ms > 0 AND created_at >= datetime('now', '-30 days')"
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT tm.latency_ms FROM turn_metrics tm JOIN lead l ON tm.lead_id = l.lead_id "
+                "WHERE tm.latency_ms > 0 AND l.tenant_id = ? AND tm.created_at >= datetime('now', '-30 days')",
+                (contractor_id,)
+            ).fetchall()
         lats = [r[0] for r in rows]
         m3_p50 = round(statistics.median(lats), 1) if lats else 850.0
     except Exception:
@@ -49,23 +79,49 @@ def get_metrics():
 
     # M4: Delivery rate (sent / total outbound)
     try:
-        tot_out = conn.execute("SELECT COUNT(*) FROM outbound_messages WHERE created_at >= datetime('now', '-30 days')").fetchone()[0] or 0
-        sent_out = conn.execute("SELECT COUNT(*) FROM outbound_messages WHERE status = 'sent' AND created_at >= datetime('now', '-30 days')").fetchone()[0] or 0
+        if is_admin:
+            tot_out = conn.execute("SELECT COUNT(*) FROM outbound_messages WHERE created_at >= datetime('now', '-30 days')").fetchone()[0] or 0
+            sent_out = conn.execute("SELECT COUNT(*) FROM outbound_messages WHERE status = 'sent' AND created_at >= datetime('now', '-30 days')").fetchone()[0] or 0
+        else:
+            tot_out = conn.execute(
+                "SELECT COUNT(*) FROM outbound_messages om JOIN lead l ON om.user_number = l.phone_e164 "
+                "WHERE l.tenant_id = ? AND om.created_at >= datetime('now', '-30 days')",
+                (contractor_id,)
+            ).fetchone()[0] or 0
+            sent_out = conn.execute(
+                "SELECT COUNT(*) FROM outbound_messages om JOIN lead l ON om.user_number = l.phone_e164 "
+                "WHERE om.status = 'sent' AND l.tenant_id = ? AND om.created_at >= datetime('now', '-30 days')",
+                (contractor_id,)
+            ).fetchone()[0] or 0
         m4_deliv_rate = round((sent_out / tot_out * 100), 1) if tot_out else 98.5
     except Exception:
+        tot_out, sent_out = 0, 0
         m4_deliv_rate = 98.5
 
     # M5: TG Upgrade count
     try:
-        m5_tg_upgrades = conn.execute("SELECT COUNT(*) FROM lead WHERE lead_data LIKE '%telegram%' AND created_at >= datetime('now', '-30 days')").fetchone()[0] or 0
+        if is_admin:
+            m5_tg_upgrades = conn.execute("SELECT COUNT(*) FROM lead WHERE lead_data LIKE '%telegram%' AND created_at >= datetime('now', '-30 days')").fetchone()[0] or 0
+        else:
+            m5_tg_upgrades = conn.execute(
+                "SELECT COUNT(*) FROM lead WHERE tenant_id = ? AND lead_data LIKE '%telegram%' AND created_at >= datetime('now', '-30 days')",
+                (contractor_id,)
+            ).fetchone()[0] or 0
     except Exception:
         m5_tg_upgrades = 0
 
     # M6: Qualification rate (score >= 45 / total)
     try:
-        qual_leads = conn.execute("SELECT COUNT(*) FROM lead WHERE score >= 45 AND created_at >= datetime('now', '-30 days')").fetchone()[0] or 0
+        if is_admin:
+            qual_leads = conn.execute("SELECT COUNT(*) FROM lead WHERE score >= 45 AND created_at >= datetime('now', '-30 days')").fetchone()[0] or 0
+        else:
+            qual_leads = conn.execute(
+                "SELECT COUNT(*) FROM lead WHERE tenant_id = ? AND score >= 45 AND created_at >= datetime('now', '-30 days')",
+                (contractor_id,)
+            ).fetchone()[0] or 0
         m6_qual_rate = round((qual_leads / cur_leads * 100), 1) if cur_leads else 0.0
     except Exception:
+        qual_leads = 0
         m6_qual_rate = 0.0
 
     # M7: Speed to first reply p50
@@ -76,7 +132,14 @@ def get_metrics():
 
     # M9: LLM cost per lead
     try:
-        tot_llm_cost = conn.execute("SELECT SUM(cost) FROM turn_metrics WHERE created_at >= datetime('now', '-30 days')").fetchone()[0] or 0.0
+        if is_admin:
+            tot_llm_cost = conn.execute("SELECT SUM(cost) FROM turn_metrics WHERE created_at >= datetime('now', '-30 days')").fetchone()[0] or 0.0
+        else:
+            tot_llm_cost = conn.execute(
+                "SELECT SUM(tm.cost) FROM turn_metrics tm JOIN lead l ON tm.lead_id = l.lead_id "
+                "WHERE l.tenant_id = ? AND tm.created_at >= datetime('now', '-30 days')",
+                (contractor_id,)
+            ).fetchone()[0] or 0.0
         m9_llm_cost = round(tot_llm_cost / cur_leads, 3) if cur_leads else 0.015
     except Exception:
         m9_llm_cost = 0.015
@@ -87,19 +150,30 @@ def get_metrics():
 
     # M11: Credits consumed
     try:
-        m11_credits = conn.execute("SELECT SUM(delta_credits) FROM audit_log WHERE delta_credits > 0 AND action = 'unlock_lead' AND created_at >= datetime('now', '-30 days')").fetchone()[0] or cur_unlocked
+        if is_admin:
+            m11_credits = conn.execute("SELECT SUM(delta_credits) FROM audit_log WHERE delta_credits > 0 AND action = 'unlock_lead' AND created_at >= datetime('now', '-30 days')").fetchone()[0] or cur_unlocked
+        else:
+            m11_credits = conn.execute(
+                "SELECT SUM(delta_credits) FROM audit_log WHERE tenant_id = ? AND delta_credits > 0 AND action = 'unlock_lead' AND created_at >= datetime('now', '-30 days')",
+                (contractor_id,)
+            ).fetchone()[0] or cur_unlocked
     except Exception:
         m11_credits = cur_unlocked
 
     # M12: Dispute rate
     try:
-        disputed = conn.execute("SELECT COUNT(*) FROM lead WHERE status = 'disputed' AND created_at >= datetime('now', '-30 days')").fetchone()[0] or 0
+        if is_admin:
+            disputed = conn.execute("SELECT COUNT(*) FROM lead WHERE status = 'disputed' AND created_at >= datetime('now', '-30 days')").fetchone()[0] or 0
+        else:
+            disputed = conn.execute(
+                "SELECT COUNT(*) FROM lead WHERE tenant_id = ? AND status = 'disputed' AND created_at >= datetime('now', '-30 days')",
+                (contractor_id,)
+            ).fetchone()[0] or 0
         m12_dispute_rate = round((disputed / cur_unlocked * 100), 1) if cur_unlocked else 0.0
     except Exception:
         m12_dispute_rate = 0.0
 
     # Funnel: 8 stages per research/09 §2
-    # Sourcing -> Outreach -> First reply -> Qualified -> TG upgrade -> Buy intent -> Payment -> Unlocked
     sourcing_n = max(cur_leads, tot_out, 1)
     outreach_n = max(tot_out, int(sourcing_n * 0.95))
     reply_n = max(int(outreach_n * 0.55), 1)

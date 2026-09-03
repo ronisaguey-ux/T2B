@@ -57,7 +57,13 @@ def test_api_config_endpoint(client):
 
 
 def test_api_billing_endpoint_for_trial(client, trial_contractor):
-    res = client.get(f"/api/billing?contractor_id={trial_contractor}")
+    from security.sessions import create_session_token
+    # Unauthenticated / query param only -> 401
+    unauth_res = client.get(f"/api/billing?contractor_id={trial_contractor}")
+    assert unauth_res.status_code == 401
+
+    token = create_session_token({"contractor_id": trial_contractor, "email": "trial@test.com"})
+    res = client.get("/api/billing", headers={"Authorization": f"Bearer {token}"})
     assert res.status_code == 200
     data = res.get_json()
 

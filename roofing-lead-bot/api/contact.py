@@ -56,17 +56,32 @@ def submit_contact():
         logger.warning(f"Contact rate limit exceeded for IP: {ip}")
         return jsonify({"error": "Too many contact submissions. Please try again later."}), 429
 
-    data = request.get_json(silent=True) or {}
-    name = str(data.get("name", "")).strip()
-    company = str(data.get("company", "")).strip()
-    email = str(data.get("email", "")).strip().lower()
-    message = str(data.get("message", "")).strip()
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Invalid JSON request body"}), 400
 
-    if not name or not email or not message:
+    for f in ("name", "company", "email", "message"):
+        v = data.get(f)
+        if v is not None and not isinstance(v, str):
+            return jsonify({"error": f"Field '{f}' must be a string", "field": f}), 400
+
+    import html
+    name_raw = data.get("name", "").strip()
+    company_raw = data.get("company", "").strip()
+    email_raw = data.get("email", "").strip().lower()
+    message_raw = data.get("message", "").strip()
+
+    if not name_raw or not email_raw or not message_raw:
         return jsonify({"error": "Name, email, and message are required"}), 400
 
-    if not EMAIL_REGEX.match(email):
+    if not EMAIL_REGEX.match(email_raw):
         return jsonify({"error": "Invalid email address format"}), 400
+
+    # HTML-escape before storing in DB (M-05)
+    name = html.escape(name_raw[:100])
+    company = html.escape(company_raw[:100])
+    email = email_raw[:120]
+    message = html.escape(message_raw[:2000])
 
     _ensure_contact_table()
     contact_id = f"cnt_{uuid.uuid4().hex[:12]}"
@@ -85,7 +100,10 @@ def submit_contact():
         tg_script = "/home/roni/Roni_workspace/telebridge/tg_send.sh"
         if os.path.isfile(tg_script):
             try:
-                notification = f"📬 New T2B Contact Inquiry\nName: {name}\nCompany: {company}\nEmail: {email}\nMsg: {message[:200]}"
+                clean_name = re.sub(r"[\r\n\t]", " ", name_raw)[:60]
+                clean_company = re.sub(r"[\r\n\t]", " ", company_raw)[:60]
+                clean_msg = re.sub(r"[\r\n\t]+", " ", message_raw)[:200]
+                notification = f"📬 New T2B Contact Inquiry\nName: {clean_name}\nCompany: {clean_company}\nEmail: {email}\nMsg: {clean_msg}"
                 subprocess.run([tg_script, notification], timeout=3, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             except Exception as e:
                 logger.warning(f"Failed to send Telegram notification for contact {contact_id}: {e}")

@@ -1,8 +1,10 @@
 import hmac
 import hashlib
 import time
-import random
+import secrets
+import string
 import logging
+import re
 from typing import Tuple, Dict
 
 logger = logging.getLogger('security.otp')
@@ -15,13 +17,27 @@ MAX_ATTEMPTS = 6
 LOCKOUT_SECONDS = 900  # 15 minutes
 
 def _normalize_target(target: str) -> str:
-    return target.strip().lower()
+    # M-03: Strip CR, LF, nulls to prevent log injection and header splitting
+    clean = re.sub(r"[\r\n\t\x00-\x1f]", "", str(target)).strip().lower()
+    return clean
 
 def generate_otp(length: int = 6) -> str:
-    return ''.join(random.choices('0123456789', k=length))
+    # M-02: Cryptographically secure random digit generation using secrets
+    return ''.join(secrets.choice(string.digits) for _ in range(length))
 
 def request_otp(target: str, channel: str = 'sms') -> dict:
     target_key = _normalize_target(target)
+    if not target_key:
+        return {'success': False, 'error': 'Invalid target'}
+
+    # M-02: Only allow channels with real delivery
+    if channel not in ('sms', 'phone'):
+        return {
+            'success': False,
+            'error': f"Channel '{channel}' is not supported. Please use SMS.",
+            'supported_channels': ['sms']
+        }
+
     now = time.time()
     with _otp_lock:
         entry = _otp_store.get(target_key)
@@ -43,16 +59,17 @@ def request_otp(target: str, channel: str = 'sms') -> dict:
             'channel': channel,
         }
 
-    if channel in ('sms', 'phone'):
-        try:
-            from src.channels.sms import send_sms_message
-            from config import settings
-            msg = f'Your T2B verification code is: {code}. It expires in 5 minutes.'
-            send_sms_message(target, msg, from_number=settings.t2b_otp_from)
-        except Exception as e:
-            logger.warning(f'Could not send SMS OTP to {target}: {e}')
-    else:
-        logger.info(f'OTP requested for {target}: code={code}')
+    # M-02: NEVER log cleartext OTP code
+    masked_target = f"{target_key[:4]}****" if len(target_key) > 4 else "****"
+    logger.info(f'OTP requested for {masked_target} via {channel}')
+
+    try:
+        from src.channels.sms import send_sms_message
+        from config import settings
+        msg = f'Your T2B verification code is: {code}. It expires in 5 minutes.'
+        send_sms_message(target_key, msg, from_number=settings.t2b_otp_from)
+    except Exception as e:
+        logger.warning(f'Could not send SMS OTP to {masked_target}: {e}')
 
     return {
         'success': True,
@@ -62,6 +79,7 @@ def request_otp(target: str, channel: str = 'sms') -> dict:
 
 def verify_otp(target: str, code: str) -> Tuple[bool, str]:
     target_key = _normalize_target(target)
+    clean_code = re.sub(r"[\r\n\t\x00-\x1f]", "", str(code)).strip()
     now = time.time()
     with _otp_lock:
         entry = _otp_store.get(target_key)
@@ -74,7 +92,7 @@ def verify_otp(target: str, code: str) -> Tuple[bool, str]:
         if entry['expires_at'] < now:
             return False, 'OTP has expired. Please request a new code.'
 
-        code_hash = hashlib.sha256(code.strip().encode()).hexdigest()
+        code_hash = hashlib.sha256(clean_code.encode()).hexdigest()
         if hmac.compare_digest(entry['hash'], code_hash):
             del _otp_store[target_key]
             return True, 'Verification successful.'

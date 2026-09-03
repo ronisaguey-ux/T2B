@@ -1,27 +1,12 @@
 import re
 from datetime import datetime
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, jsonify, request, g
 from state_store import _get_conn
 from free_tier import TrialManager
 from pricing import PRICING_TIERS, get_plan
-from security.sessions import verify_session_token
+from security.sessions import verify_session_token, auth_required
 
 billing_bp = Blueprint("billing", __name__)
-
-
-def _get_contractor_id() -> str | None:
-    token = None
-    auth_header = request.headers.get("Authorization", "")
-    if auth_header.startswith("Bearer "):
-        token = auth_header.split(" ", 1)[1].strip()
-    elif "t2b_session" in request.cookies:
-        token = request.cookies.get("t2b_session")
-
-    if token:
-        payload = verify_session_token(token)
-        if payload:
-            return payload.get("contractor_id") or payload.get("tenant_id") or payload.get("user_id")
-    return request.args.get("contractor_id")
 
 
 @billing_bp.route("/config", methods=["GET"])
@@ -54,32 +39,11 @@ def get_config():
 
 
 @billing_bp.route("/billing", methods=["GET"])
+@auth_required
 def get_billing():
     """Contractor billing status: trial state, active plan, credits left, and transaction history."""
-    contractor_id = _get_contractor_id()
-
+    contractor_id = g.contractor_id
     conn = _get_conn()
-    if not contractor_id:
-        # Fallback: check query parameter or take first contractor_account if in dev
-        cid_arg = request.args.get("contractor_id")
-        if cid_arg:
-            contractor_id = cid_arg
-        else:
-            first_row = conn.execute("SELECT contractor_id FROM contractor_account LIMIT 1").fetchone()
-            if first_row:
-                contractor_id = first_row[0]
-
-    if not contractor_id:
-        # Return trial default state
-        return jsonify({
-            "in_trial": True,
-            "days_left": 7,
-            "credits_left": 3,
-            "plan": None,
-            "transactions": [
-                {"date": datetime.now().strftime("%Y-%m-%d"), "event": "Trial started", "delta": 3, "usd": 0}
-            ]
-        }), 200
 
     # Expire trial if needed
     TrialManager.check_and_expire_trial(contractor_id)

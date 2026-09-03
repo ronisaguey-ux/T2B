@@ -63,6 +63,15 @@ def _append_context(existing: str, entry: str) -> str:
     return combined[-MAX_CONTEXT_LENGTH:]
 
 
+# L-05: Enforce strict request body size limit (2 MB) to prevent DB write amplification / DoS
+app.config["MAX_CONTENT_LENGTH"] = 2 * 1024 * 1024
+
+
+@app.errorhandler(413)
+def request_entity_too_large(error):
+    return jsonify({"error": "Request entity too large", "max_bytes": 2097152}), 413
+
+
 # Register API blueprints
 app.register_blueprint(auth_bp, url_prefix="/api")
 app.register_blueprint(auth_bp, name="auth_root")
@@ -332,8 +341,14 @@ def webhook_telegram():
 @app.route("/webhooks/twilio-email", methods=["POST"])
 def webhook_twilio_email():
     """Twilio Verify / Sendgrid email event webhook."""
+    secret = os.getenv("TWILIO_EMAIL_WEBHOOK_SECRET", "")
+    sig = request.headers.get("X-Twilio-Email-Event-Webhook-Signature", "")
+    if not secret or not sig or not hmac.compare_digest(sig, secret):
+        logger.warning("Unauthenticated twilio-email webhook rejected")
+        return jsonify({"error": "Forbidden: Email event webhook unconfigured"}), 403
+
     payload = request.get_json(silent=True) or {}
-    logger.info(f"Received email event webhook: {payload}")
+    logger.info("Received authenticated email event webhook")
     return jsonify({"status": "received"}), 200
 
 
@@ -396,6 +411,9 @@ def webhook_stripe():
                         f"Stripe metadata credits mismatch: got {credits}, expected {plan_obj.credits} for plan {plan_id}"
                     )
                     credits = plan_obj.credits
+
+        # M-04: Bound credits strictly to max plan limit (40) to prevent unauthenticated credit inflation
+        credits = min(max(credits, 1), 40)
 
         lead_id = meta.get("lead_id", "")
         if contractor_id:

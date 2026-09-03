@@ -47,7 +47,12 @@ def test_api_metrics_m1_m12_and_funnel(client):
                 (f"test_metric_lead_{i}",)
             )
 
-    res = client.get("/api/metrics")
+    from security.sessions import create_session_token
+    # Unauthenticated -> 401
+    assert client.get("/api/metrics").status_code == 401
+
+    token = create_session_token({"contractor_id": "tenant_1", "email": "t1@test.com"})
+    res = client.get("/api/metrics", headers={"Authorization": f"Bearer {token}"})
     assert res.status_code == 200
     data = res.get_json()
 
