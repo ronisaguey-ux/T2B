@@ -53,7 +53,7 @@ pages=(
     "chat.html"
     "terms.html"
     "privacy.html"
-    "sms-optin.html"
+    "sms_optin.html"
     "404.html"
 )
 all_pages_ok=1

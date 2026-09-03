@@ -6,6 +6,7 @@ os.environ.setdefault("ENVIRONMENT", "development")
 os.environ.setdefault("SESSION_SECRET", "test-session-secret-32-chars-long!")
 os.environ.setdefault("CSRF_SECRET", "test-csrf-secret-32-chars-long!!")
 os.environ.setdefault("ALLOW_MOCK_WEBHOOKS", "1")
+os.environ.setdefault("T2B_TG_NOTIFY", "0")
 
 import state_store
 
