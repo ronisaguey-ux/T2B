@@ -16,7 +16,7 @@ The production frontend for T2B Engine is built strictly with zero build step de
 | `chat.html` | `/chat` or `/consumer.html` | Consumer live chat widget simulation (2-door AI conversation routing) |
 | `terms.html` | `/terms` or `/terms.html` | Contractor terms of service, acceptable use, billing & dispute policies |
 | `privacy.html` | `/privacy` or `/privacy.html` | Data retention policy (90d PII strip, 18mo event rollup), GDPR/CCPA disclosures |
-| `sms-optin.html` | `/sms-optin` | Compliant 1:1 TCPA consent page with explicit checkboxes & opt-out keywords |
+| `sms_optin.html` | `/sms-optin` | Compliant 1:1 TCPA consent page with explicit checkboxes & opt-out keywords |
 | `404.html` | `/*` (nonexistent) | Custom themed 404 error page with quick links back to safety |
 
 ---
