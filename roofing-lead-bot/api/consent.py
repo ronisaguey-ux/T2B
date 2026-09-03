@@ -1,13 +1,15 @@
+import html
 import hashlib
 import json
 import logging
 import secrets
 import time
+import uuid
 from datetime import datetime
 from flask import Blueprint, request, jsonify, g
 import phonenumbers
 from phonenumbers import PhoneNumberFormat
-from state_store import _get_conn
+from state_store import _get_conn, is_opted_out
 from security.sessions import auth_required
 
 logger = logging.getLogger("api.consent")
@@ -17,7 +19,10 @@ consent_bp = Blueprint("consent", __name__)
 @consent_bp.route("/consent", methods=["POST"])
 def capture_consent():
     """Capture 10DLC compliant SMS consent from web form."""
-    data = request.get_json(silent=True) or {}
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Invalid JSON request body"}), 400
+
     checkbox = data.get("checkbox")
     if not checkbox:
         return jsonify({
@@ -25,9 +30,11 @@ def capture_consent():
             "missing_element": "checkbox"
         }), 400
 
-    phone_raw = data.get("phone", "").strip()
-    if not phone_raw:
-        return jsonify({"error": "Phone number is required", "missing_element": "phone"}), 400
+    phone_val = data.get("phone")
+    if not isinstance(phone_val, str) or not phone_val.strip():
+        return jsonify({"error": "Phone number is required as a string", "missing_element": "phone"}), 400
+
+    phone_raw = phone_val.strip()
 
     try:
         parsed = phonenumbers.parse(phone_raw, "US")
@@ -37,10 +44,23 @@ def capture_consent():
     except Exception as e:
         return jsonify({"error": "Invalid phone number format", "details": str(e)}), 400
 
-    copy_text = data.get("copy", "I agree to receive recurring automated promotional and personalized marketing text messages (e.g. estimate follow-ups) from T2B Engine. Consent is not a condition of any purchase. Reply HELP for help and STOP to cancel. Msg frequency varies. Msg & data rates may apply.")
-    copy_hash = hashlib.sha256(copy_text.strip().encode()).hexdigest()
+    # H-03 guard: Do not allow re-consenting a number that has opted out
+    if is_opted_out(e164_phone):
+        return jsonify({
+            "error": "Phone number is opted out; recipient must text UNSTOP to re-opt in",
+            "status": "opted_out"
+        }), 400
+
+    copy_val = data.get("copy")
+    if copy_val is not None and not isinstance(copy_val, str):
+        return jsonify({"error": "Copy must be a string"}), 400
+
+    raw_copy = copy_val or "I agree to receive recurring automated promotional and personalized marketing text messages (e.g. estimate follow-ups) from T2B Engine. Consent is not a condition of any purchase. Reply HELP for help and STOP to cancel. Msg frequency varies. Msg & data rates may apply."
+    # M-05: Sanitize markup from stored copy
+    sanitized_copy = html.escape(raw_copy[:1000])
+    copy_hash = hashlib.sha256(sanitized_copy.strip().encode()).hexdigest()
     client_ip = request.remote_addr or "127.0.0.1"
-    user_agent = request.headers.get("User-Agent", "unknown")
+    user_agent = html.escape((request.headers.get("User-Agent", "unknown"))[:200])
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     consent_id = f"cns_{secrets.token_hex(6)}"
 
@@ -51,11 +71,19 @@ def capture_consent():
             "VALUES (?, ?, ?, ?, ?, ?)",
             (consent_id, e164_phone, copy_hash, now, client_ip, user_agent)
         )
-        conn.execute(
-            "UPDATE lead SET consent_at = ?, consent_source = 'web_form' "
-            "WHERE json_extract(lead_data, '$.phone') = ? OR lead_id = ?",
-            (now, e164_phone, e164_phone)
-        )
+        caller_tenant = getattr(g, "contractor_id", None) or data.get("tenant_id")
+        if caller_tenant and isinstance(caller_tenant, str):
+            conn.execute(
+                "UPDATE lead SET consent_at = ?, consent_source = 'web_form' "
+                "WHERE (json_extract(lead_data, '$.phone') = ? OR phone_e164 = ? OR lead_id = ?) AND tenant_id = ?",
+                (now, e164_phone, e164_phone, e164_phone, caller_tenant)
+            )
+        else:
+            conn.execute(
+                "UPDATE lead SET consent_at = ?, consent_source = 'web_form' "
+                "WHERE json_extract(lead_data, '$.phone') = ? OR phone_e164 = ? OR lead_id = ?",
+                (now, e164_phone, e164_phone, e164_phone)
+            )
 
     logger.info(f"Recorded 10DLC consent for phone {e164_phone} (id: {consent_id})")
     return jsonify({
@@ -69,8 +97,20 @@ def capture_consent():
 @consent_bp.route("/privacy/<phone>", methods=["GET"])
 @auth_required
 def get_privacy_record(phone: str):
-    """Retrieve privacy and compliance record for a phone number."""
+    """Retrieve privacy and compliance record for a phone number scoped to caller's tenant."""
+    contractor_id = g.contractor_id
     conn = _get_conn()
+
+    # H-01: Verify phone belongs to caller's tenant
+    lead_row = conn.execute(
+        "SELECT lead_id, tenant_id, status, consent_at, optout_at FROM lead "
+        "WHERE (json_extract(lead_data, '$.phone') = ? OR phone_e164 = ? OR lead_id = ?) AND tenant_id = ?",
+        (phone, phone, phone, contractor_id)
+    ).fetchone()
+
+    if not lead_row:
+        return jsonify({"error": "Lead not found or access denied", "phone": phone}), 404
+
     consent_rows = conn.execute(
         "SELECT consent_id, phone, checkbox_copy_hash, consent_at, ip FROM consent_record WHERE phone = ?",
         (phone,)
@@ -80,12 +120,6 @@ def get_privacy_record(phone: str):
         "SELECT ledger_id, phone, action, ts, evidence FROM optout_ledger WHERE phone = ?",
         (phone,)
     ).fetchall()
-
-    lead_row = conn.execute(
-        "SELECT lead_id, tenant_id, status, consent_at, optout_at FROM lead "
-        "WHERE json_extract(lead_data, '$.phone') = ? OR lead_id = ?",
-        (phone, phone)
-    ).fetchone()
 
     return jsonify({
         "phone": phone,
@@ -97,28 +131,49 @@ def get_privacy_record(phone: str):
             "status": lead_row[2],
             "consent_at": lead_row[3],
             "optout_at": lead_row[4]
-        } if lead_row else None
+        }
     }), 200
 
 
 @consent_bp.route("/privacy/<phone>", methods=["DELETE"])
 @auth_required
 def delete_privacy_data(phone: str):
-    """CCPA-style deletion: redacts PII from lead and user_state, preserves immutable compliance ledgers."""
+    """CCPA-style deletion: redacts PII from lead scoped strictly to caller's tenant."""
+    contractor_id = g.contractor_id
     conn = _get_conn()
+
+    # C-01: Guard lead lookup strictly to caller's tenant
+    lead_row = conn.execute(
+        "SELECT lead_id FROM lead "
+        "WHERE (json_extract(lead_data, '$.phone') = ? OR phone_e164 = ? OR lead_id = ?) AND tenant_id = ?",
+        (phone, phone, phone, contractor_id)
+    ).fetchone()
+
+    if not lead_row:
+        return jsonify({"error": "Lead not found or access denied", "phone": phone}), 404
+
+    lead_id = lead_row[0]
     with conn:
-        # Redact PII in lead
+        # Redact PII in lead belonging to caller
         conn.execute(
-            "UPDATE lead SET lead_data = json_set(lead_data, '$.phone', '[REDACTED]', '$.email', '[REDACTED]', '$.name', '[REDACTED]') "
-            "WHERE json_extract(lead_data, '$.phone') = ? OR lead_id = ?",
-            (phone, phone)
+            "UPDATE lead SET lead_data = json_set(lead_data, '$.phone', '[REDACTED]', '$.email', '[REDACTED]', '$.name', '[REDACTED]', '$.first_name', '[REDACTED]', '$.last_name', '[REDACTED]'), phone_e164 = NULL "
+            "WHERE lead_id = ? AND tenant_id = ?",
+            (lead_id, contractor_id)
         )
-        # Delete user_state
+        # Delete user_state if scoped
         conn.execute("DELETE FROM user_state WHERE channel_key = ?", (phone,))
 
-    logger.info(f"Redacted raw PII for phone {phone} per privacy request")
+        # Audit log the deletion
+        conn.execute(
+            "INSERT INTO audit_log (log_id, tenant_id, action, delta_credits, notes, created_at) "
+            "VALUES (?, ?, 'privacy_delete', 0, ?, datetime('now'))",
+            (str(uuid.uuid4()), contractor_id, f"Redacted PII for lead {lead_id} ({hashlib.sha256(phone.encode()).hexdigest()[:10]})")
+        )
+
+    logger.info(f"Redacted raw PII for lead {lead_id} (phone: {phone}) requested by tenant {contractor_id}")
     return jsonify({
         "status": "success",
         "deleted_pii_for": phone,
+        "lead_id": lead_id,
         "compliance_ledger_retained": True
     }), 200

@@ -41,6 +41,12 @@ class TelegramAdapter:
         return hmac.compare_digest(token, sec)
 
     def send_text(self, recipient: str, text: str, tenant_id: str = 'default') -> Dict[str, Any]:
+        # 1. Send Guard: verify recipient has not opted out
+        from state_store import is_opted_out
+        if is_opted_out(str(recipient)):
+            logger.warning(f"Refusing Telegram message to opted-out recipient {recipient}")
+            return {'ok': False, 'status': 'refused_optout', 'error': 'Recipient has opted out'}
+
         from src.channels.adapter import get_outbound_limiter
         limiter = get_outbound_limiter(tenant_id, 'telegram')
         if not limiter.consume(1):

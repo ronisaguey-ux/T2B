@@ -316,13 +316,26 @@ def lead_dispute(lead_id: str):
 @leads_bp.route("/steps", methods=["GET"])
 @auth_required
 def get_steps_funnel():
-    """Return sequence step funnel analytics and leaderboard."""
+    """Return sequence step funnel analytics and leaderboard scoped to tenant."""
+    contractor_id = g.contractor_id
+    is_admin = contractor_id in ("system_admin", "admin")
     conn = _get_conn()
     step_names = ["S0", "S1", "S2", "S3", "S4", "S5", "d45"]
     step_counts = {k: 0 for k in step_names}
 
     try:
-        rows = conn.execute("SELECT action, COUNT(*) FROM sequence_event GROUP BY action").fetchall()
+        if is_admin:
+            rows = conn.execute("SELECT action, COUNT(*) FROM sequence_event GROUP BY action").fetchall()
+        else:
+            rows = conn.execute(
+                """SELECT se.action, COUNT(*) 
+                   FROM sequence_event se
+                   JOIN sequence_run sr ON se.run_id = sr.run_id
+                   JOIN lead l ON sr.lead_id = l.lead_id
+                   WHERE l.tenant_id = ?
+                   GROUP BY se.action""",
+                (contractor_id,)
+            ).fetchall()
         for r in rows:
             if r[0] in step_counts:
                 step_counts[r[0]] = r[1]
@@ -330,8 +343,22 @@ def get_steps_funnel():
         pass
 
     try:
-        total_active = conn.execute("SELECT COUNT(*) FROM sequence_run WHERE status = 'active'").fetchone()[0] or 0
-        total_completed = conn.execute("SELECT COUNT(*) FROM sequence_run WHERE status = 'completed'").fetchone()[0] or 0
+        if is_admin:
+            total_active = conn.execute("SELECT COUNT(*) FROM sequence_run WHERE status = 'active'").fetchone()[0] or 0
+            total_completed = conn.execute("SELECT COUNT(*) FROM sequence_run WHERE status = 'completed'").fetchone()[0] or 0
+        else:
+            total_active = conn.execute(
+                """SELECT COUNT(*) FROM sequence_run sr
+                   JOIN lead l ON sr.lead_id = l.lead_id
+                   WHERE sr.status = 'active' AND l.tenant_id = ?""",
+                (contractor_id,)
+            ).fetchone()[0] or 0
+            total_completed = conn.execute(
+                """SELECT COUNT(*) FROM sequence_run sr
+                   JOIN lead l ON sr.lead_id = l.lead_id
+                   WHERE sr.status = 'completed' AND l.tenant_id = ?""",
+                (contractor_id,)
+            ).fetchone()[0] or 0
     except Exception:
         total_active = 0
         total_completed = 0

@@ -39,9 +39,10 @@ notify() {
     fi
 }
 
-# Fetch health & metrics
+# Fetch health & metrics (authenticated)
+ADMIN_TOKEN=$(python3 -c "import sys; sys.path.insert(0, '/home/roni/Roni_workspace/t2b/roofing-lead-bot'); from security.sessions import create_session_token; print(create_session_token({'contractor_id': 'system_admin', 'email': 'admin@t2b.local'}))" 2>/dev/null || echo "")
 health_json=$(curl -fsS -m 5 "$HEALTH_URL" 2>/dev/null || echo "{}")
-metrics_json=$(curl -fsS -m 5 "$METRICS_URL" 2>/dev/null || echo "{}")
+metrics_json=$(curl -fsS -m 5 -H "Authorization: Bearer $ADMIN_TOKEN" "$METRICS_URL" 2>/dev/null || echo "{}")
 
 # A1: Latency p50 > 300s (warn) / > 900s (crit)
 p50_ms=$(python3 -c "import json; m=json.loads('''$metrics_json'''); print(m.get('reply_p50', 0))" 2>/dev/null || echo "0")
