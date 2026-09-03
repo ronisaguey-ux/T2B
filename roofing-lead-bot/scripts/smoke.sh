@@ -24,7 +24,7 @@ echo "=========================================================="
 
 # 1. Root / 200 + 'T2B ENGINE'
 body=$(curl -fsS -m 5 "$BASE_URL/" 2>/dev/null || echo "")
-if echo "$body" | grep -iq "T2B ENGINE"; then
+if grep -iq "T2B ENGINE" <<< "$body"; then
     pass "Root / serves 200 and contains 'T2B ENGINE'"
 else
     fail "Root / missing 'T2B ENGINE' or failed"
@@ -34,7 +34,7 @@ fi
 pricing_body=$(curl -fsS -m 5 "$BASE_URL/pricing.html" 2>/dev/null || echo "")
 banned_found=0
 for b in '29.80' '$149' '$399' '26.60' 'Starter Pack' 'Pro Pack' 'Claim Starter' 'credits never expire' 'Top up'; do
-    if echo "$pricing_body" | grep -Fq "$b"; then
+    if grep -Fq "$b" <<< "$pricing_body"; then
         fail "Pricing contains banned string: '$b'"
         banned_found=1
     fi
@@ -122,7 +122,7 @@ fi
 
 # 7. /sms-optin contains checkbox copy
 optin_body=$(curl -fsS -m 5 "$BASE_URL/sms-optin" 2>/dev/null || echo "")
-if echo "$optin_body" | grep -qi "recurring marketing texts"; then
+if grep -qi "recurring marketing texts" <<< "$optin_body"; then
     pass "/sms-optin serves 200 with compliant TCPA consent copy"
 else
     fail "/sms-optin missing TCPA consent copy"
@@ -130,7 +130,7 @@ fi
 
 # 8. 404 route handling serves 'Page Not Found'
 not_found_body=$(curl -s -m 5 "$BASE_URL/nonexistent-route-smoke-test-404" 2>/dev/null || echo "")
-if echo "$not_found_body" | grep -qi "Page Not Found"; then
+if grep -qi "Page Not Found" <<< "$not_found_body"; then
     pass "404 route returns 'Page Not Found'"
 else
     fail "404 route did not serve 404 page content"
