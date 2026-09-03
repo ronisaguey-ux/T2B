@@ -69,13 +69,18 @@ def test_api_billing_endpoint_for_trial(client, trial_contractor):
     assert len(data["transactions"]) > 0
 
 
-def test_contact_endpoint_validation_and_persistence(client):
+def test_contact_endpoint_validation_and_persistence(client, monkeypatch):
+    recorded_calls = []
+    import subprocess
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: recorded_calls.append(args))
+
     payload = {
         "name": "Jane Doe",
         "company": "Acme Roofing",
         "email": "jane@acmeroofing.com",
         "message": "Interested in 50 leads per month."
     }
+    # T2B_TG_NOTIFY is "0" by default in conftest -> zero notification calls
     res = client.post("/api/contact", json=payload)
     assert res.status_code == 200
     data = res.get_json()
@@ -88,6 +93,16 @@ def test_contact_endpoint_validation_and_persistence(client):
     assert row[0] == "Jane Doe"
     assert row[1] == "jane@acmeroofing.com"
     assert row[2] == "Acme Roofing"
+
+    # Regression pinned: zero calls to tg_send.sh
+    assert len(recorded_calls) == 0
+
+    # Live path: when T2B_TG_NOTIFY is unset / "1", subprocess.run is invoked
+    monkeypatch.delenv("T2B_TG_NOTIFY", raising=False)
+    res2 = client.post("/api/contact", json=payload)
+    assert res2.status_code == 200
+    assert len(recorded_calls) == 1
+    assert any("tg_send.sh" in str(c) for c in recorded_calls[0])
 
 
 def test_contact_endpoint_rate_limiting(client):
