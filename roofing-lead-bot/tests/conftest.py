@@ -48,3 +48,16 @@ def client():
     app.config["TESTING"] = True
     with app.test_client() as c:
         yield c
+
+
+def ensure_contractor(contractor_id, role="contractor", email=None):
+    """Create a contractor row (session actor validation requires real accounts)
+    and return the id. Idempotent — safe to call before minting a test token."""
+    import state_store
+    conn = state_store._get_conn()
+    conn.execute(
+        "INSERT OR REPLACE INTO contractor_account (contractor_id, email, role) VALUES (?, ?, ?)",
+        (contractor_id, email or f"{contractor_id}@test.local", role),
+    )
+    conn.commit()
+    return contractor_id

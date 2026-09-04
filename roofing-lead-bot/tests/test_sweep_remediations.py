@@ -30,6 +30,9 @@ def test_c01_and_h01_cross_tenant_privacy_isolation(client):
             (bob_tenant, json.dumps({"name": "Bob Target", "phone": bob_phone, "email": "bob@target.com"}), bob_phone)
         )
 
+    from conftest import ensure_contractor
+    ensure_contractor(alice_tenant)
+    ensure_contractor(bob_tenant)
     alice_token = create_session_token({"contractor_id": alice_tenant, "email": "alice@test.com"})
     bob_token = create_session_token({"contractor_id": bob_tenant, "email": "bob@test.com"})
 
@@ -81,6 +84,8 @@ def test_h02_metrics_and_usage_tenant_scoped(client):
     # Unauthenticated /api/metrics -> 401
     assert client.get("/api/metrics").status_code == 401
 
+    from conftest import ensure_contractor
+    ensure_contractor("tenant_metrics_test")
     token = create_session_token({"contractor_id": "tenant_metrics_test", "email": "m@test.com"})
     res = client.get("/api/metrics", headers={"Authorization": f"Bearer {token}"})
     assert res.status_code == 200

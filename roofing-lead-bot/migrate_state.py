@@ -196,6 +196,14 @@ def migrate(db_path: str = None) -> None:
 
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_lead_phone_e164 ON lead(phone_e164) WHERE phone_e164 IS NOT NULL")
 
+        # R-01 (shannon 2026-09-04): role + session_epoch on contractor_account —
+        # role gates admin views; session_epoch revokes stateless tokens
+        cacct_cols = [r[1] for r in conn.execute("PRAGMA table_info(contractor_account)").fetchall()]
+        if "role" not in cacct_cols:
+            conn.execute("ALTER TABLE contractor_account ADD COLUMN role TEXT NOT NULL DEFAULT 'contractor'")
+        if "session_epoch" not in cacct_cols:
+            conn.execute("ALTER TABLE contractor_account ADD COLUMN session_epoch INTEGER NOT NULL DEFAULT 0")
+
         conn.execute(
             """CREATE TABLE IF NOT EXISTS conversation_turn (
                 turn_id TEXT PRIMARY KEY,

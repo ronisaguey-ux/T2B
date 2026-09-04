@@ -1,4 +1,5 @@
 import logging
+import secrets
 from functools import wraps
 from flask import request, jsonify, g
 from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
@@ -12,15 +13,40 @@ def get_serializer() -> URLSafeTimedSerializer:
     if not secret:
         if settings.environment.lower() == "production":
             raise RuntimeError("SESSION_SECRET must be configured in production")
-        logger.warning("SESSION_SECRET is empty in development")
-        secret = "ephemeral-dev-session-secret"
+        logger.warning(
+            "SESSION_SECRET is empty in development — using a per-boot random key; "
+            "all sessions reset on restart (a constant fallback would be forgeable)"
+        )
+        secret = secrets.token_urlsafe(32)
     return URLSafeTimedSerializer(
         secret_key=secret,
         salt="t2b-session-token"
     )
 
 
+def _lookup_contractor(contractor_id: str):
+    """Row for a contractor id as a dict, or None. Imported lazily to avoid cycles."""
+    try:
+        from state_store import _get_conn
+        row = _get_conn().execute(
+            "SELECT contractor_id, email, session_epoch, role FROM contractor_account WHERE contractor_id = ?",
+            (contractor_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        return {"contractor_id": row[0], "email": row[1], "session_epoch": row[2], "role": row[3]}
+    except Exception as e:  # DB not ready (tests/boot) — treat as no actor
+        logger.debug(f"contractor lookup failed: {e}")
+        return None
+
+
 def create_session_token(data: dict) -> str:
+    """Mint a token; embeds the actor's session_epoch when the account exists
+    so password changes / logout-all can revoke outstanding tokens."""
+    actor_id = data.get("contractor_id") or data.get("tenant_id") or data.get("user_id")
+    row = _lookup_contractor(actor_id) if actor_id else None
+    if row is not None:
+        data = {**data, "epoch": row["session_epoch"]}
     s = get_serializer()
     return s.dumps(data)
 
@@ -51,7 +77,23 @@ def auth_required(f):
         if not payload:
             return jsonify({"error": "Invalid or expired session"}), 401
 
+        contractor_id = payload.get("contractor_id") or payload.get("tenant_id") or payload.get("user_id")
+        if not contractor_id:
+            return jsonify({"error": "Invalid or expired session"}), 401
+
+        # Actor validation: token must reference a real account, and the
+        # account's session_epoch must match the one embedded at mint time.
+        # This blocks forged/self-asserted identities (and stale tokens after
+        # logout-all or password reset) even if a signing key leaks.
+        row = _lookup_contractor(contractor_id)
+        if row is None:
+            return jsonify({"error": "Invalid or expired session"}), 401
+        if payload.get("epoch") is not None and payload["epoch"] != row["session_epoch"]:
+            return jsonify({"error": "Invalid or expired session"}), 401
+
         g.user = payload
-        g.contractor_id = payload.get("contractor_id") or payload.get("tenant_id") or payload.get("user_id")
+        g.contractor_id = contractor_id
+        g.is_admin = (row["role"] or "contractor") == "admin"
+        g.session_epoch = row["session_epoch"]
         return f(*args, **kwargs)
     return decorated

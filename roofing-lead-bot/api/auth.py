@@ -3,7 +3,7 @@ import re
 import uuid
 from flask import Blueprint, request, jsonify, make_response, g
 from security.passwords import hash_password, verify_password
-from security.sessions import create_session_token, auth_required
+from security.sessions import create_session_token, verify_session_token, auth_required
 from security.otp import request_otp, verify_otp
 from security.csrf import set_csrf_cookie, CSRF_COOKIE
 from state_store import _get_conn
@@ -82,7 +82,8 @@ def register():
             )
     except Exception as e:
         logger.warning(f"Registration conflict for {email}: {e}")
-        return jsonify({"error": "An account with this email already exists"}), 409
+        # 400 + generic body: must not reveal whether the email is registered
+        return jsonify({"error": "Registration could not be completed. Check your details and try again."}), 400
 
     from free_tier import TrialManager
     TrialManager.grant_trial(contractor_id)
@@ -307,6 +308,29 @@ def api_verify_otp():
 
 @auth_bp.route("/auth/logout", methods=["POST"])
 def logout():
+    # Bump the caller's session_epoch so ALL of their outstanding tokens
+    # (stateless, 7-day TTL) become invalid — real revocation instead of
+    # just deleting the browser cookie.
+    token = None
+    auth_header = request.headers.get("Authorization", "")
+    if auth_header.startswith("Bearer "):
+        token = auth_header.split(" ", 1)[1].strip()
+    elif "t2b_session" in request.cookies:
+        token = request.cookies.get("t2b_session")
+    if token:
+        payload = verify_session_token(token)
+        if payload:
+            cid = payload.get("contractor_id") or payload.get("tenant_id") or payload.get("user_id")
+            if cid:
+                try:
+                    conn = _get_conn()
+                    conn.execute(
+                        "UPDATE contractor_account SET session_epoch = session_epoch + 1 WHERE contractor_id = ?",
+                        (cid,)
+                    )
+                    conn.commit()
+                except Exception as e:
+                    logger.warning(f"Logout session_epoch bump failed for {cid}: {e}")
     resp = make_response(jsonify({"success": True, "message": "Logged out successfully"}), 200)
     resp.delete_cookie("t2b_session")
     resp.delete_cookie(CSRF_COOKIE)

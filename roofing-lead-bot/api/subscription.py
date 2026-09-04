@@ -9,7 +9,7 @@ subscription_bp = Blueprint("subscription", __name__)
 @subscription_bp.route("/subscription", methods=["GET"])
 @auth_required
 def get_subscription():
-    contractor_id = g.contractor_id or "demo_contractor_1"
+    contractor_id = g.contractor_id
     sub = SubscriptionManager.get_subscription(contractor_id)
     
     conn = _get_conn()

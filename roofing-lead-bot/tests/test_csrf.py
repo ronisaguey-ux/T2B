@@ -14,6 +14,8 @@ def test_csrf_token_issuance_and_validation():
 
 
 def test_csrf_protection_with_session_cookie(client):
+    from conftest import ensure_contractor
+    ensure_contractor("test_csrf_contractor")
     token = create_session_token({
         "contractor_id": "test_csrf_contractor",
         "email": "csrf@test.com"
@@ -46,6 +48,8 @@ def test_csrf_protection_with_session_cookie(client):
 
 
 def test_csrf_protection_bearer_auth_exempt(client):
+    from conftest import ensure_contractor
+    ensure_contractor("test_csrf_contractor")
     token = create_session_token({
         "contractor_id": "test_csrf_contractor",
         "email": "csrf@test.com"

@@ -41,11 +41,16 @@ def cmd_migrate(args):
 
 
 def cmd_seed(args):
-    """Seed demo accounts, pricing tiers, and sample leads."""
+    """Seed demo accounts, pricing tiers, and sample leads (development only)."""
     import sqlite3
     import json
+    from config import settings
     from state_store import _get_conn
     from security.passwords import hash_password
+
+    if settings.environment.lower() != "development":
+        logger.warning("Seed skipped: demo credentials are development-only (ENVIRONMENT=%s)", settings.environment)
+        return
 
     logger.info("Seeding demo contractor account and leads...")
     conn = _get_conn()

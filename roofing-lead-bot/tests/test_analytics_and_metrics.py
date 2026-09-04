@@ -51,6 +51,8 @@ def test_api_metrics_m1_m12_and_funnel(client):
     # Unauthenticated -> 401
     assert client.get("/api/metrics").status_code == 401
 
+    from conftest import ensure_contractor
+    ensure_contractor("tenant_1")
     token = create_session_token({"contractor_id": "tenant_1", "email": "t1@test.com"})
     res = client.get("/api/metrics", headers={"Authorization": f"Bearer {token}"})
     assert res.status_code == 200

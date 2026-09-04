@@ -3,17 +3,33 @@ import hashlib
 import json
 import logging
 import secrets
+import threading
 import time
 import uuid
 from datetime import datetime
 from flask import Blueprint, request, jsonify, g
 import phonenumbers
 from phonenumbers import PhoneNumberFormat
+from rate_limiter import TokenBucketRateLimiter
 from state_store import _get_conn, is_opted_out
 from security.sessions import auth_required
 
 logger = logging.getLogger("api.consent")
 consent_bp = Blueprint("consent", __name__)
+
+# 10 consent submissions per hour per IP (public form — bounds cross-tenant marking)
+CAPACITY = 10
+FILL_RATE = 10.0 / 3600.0
+
+_limiters = {}
+_limiters_lock = threading.Lock()
+
+
+def _get_limiter(ip: str) -> TokenBucketRateLimiter:
+    with _limiters_lock:
+        if ip not in _limiters:
+            _limiters[ip] = TokenBucketRateLimiter(capacity=CAPACITY, fill_rate=FILL_RATE)
+        return _limiters[ip]
 
 
 @consent_bp.route("/consent", methods=["POST"])
@@ -29,6 +45,12 @@ def capture_consent():
             "error": "Consent checkbox must be checked to receive SMS messages",
             "missing_element": "checkbox"
         }), 400
+
+    ip = request.remote_addr or "127.0.0.1"
+    limiter = _get_limiter(ip)
+    if not limiter.consume(1):
+        logger.warning(f"Consent rate limit exceeded for IP: {ip}")
+        return jsonify({"error": "Too many consent submissions. Please try again later."}), 429
 
     phone_val = data.get("phone")
     if not isinstance(phone_val, str) or not phone_val.strip():
@@ -71,17 +93,21 @@ def capture_consent():
             "VALUES (?, ?, ?, ?, ?, ?)",
             (consent_id, e164_phone, copy_hash, now, client_ip, user_agent)
         )
-        caller_tenant = getattr(g, "contractor_id", None) or data.get("tenant_id")
+        # Only an authenticated caller may scope by tenant; the public form must
+        # NOT trust a client-supplied tenant_id (cross-tenant write). Consent is
+        # a per-phone compliance record: mark matching leads' FIRST consent only
+        # (consent_at IS NULL) so an existing consent can never be overwritten.
+        caller_tenant = getattr(g, "contractor_id", None)
         if caller_tenant and isinstance(caller_tenant, str):
             conn.execute(
                 "UPDATE lead SET consent_at = ?, consent_source = 'web_form' "
-                "WHERE (json_extract(lead_data, '$.phone') = ? OR phone_e164 = ? OR lead_id = ?) AND tenant_id = ?",
+                "WHERE (json_extract(lead_data, '$.phone') = ? OR phone_e164 = ? OR lead_id = ?) AND tenant_id = ? AND consent_at IS NULL",
                 (now, e164_phone, e164_phone, e164_phone, caller_tenant)
             )
         else:
             conn.execute(
                 "UPDATE lead SET consent_at = ?, consent_source = 'web_form' "
-                "WHERE json_extract(lead_data, '$.phone') = ? OR phone_e164 = ? OR lead_id = ?",
+                "WHERE (json_extract(lead_data, '$.phone') = ? OR phone_e164 = ? OR lead_id = ?) AND consent_at IS NULL",
                 (now, e164_phone, e164_phone, e164_phone)
             )
 

@@ -1,9 +1,12 @@
 import hmac
+import logging
 import secrets
 import time
 from functools import wraps
 from flask import request, jsonify, make_response
 from config import settings
+
+logger = logging.getLogger("security.csrf")
 
 CSRF_COOKIE = "t2b_csrf"
 CSRF_TTL_SECONDS = 28800  # 8 hours
@@ -14,8 +17,11 @@ def _get_secret() -> str:
     if not secret:
         if settings.environment.lower() == "production":
             raise RuntimeError("CSRF_SECRET must be configured in production")
-        logger.warning("CSRF_SECRET is empty in development")
-        secret = "ephemeral-dev-csrf-secret"
+        logger.warning(
+            "CSRF_SECRET is empty in development — using a per-boot random key; "
+            "csrf tokens reset on restart (a constant fallback would be forgeable)"
+        )
+        secret = secrets.token_urlsafe(32)
     return secret
 
 
