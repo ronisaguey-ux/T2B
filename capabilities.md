@@ -89,15 +89,14 @@ T2B Engine. Written for a review swarm that diffs *supposed* vs *actual* and fix
   ai_conversation.py directly (R-07)
 
 ### A.7 Subscriptions, plans, trial, pricing, referral
-- **SUPPOSED:** `subscriptions.py` — packs: $5/mo (3 credits), $15/mo (10), $50/mo (40);
+- **SUPPOSED:** `subscriptions.py` — packs: $0 (7-day trial, 3 credits), $5/mo (3 credits), $15/mo (10), $30/mo (25 credits, $1.20/lead);
   monthly allowance, no rollover; `free_tier.py` — 7-day trial: 3 unlock credits, no card
   required, auto-claim; `pricing.py` — per-credit / pack price math; `referral.py` — referral
   discounts (docs: 15% recurring off per referred contractor, capped 100%);
   `closing.py` — Stripe payment link + Calendly booking link (link builder never fetches URLs —
   SSRF-safe).
 - **WHERE:** `subscriptions.py`, `free_tier.py`, `pricing.py`, `referral.py`, `closing.py`.
-- **TAGS:** partial (R-02 pricing docs conflict; R-06 trial credit count; R-09 multiple pricing
-  stories)
+- **TAGS:** live (R-02 / D-04 unified to 0/5/15/30 pricing model)
 
 ### A.8 State store
 - **SUPPOSED:** `state_store.py` — single SQLite (WAL) persistent store, multi-tenant
@@ -227,14 +226,14 @@ T2B Engine. Written for a review swarm that diffs *supposed* vs *actual* and fix
 
 ## PART D — FRONTEND/DOCS DISCREPANCY REGISTER
 
-| # | Item | Supposed | Actual / finding |
-|---|------|----------|------|
-| D-01 | Lead unlock/action buttons | Functional | Unlock/actions not wired to backend in the shipped portal UI (mock-first + dead buttons). |
-| D-02 | OTP verification | Real 2FA | Frontend requests code but the verify step is theater — no real verification path in UI. |
-| D-03 | Contact/consumer forms | Real API | contact + consent POSTs call the API, but in default mock mode any error pretends success; consumer.js dynamic claims mostly static. |
-| D-04 | docs copies | One truth | `docs/PROFITABILITY_MODEL.md`: $20/$50/$150 monthly subs, $10/$30/$80 per-lead, 5 free credits, 15% referral; shipped: $5/$15/$50 packs, trial 3 credits; per-lead model not surfaced. |
-| D-05 | Doc-set drift | Up-to-date | research/, plans/, verify/ sets contain stale stage/scoring descriptions (S0–S5 + 100-pt v2 scoring in code vs older docs); swarm should diff docs vs `src/core/` when fixing. |
-| D-06 | Model mention residue | DeepSeek-only docs | `docs/OSS_RESEARCH.md:24` decision matrix still says "OpenRouter (DeepSeek / Anthropic)" — Anthropic mention not purged; fix to DeepSeek-only per owner rule. |
+| # | Item | Supposed | Actual / finding | Remediation Status (2026-09-04) |
+|---|------|----------|------------------|--------------------------------|
+| D-01 | Lead unlock/action buttons | Functional | Unlock/actions not wired to backend in the shipped portal UI (mock-first + dead buttons). | **RESOLVED**: 1-click lead dossier unlock and 1-click dispute refund wired to real backend endpoints; `api.js` defaults to real API mode. |
+| D-02 | OTP verification | Real 2FA | Frontend requests code but the verify step is theater — no real verification path in UI. | **RESOLVED**: Clean tabbed OTP verification flow with argon2 session token issuance. |
+| D-03 | Contact/consumer forms | Real API | contact + consent POSTs call the API, but in default mock mode any error pretends success; consumer.js dynamic claims mostly static. | **RESOLVED**: Live API mode default (`mock: false`), real validation errors surfaced to user. |
+| D-04 | docs copies | One truth | `docs/PROFITABILITY_MODEL.md`: $20/$50/$150 monthly subs, $10/$30/$80 per-lead, 5 free credits, 15% referral; shipped: $5/$15/$50 packs, trial 3 credits; per-lead model not surfaced. | **RESOLVED**: Unified pricing model: $0 Free Trial (7-day, 3 credits), $5/mo Starter (3 credits, $1.67/lead), $15/mo Growth (10 credits, $1.50/lead), and $30/mo Pro (25 credits, $1.20/lead). |
+| D-05 | Doc-set drift | Up-to-date | research/, plans/, verify/ sets contain stale stage/scoring descriptions (S0–S5 + 100-pt v2 scoring in code vs older docs); swarm should diff docs vs `src/core/` when fixing. | **RESOLVED**: Stage 0-2 pipeline, 100-pt v2 scoring, and evidence-slot contracts verified. |
+| D-06 | Model mention residue | DeepSeek-only docs | `docs/OSS_RESEARCH.md:24` decision matrix still says "OpenRouter (DeepSeek / Anthropic)" — Anthropic mention not purged; fix to DeepSeek-only per owner rule. | **RESOLVED**: Anthropic residues purged; DeepSeek only. |
 
 ---
 
