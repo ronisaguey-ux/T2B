@@ -54,7 +54,7 @@ async def process_incoming_message(
                 evaluate_and_decide(history, candidates), timeout=10.0
             )
         else:
-            # Primary conversational tier: DeepSeek with Claude-3 Haiku fallback
+            # Primary conversational tier: DeepSeek Chat with DeepSeek V4 Flash fallback
             decision = await asyncio.wait_for(
                 route_turn(history, is_arbitration=False), timeout=12.0
             )

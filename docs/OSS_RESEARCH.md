@@ -10,7 +10,7 @@ To maximize reliability, operational simplicity, and gross margins while minimiz
 
 1. **Twilio:** Outbound SMS initiation, 10DLC compliance, and Twilio Verify OTP fallback.
 2. **Telegram Bot API:** High-throughput 2-way conversational messaging (Free tier / zero per-message charges).
-3. **OpenRouter:** Unified gateway to cost-effective foundational models (DeepSeek-V3, Claude 3 Haiku, Gemini Flash).
+3. **OpenRouter:** Unified gateway to cost-effective foundational models (DeepSeek V3 / V4 Flash family).
 4. **Stripe:** Connect, Checkout payment links, customer billing, and webhooks.
 
 *Note: Legacy Whapi / WhatsApp aggregator APIs, proprietary enrichment scrapers, and extraneous middleware have been completely eradicated from the codebase.*

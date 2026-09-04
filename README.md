@@ -24,7 +24,7 @@ T2B Engine is a high-margin autonomous qualification and sales engagement engine
                                                 v
                                     +-----------+-----------+
                                     |   LLM Router (Multi)  |
-                                    | DeepSeek / Claude-3   |
+                                    | DeepSeek / V4 Flash  |
                                     +-----------+-----------+
                                                 |
                                                 v
@@ -46,7 +46,7 @@ T2B Engine is a high-margin autonomous qualification and sales engagement engine
 
 - **Unified Channel Architecture:** Abstract `ChannelAdapter` with concrete implementations for `SmsAdapter` (Twilio with SHA-1 HMAC verification) and `TelegramAdapter` (Telegram Bot API with constant-time secret token validation).
 - **Zero-Fee Channel Upgrade:** Generates cryptographically secure Telegram deep links (`https://t.me/<bot>?start=<lead_token>`). When leads tap the link, their conversation channel is atomically upgraded to Telegram, cutting per-turn SMS costs to $0.00.
-- **Cost-Optimized LLM Router:** Clamped multi-tier inference routing (`deepseek/deepseek-chat` primary at $0.14/1M tokens, `anthropic/claude-3-haiku` fallback at 350-token limits). Multi-candidate arbitration is strictly reserved for high-value deposit/booking turns.
+- **Cost-Optimized LLM Router:** Clamped multi-tier inference routing (`deepseek/deepseek-chat` primary, `deepseek/deepseek-v4-flash-vision-exp` fallback at 350-token limits). Multi-candidate arbitration is strictly reserved for high-value deposit/booking turns.
 - **Single Embedded State Store:** SQLite 3 with Write-Ahead Logging (`PRAGMA journal_mode=WAL`), busy timeout (5,000ms), and automated background checkpointing. Zero cloud database fees or external daemon requirements.
 - **Cryptographic Security Suite:**
   - Password hashing: Argon2id (`argon2-cffi`).
