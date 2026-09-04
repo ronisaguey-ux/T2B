@@ -40,10 +40,10 @@ def test_pricing_tiers_enum_and_constants():
     assert set(PRICING_TIERS.keys()) == {"trial", "starter", "growth", "pro"}
     assert credits_for_plan("starter") == 3
     assert credits_for_plan("growth") == 10
-    assert credits_for_plan("pro") == 40
+    assert credits_for_plan("pro") == 25
     assert price_for_plan("starter") == 500
     assert price_for_plan("growth") == 1500
-    assert price_for_plan("pro") == 5000
+    assert price_for_plan("pro") == 3000
     assert calculate_dispute_refund("wrong_number")["refund_credits"] == 1
 
 
@@ -90,7 +90,7 @@ def test_pending_downgrade_applies_only_at_renewal(clean_tenant):
     SubscriptionManager.create_subscription(clean_tenant, "pro")
     status = SubscriptionManager.get_subscription_status(clean_tenant)
     assert status["tier"] == "pro"
-    assert status["credits"] == 40
+    assert status["credits"] == 25
 
     # Request downgrade to growth
     downgrade = SubscriptionManager.apply_downgrade(clean_tenant, "growth")

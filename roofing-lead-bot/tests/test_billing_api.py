@@ -47,8 +47,8 @@ def test_api_config_endpoint(client):
     assert plans["growth"]["popular"] is True
 
     assert "pro" in plans
-    assert plans["pro"]["price"] == 50
-    assert plans["pro"]["credits"] == 40
+    assert plans["pro"]["price"] == 30
+    assert plans["pro"]["credits"] == 25
 
     assert "trial" in data
     assert data["trial"]["days"] == 7

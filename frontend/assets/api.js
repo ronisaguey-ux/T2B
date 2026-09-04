@@ -4,7 +4,7 @@
  */
 
 const API_CONFIG = {
-  mock: new URLSearchParams(window.location.search).get('mock') !== '0',
+  mock: new URLSearchParams(window.location.search).get('mock') === '1',
   latency: [300, 900]
 };
 
@@ -33,7 +33,7 @@ async function api(path, options = {}) {
       plans: [
         { id: 'starter', name: 'Starter', price: 5, credits: 3, per_lead: 1.67 },
         { id: 'growth', name: 'Growth', price: 15, credits: 10, per_lead: 1.50, popular: true },
-        { id: 'pro', name: 'Pro', price: 50, credits: 40, per_lead: 1.25 }
+        { id: 'pro', name: 'Pro', price: 30, credits: 25, per_lead: 1.20 }
       ],
       trial: { days: 7, credits: 3, card_required: false },
       variant: 'A'

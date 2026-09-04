@@ -9,8 +9,8 @@ def test_pricing_tiers_structure():
     assert PRICING_TIERS["starter"].credits == 3
     assert PRICING_TIERS["growth"].monthly_price_cents == 1500
     assert PRICING_TIERS["growth"].credits == 10
-    assert PRICING_TIERS["pro"].monthly_price_cents == 5000
-    assert PRICING_TIERS["pro"].credits == 40
+    assert PRICING_TIERS["pro"].monthly_price_cents == 3000
+    assert PRICING_TIERS["pro"].credits == 25
 
 
 def test_pricing_plans_api():

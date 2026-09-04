@@ -10,30 +10,15 @@ subscription_bp = Blueprint("subscription", __name__)
 @auth_required
 def get_subscription():
     contractor_id = g.contractor_id
-    sub = SubscriptionManager.get_subscription(contractor_id)
+    sub = SubscriptionManager.get_subscription_status(contractor_id)
     
-    conn = _get_conn()
-    row = conn.execute("SELECT credit_balance FROM contractor_account WHERE contractor_id = ?", (contractor_id,)).fetchone()
-    credits = row[0] if row else 0
-
-    if not sub:
-        return jsonify({
-            "tenant_id": contractor_id,
-            "tier": "free",
-            "status": "active",
-            "monthly_limit": 5,
-            "monthly_used": 0,
-            "credits_remaining": credits,
-            "renewal_date": None,
-        }), 200
-
     return jsonify({
         "tenant_id": contractor_id,
-        "subscription_id": sub.get("subscription_id"),
-        "tier": sub.get("tier"),
-        "status": sub.get("status"),
-        "monthly_limit": sub.get("monthly_limit"),
-        "monthly_used": sub.get("monthly_used"),
-        "credits_remaining": credits,
+        "tier": sub.get("tier", "trial"),
+        "status": "active",
+        "monthly_limit": sub.get("monthly_limit", 3),
+        "monthly_used": sub.get("monthly_used", 0),
+        "credits_remaining": sub.get("credits", 0),
         "renewal_date": sub.get("renewal_date"),
+        "pending_downgrade": sub.get("pending_downgrade"),
     }), 200

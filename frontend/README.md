@@ -9,7 +9,7 @@ The production frontend for T2B Engine is built strictly with zero build step de
 | Page | URL Path | Description |
 |------|----------|-------------|
 | `index.html` | `/` or `/index.html` | Landing page with value proposition, conversion funnel visualizer, live demo preview |
-| `pricing.html` | `/pricing.html` | Transparent tier ladder ($5 Starter, $15 Growth, $50 Pro) + 7-day trial (3 credits) |
+| `pricing.html` | `/pricing.html` | Transparent tier ladder ($5 Starter, $15 Growth, $30 Pro) + 7-day trial (3 credits) |
 | `login.html` | `/login` or `/login.html` | Contractor authentication (Argon2id + SMS OTP verification) |
 | `register.html` | `/register` or `/register.html` | Account registration with password strength & double-submit CSRF |
 | `portal.html` | `/portal` or `/app` | Live contractor pipeline: masked leads, 1-click unlock, credit balance, usage stats |
