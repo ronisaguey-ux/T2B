@@ -66,9 +66,9 @@ PRICING_TIERS: Dict[str, PricingPlan] = {
     "pro": PricingPlan(
         id="pro",
         name="Pro",
-        monthly_price_cents=5000,    # $50.00
-        credits=40,
-        per_lead_usd=1.25,
+        monthly_price_cents=3000,    # $30.00
+        credits=25,
+        per_lead_usd=1.20,
         popular=False,
         card_required=True,
     ),
