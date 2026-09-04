@@ -329,7 +329,7 @@ Baseline snapshot: first run with the shipped pipeline → `baseline.json` in th
 |---|---|---|---|---|
 | T0 | `openai/gpt-4o-mini` (current; swap `deepseek/deepseek-chat` via env `T2B_TIER0`) | classify + extraction + ack draft | ~0.5–1.5 s | ~$0.0002–0.0005 |
 | T1 | `deepseek/deepseek-chat` (or `qwen/qwen3.5-flash` / local `ollama` Llama/Qwen if present) | escalation: low-conf re-classify, repair, negotiation replies | ~1–3 s | ~$0.0005–0.002 |
-| T2 | `anthropic/claude-sonnet` (T2 = feature-flagged) | arbitration (buy/schedule) judge+candidate selection, price-math turns | ~2–4 s | ~$0.01+ |
+| T2 | `deepseek/deepseek-v4-flash-vision-exp` (T2 = feature-flagged) | arbitration (buy/schedule) judge+candidate selection, price-math turns | ~2–4 s | ~$0.01+ |
 
 Escalation triggers (mostly heuristic, < 1 ms pre-checks — research: LLM-based routers cost 200–500 ms, use them only offline for tuning):
 1. classification conf < 0.70, 2. two intents within 0.15 of each other, 3. `injected_content`/security flag, 4. arbitration keywords (`buy|deposit|schedule|contract|payment|book` — already in `orchestrator.py`), 5. tenant tier = premium (config flag), 6. repair loop failed once.

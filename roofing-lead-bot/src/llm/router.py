@@ -10,8 +10,8 @@ logger = logging.getLogger("llm_router")
 # Tier Models: Cost-effective tiering for maximum gross margin
 TIER_MODELS = {
     "conversational": "deepseek/deepseek-chat",
-    "fallback": "anthropic/claude-3-haiku",
-    "vision": "google/gemini-2.0-flash-001",
+    "fallback": "deepseek/deepseek-v4-flash-vision-exp",
+    "vision": "deepseek/deepseek-v4-flash-vision-exp",
 }
 
 TOKEN_CLAMPS = {
@@ -21,8 +21,8 @@ TOKEN_CLAMPS = {
 }
 
 CANDIDATE_MODELS = [
-    "openai/gpt-4o-mini",
-    "anthropic/claude-3-haiku",
+    "deepseek/deepseek-chat",
+    "deepseek/deepseek-v4-flash-vision-exp",
 ]
 
 EVALUATOR_MODEL = "deepseek/deepseek-chat"
@@ -58,9 +58,9 @@ async def route_turn(
     is_arbitration: bool = False,
 ) -> dict:
     """Route LLM turns through cost tiers:
-    1. Vision tier for images (gemini-2.0-flash)
+    1. Vision tier for images (deepseek-v4-flash-vision-exp, image-capable)
     2. Candidate + evaluation for high-value arbitration turns
-    3. Conversational tier (deepseek) with Claude-3 Haiku fallback
+    3. Conversational tier (deepseek-chat) with DeepSeek V4 Flash fallback
     """
     if has_image:
         model = TIER_MODELS["vision"]
@@ -83,7 +83,7 @@ async def route_turn(
         return json.loads(content)
     except Exception as e:
         logger.warning(f"Primary tier {TIER_MODELS['conversational']} failed: {e}. Trying fallback.")
-        # Fallback tier: Claude 3 Haiku
+        # Fallback tier: DeepSeek V4 Flash (vision-capable)
         res = await call_openrouter(
             TIER_MODELS["fallback"],
             messages,

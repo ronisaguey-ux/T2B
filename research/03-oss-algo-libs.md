@@ -1,7 +1,7 @@
 # OSS Libraries + Small Models to Upgrade the Lead Algorithm
 
 **Research date:** 2026-09-02 · **Scope:** Python, Flask/SQLite stack at `roofing-lead-bot/` · **Agent:** research #4
-**Context read:** `ai_conversation.py` (OpenRouter gpt-4o-mini, JSON intent), `lead_enrichment.py` (Findymail + TTLCache), `src/llm/router.py` (DeepSeek/Claude-Haiku + token clamps), `ai_filter.py` (LLM JSON extraction w/ regex fallbacks), `state_store.py` (SQLite WAL: `user_state`, `lead` w/ `quality_score`, `outbound_messages`), `vertical s/roofing.py` (hueristic `score_lead`), `frontend/app/index.html` (lead table, `quality_score`, unlock = 1 credit).
+**Context read:** `ai_conversation.py` (OpenRouter gpt-4o-mini, JSON intent), `lead_enrichment.py` (Findymail + TTLCache), `src/llm/router.py` (DeepSeek V4 Flash + token clamps), `ai_filter.py` (LLM JSON extraction w/ regex fallbacks), `state_store.py` (SQLite WAL: `user_state`, `lead` w/ `quality_score`, `outbound_messages`), `vertical s/roofing.py` (hueristic `score_lead`), `frontend/app/index.html` (lead table, `quality_score`, unlock = 1 credit).
 
 All licenses/versions below were verified via web/GitHub search on 2026-09-02. Anything not verifiable is flagged explicitly.
 

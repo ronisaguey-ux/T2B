@@ -7,7 +7,7 @@
 
 ## 1. Executive Financial Summary
 
-T2B Engine transforms expensive, leaky lead generation funnels into high-margin autonomous qualification pipelines. By shifting communication from high-cost messaging aggregators to **Twilio SMS (low initial cost) + Telegram Bot API (zero per-message fee)**, and clamping LLM generation via **DeepSeek-V3 / Claude 3 Haiku tiering (350 token cap)**, T2B Engine achieves a **> 85% blended gross margin** across all lead quality tiers.
+T2B Engine transforms expensive, leaky lead generation funnels into high-margin autonomous qualification pipelines. By shifting communication from high-cost messaging aggregators to **Twilio SMS (low initial cost) + Telegram Bot API (zero per-message fee)**, and clamping LLM generation via **DeepSeek V3 / V4 Flash tiering (350 token cap)**, T2B Engine achieves a **> 85% blended gross margin** across all lead quality tiers.
 
 ```
 +-------------------+----------------+---------------+-----------------+------------------+

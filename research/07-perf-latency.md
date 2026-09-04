@@ -207,8 +207,8 @@ Issues:
   short TTL would cut tokens + latency for repeats.
 - `ai_conversation.py:154` hardcodes `openai/gpt-4o-mini` on the hot path while the
   (dead) router (`src/llm/router.py:11-15`) already defines a cheaper tier —
-  `deepseek/deepseek-chat` conversational + `claude-3-haiku` fallback, clamped to 350
-  tokens. DeepSeek-Chat on OpenRouter is typically 1-2 s vs 2-4 s for gpt-4o-mini and
+  `deepseek/deepseek-chat` conversational + `deepseek/deepseek-v4-flash-vision-exp`
+  fallback, clamped to 350 tokens. DeepSeek-Chat on OpenRouter is typically 1-2 s vs 2-4 s for gpt-4o-mini and
   ~90% cheaper per token.
 
 ---
