@@ -10,7 +10,7 @@ usage_bp = Blueprint("usage", __name__)
 @usage_bp.route("/usage", methods=["GET"])
 @auth_required
 def get_usage():
-    contractor_id = g.contractor_id or "demo_contractor_1"
+    contractor_id = g.contractor_id
     budget_state = get_user_state(f"budget:{contractor_id}")
     today = TenantBudgetManager._get_today_key()
     today_usage = budget_state.get(today, {})

@@ -224,6 +224,8 @@ def test_api_steps_funnel_endpoint(monkeypatch):
     from app import app
     app.config["TESTING"] = True
 
+    from conftest import ensure_contractor
+    ensure_contractor("test_contractor_1")
     token = create_session_token({"contractor_id": "test_contractor_1", "email": "test@t2b.local"})
 
     with app.test_client() as c:

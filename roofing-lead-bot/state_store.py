@@ -497,9 +497,17 @@ def _ensure_tenant_tables(conn: sqlite3.Connection = None) -> None:
         "  phone TEXT,"
         "  business_name TEXT,"
         "  credit_balance INTEGER DEFAULT 3,"
+        "  role TEXT NOT NULL DEFAULT 'contractor',"
+        "  session_epoch INTEGER NOT NULL DEFAULT 0,"
         "  created_at TEXT DEFAULT (datetime('now'))"
         ")"
     )
+
+    cacct_cols = [r[1] for r in conn.execute("PRAGMA table_info(contractor_account)").fetchall()]
+    if "role" not in cacct_cols:
+        conn.execute("ALTER TABLE contractor_account ADD COLUMN role TEXT NOT NULL DEFAULT 'contractor'")
+    if "session_epoch" not in cacct_cols:
+        conn.execute("ALTER TABLE contractor_account ADD COLUMN session_epoch INTEGER NOT NULL DEFAULT 0")
 
     lead_cols = [r[1] for r in conn.execute("PRAGMA table_info(lead)").fetchall()]
     if "is_unlocked" not in lead_cols:

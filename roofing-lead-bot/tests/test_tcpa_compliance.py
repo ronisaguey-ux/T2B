@@ -93,6 +93,8 @@ def test_privacy_api_lifecycle(client):
     conn.commit()
 
     from security.sessions import create_session_token
+    from conftest import ensure_contractor
+    ensure_contractor("tenant_1")
     token = create_session_token({"contractor_id": "tenant_1", "tenant_id": "tenant_1"})
     client.set_cookie("t2b_session", token)
 

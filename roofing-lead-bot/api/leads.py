@@ -89,7 +89,7 @@ def format_lead_payload(row, is_unlocked_bool: bool) -> dict:
 @leads_bp.route("/leads", methods=["GET"])
 @auth_required
 def list_leads():
-    contractor_id = g.contractor_id or "demo_contractor_1"
+    contractor_id = g.contractor_id
     status_filter = request.args.get("status")
     search_query = request.args.get("q", "").lower()
 
@@ -121,7 +121,7 @@ def list_leads():
 @leads_bp.route("/leads/<lead_id>", methods=["GET"])
 @auth_required
 def get_lead(lead_id: str):
-    contractor_id = g.contractor_id or "demo_contractor_1"
+    contractor_id = g.contractor_id
     conn = _get_conn()
     row = conn.execute(
         """SELECT lead_id, tenant_id, vertical, lead_data, quality_score, status, price_tier, created_at, is_unlocked 
@@ -141,7 +141,7 @@ def get_lead(lead_id: str):
 @csrf_protect
 def unlock_lead(lead_id: str):
     """Server-side Paywall: Atomically deduct credits and flip is_unlocked."""
-    contractor_id = g.contractor_id or "demo_contractor_1"
+    contractor_id = g.contractor_id
     credit_cost = 1
 
     conn = _get_conn()
@@ -223,7 +223,7 @@ def unlock_lead(lead_id: str):
 @auth_required
 @csrf_protect
 def lead_action(lead_id: str):
-    contractor_id = g.contractor_id or "demo_contractor_1"
+    contractor_id = g.contractor_id
     body = request.get_json(silent=True) or {}
     action = body.get("action", "").lower()
 
@@ -250,7 +250,7 @@ def lead_action(lead_id: str):
 @csrf_protect
 def lead_dispute(lead_id: str):
     """Dispute a bad lead (e.g. wrong number, disconnected, out of area) and auto-refund credit."""
-    contractor_id = g.contractor_id or "demo_contractor_1"
+    contractor_id = g.contractor_id
     body = request.get_json(silent=True) or {}
     reason = body.get("reason", "wrong_number").lower()
 
@@ -318,7 +318,7 @@ def lead_dispute(lead_id: str):
 def get_steps_funnel():
     """Return sequence step funnel analytics and leaderboard scoped to tenant."""
     contractor_id = g.contractor_id
-    is_admin = contractor_id in ("system_admin", "admin")
+    is_admin = g.is_admin
     conn = _get_conn()
     step_names = ["S0", "S1", "S2", "S3", "S4", "S5", "d45"]
     step_counts = {k: 0 for k in step_names}

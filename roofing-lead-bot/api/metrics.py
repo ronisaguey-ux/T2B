@@ -13,7 +13,7 @@ metrics_bp = Blueprint("metrics", __name__)
 def get_metrics():
     """Return M1-M12 analytics metrics and funnel scoped to authenticated tenant."""
     contractor_id = g.contractor_id
-    is_admin = contractor_id in ("system_admin", "admin")
+    is_admin = g.is_admin
     conn = _get_conn()
 
     # M1: Leads in past 30 days vs prior 30 days

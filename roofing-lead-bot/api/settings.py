@@ -10,7 +10,7 @@ settings_bp = Blueprint("settings", __name__)
 @settings_bp.route("/settings", methods=["GET"])
 @auth_required
 def get_settings():
-    contractor_id = g.contractor_id or "demo_contractor_1"
+    contractor_id = g.contractor_id
     conn = _get_conn()
     row = conn.execute(
         "SELECT email, phone, business_name FROM contractor_account WHERE contractor_id = ?",
@@ -35,7 +35,7 @@ def get_settings():
 @auth_required
 @csrf_protect
 def update_settings():
-    contractor_id = g.contractor_id or "demo_contractor_1"
+    contractor_id = g.contractor_id
     data = request.get_json(silent=True) or {}
     
     conn = _get_conn()
