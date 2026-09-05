@@ -12,82 +12,171 @@ from circuit_breaker import openrouter_breaker, deepseek_breaker, gemini_breaker
 
 logger = logging.getLogger("ai_conversation")
 
-# Module-level client: lazy-initialized, shared across app lifecycle
+# httpx.AsyncClient binds its connection pool to the event loop that creates
+# it, so the loop pool below keeps ONE client per loop. `_client` stays as the
+# test-injection / explicit-override handle: when set (e.g. a fake in tests),
+# every loop uses it instead of a loop-local client.
 _client: Optional[httpx.AsyncClient] = None
-_client_lock: Optional[asyncio.Lock] = None
+_loop_clients: Dict[Any, httpx.AsyncClient] = {}
+_loop_clients_guard = threading.Lock()
 
 _key_counter = 0
 _key_lock = threading.Lock()
 
 
-def _ensure_client_lock() -> asyncio.Lock:
-    """Create the asyncio lock on first use (must be called inside an event loop)."""
-    global _client_lock
-    if _client_lock is None:
-        _client_lock = asyncio.Lock()
-    return _client_lock
+def _new_http_client() -> httpx.AsyncClient:
+    """Build one loop-bound connection pool with the canonical timeout budget."""
+    return httpx.AsyncClient(
+        timeout=httpx.Timeout(20.0, connect=10.0, read=18.0),
+        limits=httpx.Limits(max_keepalive_connections=10, max_connections=50),
+        headers={
+            "HTTP-Referer": "https://t2b-engine.local",
+        },
+    )
 
 
 async def _get_client() -> httpx.AsyncClient:
-    """Return or create the shared httpx.AsyncClient with double-checked locking."""
-    global _client
-    if _client is None or getattr(_client, "is_closed", False):
-        lock = _ensure_client_lock()
-        async with lock:
-            if _client is None or getattr(_client, "is_closed", False):
-                _client = httpx.AsyncClient(
-                    timeout=httpx.Timeout(20.0, connect=10.0, read=18.0),
-                    limits=httpx.Limits(max_keepalive_connections=10, max_connections=50),
-                    headers={
-                        "HTTP-Referer": "https://t2b-engine.local",
-                    },
-                )
-    return _client
+    """Return a client bound to the CURRENT event loop (never cross-loop).
+
+    The builder is fully synchronous, so two coroutines on the same loop can
+    never both see a missing entry — no double-create race. Clients of closed
+    loops (e.g. asyncio.run callers) are pruned on the next access.
+    """
+    if _client is not None and not getattr(_client, "is_closed", False):
+        return _client
+    loop = asyncio.get_running_loop()
+    with _loop_clients_guard:
+        client = _loop_clients.get(loop)
+        if client is None or getattr(client, "is_closed", False):
+            client = _new_http_client()
+            _loop_clients[loop] = client
+        stale = [k for k in _loop_clients if k is not loop and k.is_closed()]
+        for k in stale:
+            del _loop_clients[k]
+    return client
 
 
-# Dedicated event loop for sync callers — ONE loop, ONE connection pool
-_async_loop: Optional[asyncio.AbstractEventLoop] = None
-_loop_thread: Optional[threading.Thread] = None
-_loop_ready: threading.Event = threading.Event()
+# Bounded pool of dedicated event loops for sync callers. ONE loop would put
+# every sync webhook/worker call on a single thread, and ANY blocking work
+# inside a coroutine (DNS resolution, sync sqlite, json repair) would stall ALL
+# concurrent requests — a slow 15-20s provider call cascades 25s timeouts onto
+# Flask worker threads. The pool spreads concurrent callers across N loops with
+# a per-loop timeslot guard so slow calls can never starve the whole pool.
+_LOOP_SLOTS = 8  # max concurrent LLM coroutines per loop (timeslot guard)
 
 
-def _start_loop() -> None:
-    """Run a dedicated asyncio event loop in a daemon thread."""
-    global _async_loop
-    _async_loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(_async_loop)
-    _loop_ready.set()
-    _async_loop.run_forever()
+def _pool_size() -> int:
+    """min(4, cpu_count), floored at 2 — at least 2 loops for failover.
+
+    4 loops x 8 slots = up to 32 concurrent LLM calls, well above the worker
+    drain batch (8) plus webhook bursts; capping at cpu_count avoids selector
+    thread oversubscription when a coroutine does CPU-bound sync parsing.
+    """
+    return max(2, min(4, os.cpu_count() or 2))
 
 
-def _get_or_start_loop() -> asyncio.AbstractEventLoop:
-    """Return the shared event loop, starting it if necessary."""
-    global _async_loop, _loop_thread
-    if (_async_loop is None or _async_loop.is_closed() or
-            (_loop_thread is not None and not _loop_thread.is_alive())):
-        _loop_ready.clear()
-        _loop_thread = threading.Thread(target=_start_loop, daemon=True)
-        _loop_thread.start()
-        if not _loop_ready.wait(timeout=5.0):
-            raise RuntimeError("Failed to start async event loop thread")
-        if _async_loop is None:
-            raise RuntimeError("Failed to start async event loop thread")
-    return _async_loop
+_pool: List["_LoopWorker"] = []
+_pool_lock = threading.Lock()
+_pool_next = 0  # round-robin dispatch cursor
+
+
+class _LoopWorker:
+    """One dedicated asyncio loop thread with a loop-bound slots semaphore."""
+
+    def __init__(self) -> None:
+        self.loop = asyncio.new_event_loop()
+        self.thread: Optional[threading.Thread] = None
+        self.ready = threading.Event()
+        self.sem: Optional[asyncio.Semaphore] = None  # created on-loop in _loop_main
+        self.dead = False
+
+
+def _loop_main(worker: "_LoopWorker") -> None:
+    """Run a worker loop forever; its semaphore is created here (loop-bound)."""
+    asyncio.set_event_loop(worker.loop)
+    worker.sem = asyncio.Semaphore(_LOOP_SLOTS)
+    worker.ready.set()
+    try:
+        worker.loop.run_forever()
+    finally:
+        worker.dead = True
+
+
+def _start_worker() -> "_LoopWorker":
+    """Start one loop thread and wait until its semaphore is live."""
+    worker = _LoopWorker()
+    worker.thread = threading.Thread(
+        target=_loop_main, args=(worker,), name="t2b-llm-loop", daemon=True
+    )
+    worker.thread.start()
+    if not worker.ready.wait(timeout=5.0):
+        raise RuntimeError("Failed to start async event loop thread")
+    if worker.sem is None:
+        raise RuntimeError("Failed to start async event loop thread")
+    return worker
+
+
+def _ensure_pool() -> List["_LoopWorker"]:
+    """Return the live pool, restarting dead loop threads if needed."""
+    global _pool
+    with _pool_lock:
+        healthy = lambda w: not w.dead and not w.loop.is_closed()  # noqa: E731
+        if len(_pool) != _pool_size() or not all(healthy(w) for w in _pool):
+            _pool = [_start_worker() for _ in range(_pool_size())]
+        return _pool
+
+
+def _dispatch_worker() -> "_LoopWorker":
+    """Round-robin hand-off so concurrent sync callers land on parallel loops."""
+    global _pool_next
+    workers = _ensure_pool()
+    with _pool_lock:
+        worker = workers[_pool_next % len(workers)]
+        _pool_next += 1
+    return worker
+
+
+async def _bounded(coro, sem: asyncio.Semaphore) -> Any:
+    """Timeslot guard: at most `sem` coroutines run per loop at once, others
+    queue FIFO — one loop full of slow calls cannot starve the whole pool."""
+    async with sem:
+        return await coro
+
+
+def _shutdown_worker(worker: "_LoopWorker") -> None:
+    """Close the worker's client on its own loop, then stop the loop."""
+    client = None
+    with _loop_clients_guard:
+        client = _loop_clients.pop(worker.loop, None)
+    if client is not None and not getattr(client, "is_closed", False):
+        async def _close_then_stop() -> None:
+            try:
+                await client.aclose()
+            except Exception:
+                pass
+            worker.loop.stop()
+
+        if worker.loop.is_running():
+            worker.loop.call_soon_threadsafe(
+                lambda: asyncio.ensure_future(_close_then_stop())
+            )
+    elif worker.loop.is_running():
+        worker.loop.call_soon_threadsafe(worker.loop.stop)
 
 
 def _stop_loop() -> None:
-    """Shutdown the dedicated event loop gracefully."""
-    global _async_loop
-    if _async_loop is not None and _async_loop.is_running():
-        _async_loop.call_soon_threadsafe(_async_loop.stop)
-    global _client
-    if _client is not None and not _client.is_closed:
+    """Shutdown the dedicated event loop pool gracefully (atexit / teardown)."""
+    global _pool
+    with _pool_lock:
+        workers, _pool = list(_pool), []
+    for worker in workers:
         try:
-            loop = asyncio.get_event_loop()
-            if loop.is_running():
-                asyncio.ensure_future(_client.aclose())
-            else:
-                loop.run_until_complete(_client.aclose())
+            _shutdown_worker(worker)
+        except RuntimeError:
+            pass  # loop already torn down during interpreter shutdown
+    if _client is not None and not getattr(_client, "is_closed", False):
+        try:
+            asyncio.run(_client.aclose())
         except Exception:
             pass
 
@@ -271,16 +360,21 @@ def generate_response_sync(
     media_type: str = "text",
 ) -> Dict[str, Any]:
     """Synchronous wrapper. Returns FULL dict {"response": ..., "intent": ..., "usage": ...}.
-    Uses a dedicated event loop thread so ALL sync calls share one connection pool.
+    Dispatches onto a bounded POOL of dedicated event loops (round-robin) so
+    concurrent sync callers get parallel loops instead of serializing on ONE
+    loop; a per-loop timeslot guard keeps slow calls from starving the pool.
     """
     history = []
     if context:
         history = [{"role": "user", "content": context}]
     try:
-        loop = _get_or_start_loop()
+        worker = _dispatch_worker()
         future = asyncio.run_coroutine_threadsafe(
-            generate_response(user_message, history, vertical, location, media_type=media_type),
-            loop,
+            _bounded(
+                generate_response(user_message, history, vertical, location, media_type=media_type),
+                worker.sem,
+            ),
+            worker.loop,
         )
         result = future.result(timeout=25)
         return result

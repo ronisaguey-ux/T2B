@@ -13,19 +13,399 @@ logger = logging.getLogger("state_store")
 DB_FILE = os.environ.get("T2B_DB_PATH", "user_state.db")
 _local = threading.local()
 
+
+def _env_int(name: str, default: int, minimum: int = 0) -> int:
+    """Read an env var as an int with clamping; missing/garbage values use `default`.
+    config.py mirrors these knobs as documented Settings fields."""
+    try:
+        return max(minimum, int(os.environ.get(name, str(default))))
+    except (TypeError, ValueError):
+        return default
+
+
+# WAL: auto-checkpoint pages threshold (SQLite default is 1000 pages) + periodic
+# thread TRUNCATE threshold in uncheckpointed WAL frames (perf review issues 7/10).
+WAL_AUTOCHECKPOINT_PAGES = _env_int("T2B_WAL_AUTOCHECKPOINT_PAGES", 4000)
+WAL_MAX_FRAMES = _env_int("T2B_WAL_MAX_FRAMES", 20000)
+# processed_events TTL purge (days) — amortized, runs off the checkpoint thread
+# (the thread's 300s cadence is the throttle; no extra timer state needed).
+PROCESSED_EVENTS_RETENTION_DAYS = max(1, _env_int("T2B_PROCESSED_EVENTS_RETENTION_DAYS", 30))
+# Subscription lookup cache TTL (seconds) — kills the per-'buy'-message JOIN.
+SUBSCRIPTION_CACHE_TTL = _env_int("T2B_SUBSCRIPTION_CACHE_TTL", 3600)
+
 # Background WAL checkpoint management
 _checkpoint_thread_started = False
 _checkpoint_lock = threading.Lock()
 
+# --- subscription cache (issue: JOIN per intent=="buy" message) ---
+_SUBSCRIPTION_CACHE: Dict[str, tuple] = {}  # lookup_key -> (contractor_id, tier, fetched_ts)
+_SUBSCRIPTION_CACHE_LOCK = threading.Lock()
+_SUBSCRIPTION_WRITE_RE = re.compile(
+    r"^\s*(INSERT|REPLACE|UPDATE|DELETE)\b[^;]*\b(subscription|contractor_account)\b",
+    re.IGNORECASE,
+)
+
+# --- dedup pre-filter (issue: rapidfuzz scan of every lead row in the window) ---
+# Matches plain INSERT...INTO lead (cols) VALUES forms so the wrapper connection can
+# auto-fill the persisted normalized_name columns on the write path.
+_LEAD_INSERT_COLS_RE = re.compile(
+    r"^\s*INSERT\s+(?:OR\s+\w+\s+)?INTO\s+lead\b\s*\(([^)]*)\)\s*VALUES\b",
+    re.IGNORECASE,
+)
+_dedup_backfill_done = False
+_dedup_backfill_lock = threading.Lock()
+
+# SQLite synchronous mode, resolved once per process (env / config, default NORMAL)
+_SQLITE_SYNC_MODE: Optional[str] = None
+_SQLITE_SYNC_MODE_LOCK = threading.Lock()
+
+
+class _CacheAwareConn(sqlite3.Connection):
+    """Connection subclass that:
+      1. auto-computes the dedup columns (normalized_name / normalized_last_name)
+         right after any INSERT INTO lead (...) VALUES ... statement — the lead
+         write path (main.py CSV/demo seed) is out of this module, so the insert
+         is observed here instead of in the caller;
+      2. invalidates the subscription lookup cache whenever a write statement
+         touches subscription / contractor_account — subscription changes land in
+         those tables (subscriptions.py), so a cached "buy" lookup never lingers.
+    Note: statements executed directly through conn.cursor() bypass this wrapper
+    (none in this codebase today); the TTL backstop covers that gap."""
+
+    def execute(self, sql, parameters=()):
+        sql_text = str(sql)
+        if _SUBSCRIPTION_WRITE_RE.match(sql_text):
+            _invalidate_subscription_cache()
+        cursor = super().execute(sql, parameters)
+        self._append_normalized_name_if_lead_insert(sql_text, parameters, cursor)
+        return cursor
+
+    def _append_normalized_name_if_lead_insert(self, sql_text: str, parameters, cursor) -> None:
+        """Persist the dedup normalization columns for newly inserted lead rows."""
+        m = _LEAD_INSERT_COLS_RE.match(sql_text)
+        if not m:
+            return
+        cols = [c.strip().strip('"[]`') for c in m.group(1).split(",")]
+        try:
+            col_idx = cols.index("lead_data")
+        except ValueError:
+            return
+        # Parameters bind positionally to the '?' placeholders in the VALUES
+        # clause; literals can sit between placeholders, so map the lead_data
+        # COLUMN to its placeholder ordinal, not to a raw column index.
+        param_idx = _value_placeholder_ordinal(sql_text, m.end(), col_idx)
+        if param_idx is None:
+            return
+        if not isinstance(parameters, (list, tuple)) or param_idx >= len(parameters):
+            return  # named-parameter form: placeholders are not positional
+        if not cursor.lastrowid:
+            return  # INSERT OR IGNORE conflicted — nothing to normalize
+        norm = _normalize_lead_name_for_dedup(parameters[param_idx])
+        if norm is None:
+            return
+        name_key, last_key = norm
+        try:
+            super().execute(
+                "UPDATE lead SET normalized_name = ?, normalized_last_name = ? "
+                "WHERE rowid = ? AND normalized_name IS NULL",
+                (name_key, last_key, cursor.lastrowid),
+            )
+        except Exception:
+            logger.debug("Failed to backfill normalized_name on lead insert", exc_info=True)
+
+
+def _value_placeholder_ordinal(sql_text: str, values_start: int, col_idx: int) -> Optional[int]:
+    """Return the parameter index bound to the column `col_idx` of a single-row
+    INSERT ... VALUES clause: split the VALUES entries on top-level commas
+    (string literals, quoted identifiers, parenthesised expressions and comments
+    are respected), then return the ordinal of that entry among the '?'
+    placeholders — placeholders bind positionally, so the nth '?' is parameter n.
+
+    Mixed literal/placeholder VALUES forms such as
+    "(?, ?, 'roofing', ?, 'new', datetime('now'))" then map 'lead_data'
+    (column 3) to parameter 2, exactly like SQLite binds it."""
+    entries = []
+    n = len(sql_text)
+    i = values_start
+    while i < n and sql_text[i].isspace():
+        i += 1
+    # VALUES entries are wrapped in an outer pair of parentheses (single-row form);
+    # split INSIDE them, on top-level commas only.
+    if i < n and sql_text[i] == "(":
+        i += 1
+    start = i
+    depth = 0
+    in_sq = in_dq = in_bc = False
+    while i < n:
+        ch = sql_text[i]
+        if in_sq:
+            if ch == "'":
+                if i + 1 < n and sql_text[i + 1] == "'":
+                    i += 2
+                    continue
+                in_sq = False
+        elif in_dq or in_bc:
+            if ch == ("\"" if in_dq else "`"):
+                in_dq = in_bc = False
+        elif ch == "'":
+            in_sq = True
+        elif ch == "\"":
+            in_dq = True
+        elif ch == "`":
+            in_bc = True
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth < 0:  # closing the outer VALUES paren
+                entries.append(sql_text[start:i])
+                break
+        elif ch == "," and depth == 0:
+            entries.append(sql_text[start:i])
+            start = i + 1
+        elif ch == "-" and sql_text.startswith("--", i):
+            j = sql_text.find("\n", i)
+            i = n if j < 0 else j + 1
+            start = i
+            continue
+        elif ch == "/" and sql_text.startswith("/*", i):
+            j = sql_text.find("*/", i + 2)
+            i = n if j < 0 else j + 2
+            start = i
+            continue
+        i += 1
+    else:
+        entries.append(sql_text[start:n])
+
+    if col_idx >= len(entries):
+        return None
+    ordinal = 0
+    for k, entry in enumerate(entries):
+        if entry.strip() == "?":
+            if k == col_idx:
+                return ordinal
+            ordinal += 1
+    return None
+
+
+def _invalidate_subscription_cache() -> None:
+    """Drop every cached subscription lookup (cheap: billing writes are rare)."""
+    with _SUBSCRIPTION_CACHE_LOCK:
+        _SUBSCRIPTION_CACHE.clear()
+
+
+def invalidate_subscription_cache() -> None:
+    """Public invalidation entry point (tests / explicit callers)."""
+    _invalidate_subscription_cache()
+
+
+def get_contractor_subscription_cached(phone_or_id: str, ttl: int = None) -> Optional[tuple]:
+    """Cached (contractor_id, tier) for a phone number / contractor id — replaces the
+    JOIN query that the app.py intent=='buy' path used to run on EVERY message.
+
+    Cache keyed by the lookup key; TTL defaults to SUBSCRIPTION_CACHE_TTL (1h) and
+    is configurable via T2B_SUBSCRIPTION_CACHE_TTL. Entries (including cached
+    misses) are invalidated automatically whenever a subscription /
+    contractor_account write statement goes through a state_store connection
+    (_CacheAwareConn) or via invalidate_subscription_cache(). Returns a tuple
+    (contractor_id, tier) or None — mirrors the old call-site shape."""
+    key = str(phone_or_id or "").strip()
+    if not key:
+        return None
+    ttl = SUBSCRIPTION_CACHE_TTL if ttl is None else ttl
+    now = time.time()
+    with _SUBSCRIPTION_CACHE_LOCK:
+        hit = _SUBSCRIPTION_CACHE.get(key)
+        if hit is not None and (now - hit[2]) < ttl:
+            return (hit[0], hit[1]) if hit[0] is not None else None
+    conn = _get_conn()
+    try:
+        row = conn.execute(
+            "SELECT c.contractor_id, s.tier FROM contractor_account c "
+            "JOIN subscription s ON c.contractor_id = s.tenant_id "
+            "WHERE (c.phone = ? OR c.contractor_id = ?) AND s.status = 'active'",
+            (key, key)
+        ).fetchone()
+    except Exception as e:
+        logger.error(f"Subscription lookup failed for {key}: {e}")
+        return None
+    with _SUBSCRIPTION_CACHE_LOCK:
+        _SUBSCRIPTION_CACHE[key] = (row[0], row[1], now) if row else (None, None, now)
+    return (row[0], row[1]) if row else None
+
+
+def _lead_name_from_data(data: Dict[str, Any]) -> str:
+    """Name extraction shared by the dedup scorer and the persisted normalization
+    columns — keeps the pre-filter exactly aligned with the scoring loop."""
+    return (data.get("name") or f"{data.get('first_name', '')} {data.get('last_name', '')}").strip()
+
+
+def _dedup_canonical_tokens(name_text: str) -> List[str]:
+    """Lowercase \\w+ tokens with nickname canonicalization — mirrors the vendored
+    rapidfuzz.fuzz._normalize that token_sort_ratio applies, so the persisted
+    prefix matches scoring semantics (e.g. 'bob smith' canonicalizes to 'robert
+    smith', exactly like the scorer)."""
+    from rapidfuzz import fuzz as _rfuzz
+    nickname_map = getattr(_rfuzz, "NICKNAME_MAP", None) or {}
+    return [nickname_map.get(t, t) for t in re.findall(r"\w+", (name_text or "").lower())]
+
+
+def _normalize_lead_name_for_dedup(lead_data_json) -> Optional[tuple]:
+    """Compute (sorted_token_key, last_token) for a lead_data blob. Returns None
+    when the blob is unusable (invalid JSON / no name) — rows are then skipped by
+    the scorer too (it load()s inside try/except today)."""
+    try:
+        data = json.loads(lead_data_json or "{}") if not isinstance(lead_data_json, dict) else lead_data_json
+        tokens = sorted(_dedup_canonical_tokens(_lead_name_from_data(data)))
+    except Exception:
+        return None
+    if not tokens:
+        return ("", "")
+    return (" ".join(tokens), tokens[-1])
+
+
+def backfill_dedup_columns(conn: sqlite3.Connection = None) -> int:
+    """Batched backfill of the dedup pre-filter columns for rows created before the
+    columns existed (old DBs — see also migrate_state v8). Idempotent, bounded by
+    the NULL guard, and only UPDATEs normalized_name (never destroys lead_data).
+    Called automatically from the first _get_conn() (once per process) and
+    explicitly from migrate_state v8."""
+    if conn is None:
+        conn = _get_conn()
+    total = 0
+    try:
+        while True:
+            rows = conn.execute(
+                "SELECT rowid, lead_data FROM lead "
+                "WHERE normalized_name IS NULL AND lead_data IS NOT NULL LIMIT 1000"
+            ).fetchall()
+            if not rows:
+                break
+            for rowid, lead_data in rows:
+                norm = _normalize_lead_name_for_dedup(lead_data)
+                if norm is None:
+                    # unusable blob: mark normalized so the NEXT batch advances
+                    norm = ("", "")
+                conn.execute(
+                    "UPDATE lead SET normalized_name = ?, normalized_last_name = ? WHERE rowid = ?",
+                    (norm[0], norm[1], rowid),
+                )
+            conn.commit()
+            total += len(rows)
+    except Exception as e:
+        logger.error(f"dedup column backfill failed: {e}")
+    if total:
+        logger.info(f"Backfilled dedup columns for {total} existing lead rows")
+    return total
+
+
+def _maybe_backfill_dedup_columns(conn: sqlite3.Connection) -> None:
+    """Once-per-process automatic backfill hook, wired into _get_conn()."""
+    global _dedup_backfill_done
+    with _dedup_backfill_lock:
+        if _dedup_backfill_done:
+            return
+        _dedup_backfill_done = True
+    try:
+        backfill_dedup_columns(conn)
+    except Exception as e:
+        logger.error(f"dedup column backfill failed: {e}")
+
 
 def _checkpoint_wal() -> None:
-    """Perform passive WAL checkpoint without blocking active readers."""
+    """Perform passive WAL checkpoint without blocking active readers.
+    Regularly scheduled checkpointing stays PASSIVE only — oversized WAL files
+    are handled by the separate _maybe_trim_wal() step (WAL_MAX_FRAMES gate)."""
     try:
         conn = _get_conn()
         conn.execute("PRAGMA wal_checkpoint(PASSIVE);")
         logger.debug("Passive WAL checkpoint completed")
     except Exception as e:
         logger.error(f"WAL checkpoint failed: {e}")
+
+
+def _maybe_trim_wal() -> None:
+    """Bounded WAL reclamation: after the regular passive checkpoint, if the WAL
+    still holds more than WAL_MAX_FRAMES frames (a long-lived process can keep a
+    big WAL alive because wal_autocheckpoint only bounds growth inside a single
+    connection), run a truncating checkpoint to reclaim disk. TRUNCATE refuses
+    (SQLITE_BUSY) while readers are active — caught here and retried next cycle;
+    it never blocks read requests because maintenance runs on the daemon thread."""
+    try:
+        conn = _get_conn()
+        busy, log_frames, checkpointed = conn.execute("PRAGMA wal_checkpoint(PASSIVE);").fetchone()
+        if log_frames > WAL_MAX_FRAMES:
+            logger.info(f"WAL at {log_frames} frames (> {WAL_MAX_FRAMES}); truncating checkpoint")
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+        else:
+            logger.debug(f"WAL after passive checkpoint: {log_frames} frames (<= {WAL_MAX_FRAMES})")
+    except Exception as e:
+        logger.error(f"WAL trim failed: {e}")
+
+
+def cleanup_old_processed_events(days: int = None) -> int:
+    """TTL purge of processed_events rows older than `days` (default
+    PROCESSED_EVENTS_RETENTION_DAYS / T2B_PROCESSED_EVENTS_RETENTION_DAYS, 30d).
+    DELETE-only (no VACUUM) and amortized — invoked from the checkpoint thread,
+    never per message. Old rows can be reprocessed if a webhook replays after TTL;
+    that is the accepted trade-off for a bounded idempotency table."""
+    days = PROCESSED_EVENTS_RETENTION_DAYS if days is None else days
+    try:
+        conn = _get_conn()
+        cur = conn.execute("DELETE FROM processed_events WHERE processed_at < ?", (time.time() - days * 86400,))
+        conn.commit()
+        return cur.rowcount
+    except Exception as e:
+        logger.error(f"processed_events cleanup failed: {e}")
+        return 0
+
+
+def _maybe_cleanup_processed_events() -> None:
+    """Hook called once per checkpoint-thread cycle (every 300s) — the thread
+    cadence amortizes the purge; never invoked per message."""
+    purged = cleanup_old_processed_events()
+    if purged:
+        logger.info(f"Purged {purged} stale processed_events rows")
+
+
+def _set_sqlite_sync_mode(mode: str) -> None:
+    """Apply a sync mode override to future connections (test hook)."""
+    global _SQLITE_SYNC_MODE
+    with _SQLITE_SYNC_MODE_LOCK:
+        _SQLITE_SYNC_MODE = mode
+
+
+def _sqlite_sync_mode() -> str:
+    """Resolve the synchronous PRAGMA value: T2B_SQLITE_SYNC=full|normal|off,
+    default 'normal'.
+
+    Crash-safety vs latency trade-off (kept NORMAL by default):
+      - normal (default): with WAL, the DB file is only fsynced at checkpoint
+        time; a power loss can lose the most recent committed transactions that
+        hadn't been checkpointed yet, but the database stays consistent. Fast.
+      - full: fsync every commit — a power loss loses nothing that was committed.
+        Slowest; pick for correctness-sensitive deployments.
+      - off: no fsync at all; fastest, but WAL + synchronous=OFF risks corruption
+        after a power loss. Experimental, opt-in only.
+    """
+    global _SQLITE_SYNC_MODE
+    with _SQLITE_SYNC_MODE_LOCK:
+        if _SQLITE_SYNC_MODE is not None:
+            return _SQLITE_SYNC_MODE
+        raw = (os.environ.get("T2B_SQLITE_SYNC") or "").strip().lower()
+        if not raw:
+            try:  # config.Settings also reads .env; lazy import keeps state_store standalone
+                from config import settings
+                raw = (getattr(settings, "sqlite_sync_mode", "") or "").strip().lower()
+            except Exception:
+                raw = ""
+        if raw not in ("full", "normal", "off"):
+            if raw:
+                logger.warning(f"Invalid T2B_SQLITE_SYNC='{raw}', falling back to 'normal'")
+            raw = "normal"
+        _SQLITE_SYNC_MODE = raw
+        logger.info(f"SQLite synchronous mode: {_SQLITE_SYNC_MODE}")
+        return _SQLITE_SYNC_MODE
 
 
 def backup_db(backup_path: str) -> None:
@@ -51,18 +431,23 @@ def _start_checkpoint_thread() -> None:
         while True:
             time.sleep(300)  # 5 minutes
             _checkpoint_wal()
+            _maybe_trim_wal()
+            _maybe_cleanup_processed_events()
 
     t = threading.Thread(target=_run, daemon=True)
     t.start()
-    logger.info("WAL checkpoint background thread started (every 300s)")
+    logger.info("WAL checkpoint background thread started (every 300s + WAL trim + processed_events TTL purge)")
 
 
 def _get_conn() -> sqlite3.Connection:
     """Thread-local connection with Write-Ahead Logging for concurrent reads."""
     if not hasattr(_local, "conn") or _local.conn is None:
-        conn = sqlite3.connect(DB_FILE, check_same_thread=False)
+        conn = sqlite3.connect(DB_FILE, check_same_thread=False, factory=_CacheAwareConn)
         conn.execute("PRAGMA journal_mode=WAL;")
-        conn.execute("PRAGMA synchronous=NORMAL;")
+        # synchronous mode: T2B_SQLITE_SYNC=full|normal|off (default NORMAL — see _sqlite_sync_mode)
+        conn.execute(f"PRAGMA synchronous={_sqlite_sync_mode()};")
+        # auto-checkpoint the WAL every N pages so it cannot grow unbounded
+        conn.execute(f"PRAGMA wal_autocheckpoint={WAL_AUTOCHECKPOINT_PAGES};")
         conn.execute("PRAGMA busy_timeout=5000;")  # 5-second busy timeout
         conn.execute(
             """CREATE TABLE IF NOT EXISTS schema_version (
@@ -96,9 +481,13 @@ def _get_conn() -> sqlite3.Connection:
                 processed_at REAL
             )"""
         )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_processed_events_processed_at ON processed_events(processed_at)"
+        )
         conn.commit()
         _ensure_outbound_table(conn)
         _ensure_tenant_tables(conn)
+        _maybe_backfill_dedup_columns(conn)
         _local.conn = conn
         logger.info(f"Database connection established (file: {DB_FILE})")
         _start_checkpoint_thread()
@@ -582,6 +971,19 @@ def _ensure_tenant_tables(conn: sqlite3.Connection = None) -> None:
 
     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_lead_phone_e164 ON lead(phone_e164) WHERE phone_e164 IS NOT NULL")
 
+    # Perf: dedup pre-filter columns — persisted normalized name (token-sorted,
+    # lowercase, nickname-canonicalized — mirrors rapidfuzz token_sort_ratio input)
+    # + last-token column so zip+e window scans reduce to an indexed prefix match.
+    # COLLATE NOCASE so the LIKE optimization can use the B-tree index.
+    prefilter_cols = [r[1] for r in conn.execute("PRAGMA table_info(lead)").fetchall()]
+    if "normalized_name" not in prefilter_cols:
+        conn.execute("ALTER TABLE lead ADD COLUMN normalized_name TEXT COLLATE NOCASE")
+    if "normalized_last_name" not in prefilter_cols:
+        conn.execute("ALTER TABLE lead ADD COLUMN normalized_last_name TEXT COLLATE NOCASE")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_lead_normalized_name ON lead(normalized_name)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_lead_normalized_last_name ON lead(normalized_last_name)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_lead_created_at ON lead(created_at)")
+
     # B6 new tables
     conn.execute(
         """CREATE TABLE IF NOT EXISTS conversation_turn (
@@ -721,23 +1123,64 @@ _ensure_tenant_tables()
 def find_fuzzy_duplicate_lead(name: str, zip_code: str, days: int = 30) -> Optional[Dict[str, Any]]:
     """Fuzzy dedupe at ingress using rapidfuzz:
     Matches same normalized name + zip within 30 days.
+
+    Perf fix: the old implementation fetched EVERY lead in the time window and ran
+    token_sort_ratio on each row (O(n) per ingress). The new implementation SQL
+    pre-filters via the persisted normalized_name / normalized_last_name columns
+    (indexed 3-char prefixes of the first and last token, nickname-canonicalized)
+    plus zip-code equality and the created_at window, then runs the SAME rapidfuzz
+    loop and thresholds on the small candidate set. Rows surviving the pre-filter
+    produce results identical to the old algorithm (same score, same return shape,
+    same first-match tie-break via ORDER BY rowid ASC = insertion order).
+
+    Recall trade-off (documented): matches >= 80% similarity whose FIRST token (3-char
+    prefix) AND LAST token (3-char prefix) both diverge from the input can be missed
+    (e.g. single-word names that differ in their first characters, "susan" vs
+    "suzan"). The last-token column keeps same-surname nickname/typo variants
+    (bob/robert smith, smith/smit, susan/suzanne smith) fully recalled.
     """
     from rapidfuzz import fuzz
     import json
 
     conn = _get_conn()
-    rows = conn.execute(
-        "SELECT lead_id, lead_data, created_at FROM lead WHERE created_at >= datetime('now', ? || ' days')",
-        (f"-{days}",)
-    ).fetchall()
-
     clean_name = name.strip()
     clean_zip = str(zip_code).strip()
+
+    if not clean_zip:
+        # today's scorer requires a non-empty zip on BOTH sides to ever match
+        return None
+
+    tokens = sorted(_dedup_canonical_tokens(clean_name))
+    if tokens:
+        p_first = tokens[0][:3]
+        p_last = tokens[-1][:3]
+        rows = conn.execute(
+            "SELECT lead_id, lead_data, created_at FROM lead "
+            "WHERE created_at >= datetime('now', ? || ' days') "
+            "  AND (normalized_name LIKE ? || '%' OR normalized_last_name LIKE ? || '%') "
+            "  AND json_valid(lead_data) "
+            "  AND (TRIM(CAST(json_extract(lead_data, '$.zip') AS TEXT)) = ? "
+            "       OR TRIM(CAST(json_extract(lead_data, '$.zip_code') AS TEXT)) = ?) "
+            "ORDER BY rowid ASC",
+            (f"-{days}", p_first, p_last, clean_zip, clean_zip)
+        ).fetchall()
+    else:
+        # nameless input: today's scorer can only match another empty name, so a
+        # zip+window pre-filter is a superset of what the scorer can return
+        rows = conn.execute(
+            "SELECT lead_id, lead_data, created_at FROM lead "
+            "WHERE created_at >= datetime('now', ? || ' days') "
+            "  AND json_valid(lead_data) "
+            "  AND (TRIM(CAST(json_extract(lead_data, '$.zip') AS TEXT)) = ? "
+            "       OR TRIM(CAST(json_extract(lead_data, '$.zip_code') AS TEXT)) = ?) "
+            "ORDER BY rowid ASC",
+            (f"-{days}", clean_zip, clean_zip)
+        ).fetchall()
 
     for lead_id, lead_data_str, created_at in rows:
         try:
             data = json.loads(lead_data_str or "{}")
-            lead_name = (data.get("name") or f"{data.get('first_name', '')} {data.get('last_name', '')}").strip()
+            lead_name = _lead_name_from_data(data)
             lead_zip = str(data.get("zip") or data.get("zip_code") or "").strip()
 
             if clean_zip and lead_zip and clean_zip == lead_zip:

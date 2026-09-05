@@ -41,26 +41,70 @@ MAX_MESSAGE_LENGTH = 2000
 
 # Per-user rate limiter: 10 burst messages, refill 1 token/second
 _user_rate_limiters: dict = {}
+_limiter_last_seen: dict = {}
 _user_rate_limiter_lock = __import__("threading").Lock()
 MAX_BURST = 10
 REFILL_RATE = 1.0  # tokens per second
 
+# Idle-TTL eviction so _user_rate_limiters cannot grow forever (one bucket per user
+# is created on first message and was never removed). Sweeps are amortized: once the
+# map exceeds _LIMITER_EVICT_THRESHOLD, evict limiters idle past the TTL, at most
+# once per _LIMITER_EVICT_INTERVAL_SECONDS from _get_user_rate_limiter.
+_LIMITER_IDLE_TTL_SECONDS = 24 * 3600
+_LIMITER_EVICT_THRESHOLD = 10_000
+_LIMITER_EVICT_INTERVAL_SECONDS = 3600
+_limiter_last_cleanup = 0.0
+
+
+def _evict_stale_limiters() -> None:
+    """Drop per-user limiters idle past the TTL. Caller must hold _user_rate_limiter_lock."""
+    cutoff = time.monotonic() - _LIMITER_IDLE_TTL_SECONDS
+    stale = [k for k in _user_rate_limiters if _limiter_last_seen.get(k, 0.0) < cutoff]
+    for k in stale:
+        del _user_rate_limiters[k]
+        _limiter_last_seen.pop(k, None)
+
+
+def _cleanup_stale_limiters() -> None:
+    """Evict idle per-user rate limiters (24h TTL). Exposed for tests/ops tooling."""
+    with _user_rate_limiter_lock:
+        _evict_stale_limiters()
+
 
 def _get_user_rate_limiter(user_number: str) -> TokenBucketRateLimiter:
-    """Return or create a per-user token bucket rate limiter."""
-    if user_number not in _user_rate_limiters:
+    """Return or create a per-user token bucket rate limiter with idle-TTL eviction."""
+    global _limiter_last_cleanup
+    now = time.monotonic()
+    # Amortized TTL sweep: bounded memory, at most one sweep per hour once past threshold.
+    if len(_user_rate_limiters) > _LIMITER_EVICT_THRESHOLD:
         with _user_rate_limiter_lock:
-            if user_number not in _user_rate_limiters:
-                _user_rate_limiters[user_number] = TokenBucketRateLimiter(
-                    capacity=MAX_BURST, fill_rate=REFILL_RATE
-                )
-    return _user_rate_limiters[user_number]
+            if now - _limiter_last_cleanup > _LIMITER_EVICT_INTERVAL_SECONDS:
+                _evict_stale_limiters()
+                _limiter_last_cleanup = now
+    with _user_rate_limiter_lock:
+        limiter = _user_rate_limiters.get(user_number)
+        if limiter is None:
+            limiter = TokenBucketRateLimiter(capacity=MAX_BURST, fill_rate=REFILL_RATE)
+            _user_rate_limiters[user_number] = limiter
+        _limiter_last_seen[user_number] = now
+    return limiter
 
 
 def _append_context(existing: str, entry: str) -> str:
-    """Append a new entry to rolling conversation context."""
-    combined = f"{existing}\n{entry}".strip()
-    return combined[-MAX_CONTEXT_LENGTH:]
+    """Append a new entry to rolling conversation context.
+
+    Contract (unchanged): returns ``(existing + "\\n" + entry).strip()[-MAX_CONTEXT_LENGTH:]`` —
+    the join, stripped, tail-sliced to MAX_CONTEXT_LENGTH; the stored context is
+    never longer than MAX_CONTEXT_LENGTH. Called once per inbound turn on an
+    already-capped window, so per-turn work is O(MAX_CONTEXT_LENGTH + len(entry)),
+    independent of conversation age. When the join starts with non-whitespace
+    (the common case) ``strip()`` has no leading-whitespace to remove, so
+    ``rstrip()`` yields an identical result with one pass instead of two.
+    """
+    joined = f"{existing}\n{entry}"
+    if joined[0].isspace():
+        return joined.strip()[-MAX_CONTEXT_LENGTH:]
+    return joined.rstrip()[-MAX_CONTEXT_LENGTH:]
 
 
 # L-05: Enforce strict request body size limit (2 MB) to prevent DB write amplification / DoS
@@ -149,13 +193,7 @@ def handle_inbound_message(channel: str, channel_key: str, incoming_msg: str, us
         intent = reply_data.get("intent", "unknown")
 
         if intent == "buy":
-            conn = state_store._get_conn()
-            row = conn.execute(
-                "SELECT c.contractor_id, s.tier FROM contractor_account c "
-                "JOIN subscription s ON c.contractor_id = s.tenant_id "
-                "WHERE (c.phone = ? OR c.contractor_id = ?) AND s.status = 'active'",
-                (user_number, user_number)
-            ).fetchone()
+            row = state_store.get_contractor_subscription_cached(user_number)
 
             if row and row[1]:
                 contractor_id, plan_id = row[0], row[1]

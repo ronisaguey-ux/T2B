@@ -1,5 +1,6 @@
 import logging
 import os
+import threading
 from datetime import datetime
 from typing import Dict, Any, Optional, Tuple
 from twilio.request_validator import RequestValidator
@@ -7,6 +8,27 @@ from state_store import is_opted_out
 from monitor import redact, increment_counter
 
 logger = logging.getLogger('channels.sms')
+
+# One shared Twilio REST Client per credential pair, created once and reused across
+# sends: each Client builds its own requests.Session (connection pool), so creating
+# a new Client per message threw away the pool and forced a fresh TCP/TLS handshake
+# (and DNS + auth request) on every SMS send.
+_twilio_clients: Dict[Tuple[str, str], Any] = {}
+_twilio_lock = threading.Lock()
+
+
+def _get_twilio_client(account_sid: str, auth_token: str) -> Any:
+    """Return or create the shared Twilio REST client for these credentials."""
+    key = (account_sid, auth_token)
+    client = _twilio_clients.get(key)
+    if client is None:
+        with _twilio_lock:
+            client = _twilio_clients.get(key)
+            if client is None:
+                from twilio.rest import Client
+                client = Client(account_sid, auth_token)
+                _twilio_clients[key] = client
+    return client
 
 
 def is_quiet_hours(recipient: str, current_dt: Optional[datetime] = None) -> bool:
@@ -87,8 +109,7 @@ class SmsAdapter:
             return {'sid': 'SM_mock_simulated_id', 'status': 'queued', 'to': recipient}
 
         try:
-            from twilio.rest import Client
-            client = Client(self.account_sid, self.auth_token)
+            client = _get_twilio_client(self.account_sid, self.auth_token)
             kwargs = {'body': text, 'to': recipient}
             if self.messaging_sid:
                 kwargs['messaging_service_sid'] = self.messaging_sid
