@@ -1,0 +1,207 @@
+{
+  "_meta": {
+    "plan": "T2B v3 — Verified Hardening & Pipeline Realization (dump-triage plan)",
+    "base_commit": "ae4e35e",
+    "date": "2026-09-02",
+    "owner": "roni",
+    "executor": "agy",
+    "author_note": "Produced from a 5-agent read-only audit (async/worker, security surface, data/scaling, lead gen, observability) of the actual repo at ae4e35e, plus the owner-supplied OSS recommendation dump. Every claim in the dump was checked against file:line evidence. Verdicts below reflect WHAT EXISTS TODAY, not the dump's claims.",
+    "hard_gates": [
+      "pytest -q from roofing-lead-bot/: 100% pass (current suite + new per-batch tests)",
+      "scripts/smoke.sh: 13/13 pass (T2B_BASE_URL + ENVIRONMENT=development pinned)",
+      "9 banned pricing strings + banned asset srcs still absent (scripts/smoke.sh already asserts)",
+      "Each batch lands on main as a local merge; NO push until owner verification (B0-B10 convention)",
+      "All math in plan executed via bash/python in sandbox (owner standing rule)"
+    ],
+    "relation_to_shannon": "shannon webchat-lane pentest runs in parallel. Its findings absorb into B2/B3 (auth + rate limiting) before final push. Do not double-fix: security items were already audit-verified here.",
+    "non_negotiables": ["Stripe (payments) — keep", "Telegram (channel) — keep", "Twilio (SMS) — keep (see explicit_skip: Jasmin)"]
+  },
+
+  "relevance_matrix": [
+    {"dump_item": "Dramatiq (task queue)", "verdict": "SKIP", "reason": "Fast-ACK + SQLite queue + worker thread already REAL and production-wired (app.py:260-262, worker.py:220-242). Queue depth today: 2 rows. Single-process waitress; Redis would add a daemon for nothing."},
+    {"dump_item": "Unleash (feature flags)", "verdict": "SKIP", "reason": "A feature-flag SERVER for one box. Experiments engine already exists (src/core/experiments.py, SQLite, sha256 sticky 50/50, GET /api/experiments). Its actual gap is a missing runtime CONSUMER — see batch B6 note. No new infra needed."},
+    {"dump_item": "LangChain", "verdict": "SKIP", "reason": "Current LLM layer (ai_conversation.py + pipeline.py) has JSON-schema output pinning, temperature 0, input defusing, breaker-wrapped calls, and is test-covered. Replacing with LangChain = risk without an identified capability gap."},
+    {"dump_item": "Pydantic Secrets Manager (AWS)", "verdict": "SKIP", "reason": "No AWS; .env + fail-fast prod key validation (config.py:77) is correct for this deployment."},
+    {"dump_item": "GrowthBook (A/B)", "verdict": "SKIP", "reason": "Same as Unleash — experiments engine exists; needs a consumer, not another platform."},
+    {"dump_item": "Rasa", "verdict": "SKIP", "reason": "Overkill — three intents (buy/schedule/info); current LLM routing + sequences handle it."},
+    {"dump_item": "Procrastinate (PG task queue)", "verdict": "SKIP", "reason": "Subsumed: the real gap is worker retry-on-failure, fixable on the existing SQLite queue (~15 lines) — batch B4; Postgres itself deferred."},
+    {"dump_item": "Pydantic AI", "verdict": "SKIP", "reason": "Structured output already guaranteed via json_repair + schema validation (ai_conversation.py:186-188, json_repair vendored). No parsing-error pain identified."},
+    {"dump_item": "OpenTelemetry + Jaeger", "verdict": "SKIP", "reason": "Single-process, single-host, in-process cross-service calls — distributed tracing earns its keep only across service boundaries. Audit verdict: fix turn_metrics writers + p95 + alerts = 100% of the observable value at zero infra. Revisit only when a second process splits off."},
+    {"dump_item": "Prometheus + Grafana", "verdict": "SKIP", "reason": "Same reasoning; /api/metrics JSON + schedule the existing t2b_metrics_alert.sh covers MVP. Scrape load would also contend with webhook writes on the single SQLite file."},
+    {"dump_item": "XGBoost/SHAP lead scoring", "verdict": "DEFER", "reason": "No training labels exist (no per-lead outcome column; leads are seed rows; neither sklearn nor xgboost installed). Current scoring is a deterministic 8-feature heuristic (src/core/scoring.py:5-175) with per-slot evidence contract — fine at this volume. B5/B6 add outcome logging so a model becomes fundable later."},
+    {"dump_item": "HubSpot CRM sync", "verdict": "SKIP", "reason": "No CRM requirement on the table; third-party account + API surface for zero current value."},
+    {"dump_item": "SQLite → Postgres", "verdict": "DEFER", "reason": "Honest lift: 1-2 days (sqlite3 raw layer + SQLite-isms: INSERT OR REPLACE, datetime('now'), json_extract, AUTOINCREMENT, PRAGMAs, BEGIN IMMEDIATE — state_store.py across ~20 sites; backup/purge scripts + tests break). Current DB 274KB, WAL, 23 tables, 100x headroom. Revisit at ~100x volume, multi-region, or when analytics need the tenant-scoping holes closed."},
+    {"dump_item": "Outbound send idempotency", "verdict": "KEEP_SCOPED", "reason": "Inbound webhook idempotency REAL (processed_events UNIQUE, check_and_record_event BEFORE mutation — app.py:369-371, state_store.py:198-215, test_stripe_webhook.py:52-70). But sends have no dedupe key: 300s requeue window after Twilio accept (worker.py:199-205) can double-send; Layer-2 ACK logged 'sent' BEFORE dispatch (worker.py:69-83); welcome/optout confirmations unlogged. → B4."},
+    {"dump_item": "Circuit breakers", "verdict": "ALREADY_DONE + KEEP_SCOPED", "reason": "deepseek/gemini breakers decorate the real call sites (ai_conversation.py:176-218), findymail enforced (lead_enrichment.py:169,276), open → graceful fallback everywhere. Remaining: /health watches an unused findymail breaker instance (app.py:485 vs lead_enrichment.py:21); openrouter_breaker is fake telemetry + forced-fail hack (ai_conversation.py:192,221-226) → B5."},
+    {"dump_item": "Prompt injection defenses", "verdict": "ALREADY_DONE + KEEP_SCOPED", "reason": "defuse_user_input + explicit untrusted-data instruction + JSON-object output pin (ai_conversation.py:120-138,169,186-188); pipeline region markers (pipeline.py:113-115). Real gap: MAX_MESSAGE_LENGTH=2000 is DEAD CODE (app.py:40, single grep hit) — enforce at webhook ingress → B3."},
+    {"dump_item": "Rate limiting on paid endpoints", "verdict": "KEEP (gap real)", "reason": "Protection exists only on auth/OTP/contact + per-user webhook token buckets (app.py:244-247, api/auth.py, api/contact.py). /api/leads/<id>/unlock is the write that spends credits and has NO limiter (api/leads.py:139); limiter state is process-local memory. → B3."},
+    {"dump_item": "Caching lead listings", "verdict": "KEEP_SCOPED", "reason": "Real gap is no pagination (api/leads.py:97-106 full scan, substring search post-fetch) — fix pagination + indexes first (B7); cachetools stays enrichment-only (lead_enrichment.py:18,45; ai_filter.py:22)."},
+    {"dump_item": "Conversation context growth", "verdict": "PARTIAL — schedule the purge", "reason": "Caps exist (context 2048 chars app.py:60-63; history[-12:] orchestrator.py:47) but events/conversation_turn/turn_metrics grow unbounded. Purge script EXISTS and is tested-ready (scripts/t2b_purge.sh) but is NOT in cron. → B7."},
+    {"dump_item": "Async LLM processing", "verdict": "ALREADY_DONE", "reason": "Webhook → sig check → idempotency → rate limit → SQLite pending row + instant template ACK + 200 'accepted' in ms (app.py:239-262, worker.py:66-94). LLM off the HTTP path. Real remaining gap: failed turns never retry → B4."},
+    {"dump_item": "Audit trail for credit deductions", "verdict": "KEEP (gaps real)", "reason": "audit_log exists (state_store.py:481-490) and covers payments/subscriptions/disputes (app.py:411-418, subscriptions.py, api/leads.py:290-294). Gaps: unlock row written WITHOUT delta_credits (api/leads.py:195-199); trial grants (free_tier.py:34-37, api/auth.py:39-57,199-211) have NO audit row; action name mismatch 'lead_unlock' vs queried 'unlock_lead' → M11 wrong + spend invisible in billing (api/metrics.py:90, api/billing.py:116-118); fully-audited record_credit_spend helper exists but is never called (subscriptions.py:185-213). → B1."},
+    {"dump_item": "Opt-out ledger persistence", "verdict": "ALREADY_DONE + KEEP_SCOPED", "reason": "optout_ledger is a persisted SQLite table (state_store.py:523-533) written from both webhooks (app.py:253-256,320-323), survives restart, is_opted_out enforced in SMS adapter (sms.py:66-70) + sequences (sequences.py:66-67,132). Missing: NO sync to Twilio DNC/blocklist anywhere; TelegramAdapter.send_text never consults is_opted_out (telegram.py:43-61). → B4."},
+    {"dump_item": "Scrapy", "verdict": "SKIP", "reason": "No crawler exists and none is needed: the target work is one-off ETL from public data APIs, not a crawl park (docs/OSS_RESEARCH.md:38 itself names BeautifulSoup/Polars ETL). bs4 not even installed. Any permit ingestion is deferred with compliance flags (below)."},
+    {"dump_item": "ScrapeGraphAI", "verdict": "SKIP", "reason": "LLM-per-page scraping = 5th paid provider + latency cost; deferred alongside permit sourcing."},
+    {"dump_item": "Firecrawl", "verdict": "SKIP", "reason": "Paid SaaS; violates the documented ≤4 paid-provider envelope (docs/OSS_RESEARCH.md §1): Twilio/Telegram/OpenRouter/Stripe."},
+    {"dump_item": "libphonenumber / phonenumbers", "verdict": "ALREADY_DONE", "reason": "Pinned (requirements.txt:19) + vendored; live in consent E164 validation (consent.py:32-38) and quiet-hours TZ (sms.py:12-41). Nothing to add."},
+    {"dump_item": "OpenCorporates", "verdict": "DEFER", "reason": "B2B entity facts are the right shape, but it's a 5th paid vendor with strict free-tier ToS, and the entity slot is already filled by dead-but-wired Findymail + Apollo (config.py:55-56, src/core/clients.py:46-49). Only revisit if B2B sourcing gets wired for real."},
+    {"dump_item": "Hunter.io free tier", "verdict": "DEFER", "reason": "5th vendor + extreme free-tier rate limits; the deterministic permutation + MX + deliverability checker (lead_enrichment.py:92-144, dnspython, email_validator) already covers it at zero cost — but see the dead-code note: enrichment has NO production caller today. Realize first (B6), add vendors only if the gate shows need."},
+    {"dump_item": "email-osint scraping", "verdict": "SKIP", "reason": "No email-outbound channel exists (no SMTP anywhere). Building cold-email = CAN-SPAM lane onto a channel that doesn't exist. Not buildable without a new channel decision."},
+    {"dump_item": "Jasmin SMS gateway", "verdict": "SKIP", "reason": "Keep Twilio. Own numbers: Jasmin costs MORE per message ($10-50 SMSC vs $7.50) and self-hosting drops 10DLC/compliance tooling that Twilio provides; it also replaces a working signature-verified webhook path (sms.py:59-63)."},
+    {"dump_item": "Lemonsqueezy / BTCPayServer", "verdict": "SKIP", "reason": "Stripe is a non-negotiable; Lemonsqueezy fees are 8%+$0.35 (worse), BTCPay adds PCI/ops liability."},
+    {"dump_item": "Permit/GIS data sources", "verdict": "DEFER (compliance-gated)", "reason": "Highest-value OSS lead source (docs/OSS_RESEARCH.md:30,38) and HIGHEST TCPA risk: property-owner residential data, no prior express written consent — the consent gate this code enforces (sequences.py:66-68: start_sequence refuses without consent_at; consent copy = prior-express-marketing disclosure consent.py:40) would block every scraped lead. Harvested rows with non-E164 phones would also evade the optout ledger (state_store.py:302-304,328). Do NOT build until the owner makes a consent/outreach policy decision."},
+    {"dump_item": "10 'critical issues' + 'quick wins' from dump", "verdict": "AUDITED", "reason": "7 of the 10 are already done or partially done (documents above). The 3 real ones are covered: outbound idempotency (B4), paid-endpoint rate limit (B3), audit gaps (B1). Structured logging/request-duration: real gap, folded into B5 as cheap wins (after_request timing hook), not OTel."}
+  ],
+
+  "pre_batch_reality_note": "The dump's biggest 'missing' claims were false: circuit breakers, dedupe, enrichment, scoring, sequences, experiments, metrics, async, optout ledger, audit_log all exist in code. The REAL situation: ~40% of the pipeline (enrichment, dedupe, sequences, lead_sourcing helpers, record_credit_spend, mints) is built, tested, and has ZERO production callers — dead outside tests. So the plan is: fix truth (credits/scoring), close auth holes, make the dormant pipeline run, and make metrics honest. NOT: adding 10 new systems.",
+
+  "batches": [
+    {
+      "id": "B1",
+      "title": "Credit accounting truth (HIGH)",
+      "goal": "Every credit mutation lands in audit_log with correct action + delta; billing history and M11 reflect reality.",
+      "changes": [
+        "api/leads.py:195-199 — unlock audit row: delta_credits=-1, action='lead_unlock', notes=lead_id (or route through SubscriptionManager.record_credit_spend, subscriptions.py:185-213, which already audits properly)",
+        "api/metrics.py:88-92 — M11 query reads action='lead_unlock' (match writer)",
+        "api/billing.py:116-118 — transaction filter includes 'lead_unlock' so spends show in billing history",
+        "api/billing.py:145-148 — stop fabricating 'Trial started +3' entries; render only what audit_log really holds (or write the real trial row in B1)",
+        "free_tier.py:34-37 + api/auth.py:39-57,199-211 — trial grant writes an audit_log row (action='trial_grant', delta_credits=3) so every account's 3 free credits are traceable",
+        "Delete the dead raw-SQL unlock path after record_credit_spend is wired"
+      ],
+      "tests": [
+        "test_credit_audit.py: trial grant → audit row; unlock → audit row with delta_credits=-1; billing endpoint lists the unlock spend; M11 credits_consumed counts it"
+      ],
+      "gate": "pytest full pass + smoke 13/13; manual: signup → trial audit row present; unlock lead → billing history shows -1 credit line with lead id"
+    },
+    {
+      "id": "B2",
+      "title": "Cross-tenant & auth closure (HIGH)",
+      "goal": "No unauthenticated or cross-tenant data access on any API route.",
+      "changes": [
+        "api/consent.py:69-124 — GET/DELETE /api/privacy/<phone> must tenant-scope: only phones linked to the caller's own leads (join via lead_data phone + tenant_id/contractor_id)",
+        "api/metrics.py:11-14 — auth_required on /api/metrics (keep global aggregates for owner/admin role)",
+        "api/metrics.py:153-157 — auth_required on /api/metrics/experiments",
+        "api/billing.py:56-70 — auth_required; contractor_id taken from verified session; REMOVE the 'first row in contractor_account' dev fallback",
+        "api/leads.py:316-345 — /api/leads/steps: tenant-scope the sequence_event/sequence_run counts",
+        "api/leads.py:92 (and siblings) — remove the silently-reachable 'demo_contractor_1' fallbacks",
+        "Check smoke.sh: its authenticated /api/metrics + /api/steps + /api/experiments checks must keep passing with auth required (script already sends credentials)"
+      ],
+      "tests": [
+        "test_api_auth_zones.py: unauthenticated GET /api/metrics → 401; /api/billing without session → 401; tenant A cannot read/redact tenant B's privacy records; /api/leads/steps scoped"
+      ],
+      "gate": "pytest + smoke 13/13 (smoke's /api/metrics, /api/steps, /api/experiments checks pass authenticated)"
+    },
+    {
+      "id": "B3",
+      "title": "Rate limiting on money paths + request hygiene (MEDIUM)",
+      "goal": "No endpoint that spends credits or writes PII is hammerable; limits survive restart.",
+      "changes": [
+        "Persist limiter counters: SQLite-backed counters (rate_limit_counters table, TTL columns) with the existing SlidingWindowRateLimiter as in-process fast layer — the dump's in-memory only comment is right: any future multi-worker move silently fractions every quota (rate_limiter.py:81-90 note)",
+        "Per-IP + per-session-token limit on POST /api/leads/<id>/unlock (e.g. 10/60s), /action, /dispute (api/leads.py:139,222,248)",
+        "Enforce MAX_MESSAGE_LENGTH (2000) at webhook ingress (app.py:214,265) — or delete the dead constant and keep the 1000-char LLM-side slice; pick one, test it",
+        "POST /api/consent gets a modest per-IP limiter (api/consent.py:17)"
+      ],
+      "tests": [
+        "test_ratelimit_paid_endpoints.py: burst unlock calls trip per-token limiter; counters survive a simulated restart (DB-backed); long message >MAX_MESSAGE_LENGTH rejected at webhook"
+      ],
+      "gate": "pytest + smoke; manual burst test against dev server"
+    },
+    {
+      "id": "B4",
+      "title": "Failure recovery & send idempotency (MEDIUM)",
+      "goal": "No lost replies, no double-sends, opt-out enforced everywhere and synced.",
+      "changes": [
+        "worker.py:182-186,207-211 — retry: drain_queue also selects 'failed' rows with retry_count < 2 and a backoff gate (created_at + 2^n minutes); fallback reply only after retries exhaust",
+        "worker.py:136-143 — record the Twilio SID / Telegram message_id on the outbound_messages row after dispatch; the 300s stale-'processing' requeue (worker.py:199-205) must only requeue when no SID was recorded",
+        "worker.py:69-83 — Layer-2 ACK row: insert as 'pending' (or carry a sent_at vs dispatched_at split) so pre-dispatch state is truth",
+        "src/channels/telegram.py:43-61 — send_text consults is_opted_out before sending (mirror sms.py:66-70)",
+        "Opt-out DNC sync: on record_optout (state_store.py:293-311) fire a config-gated Twilio blocklist/AddOns call + log the sync result; no-op when no Twilio DNC key configured",
+        "state_store.py:213-215 — check_and_record_event fails open on DB error: at minimum log CRIT + count; decide fail-closed for payment webhooks (Stripe already validates signatures; a double-credit under SQLite busy is worse than a retry)"
+      ],
+      "tests": [
+        "test_turn_retry.py: failing pipeline turn → requeued twice → exhausted → fallback reply, exactly one send with SID recorded; crash-window simulation: processing row with no SID requeues, with SID doesn't",
+        "test_channels.py: telegram adapter refuses an opted-out chat_id; SMS path unchanged"
+      ],
+      "gate": "pytest + smoke; manual: kill pipeline mid-turn (simulate), verify single delivered reply"
+    },
+    {
+      "id": "B5",
+      "title": "Funnel truth — metrics, health, alerts (MEDIUM)",
+      "goal": "M3/M7/M9 become real; p95 exists; /health reports truth; alerts actually fire.",
+      "changes": [
+        "write turn_metrics on every turn: latency_ms (LLM round-trip), cost_cents (from model pricing), model, channel, contractor/tenant id (worker pipeline path after pipeline.run_inbound; ai_conversation.py:241 area)",
+        "api/metrics.py:42-48,71-82 — M3/M7/M9 read real rows; remove fake fallbacks (850ms/0.015) or keep only as documented 'no data yet'",
+        "api/metrics.py — add p95 reply latency + webhook error rate (from events 'webhook_error')",
+        "app.py:474-487 — /health: add DB ping (SELECT 1), outbound_messages pending/processing depth, last worker failure time; report the breaker instance the call site actually uses; drop the openrouter forced-fail hack (ai_conversation.py:221-226) or make it honest",
+        "scripts/t2b_metrics_alert.sh — implement A4 (webhook error rate), A5 (credit exhaustion), A6 (supply/fill-rate drop); schedule script in cron every 2 min next to t2b_alert.sh; make its DB path repo-relative, not hardcoded (per audit note)",
+        "after_request timing hook: log method/path/status/duration_ms per request (cheap win replacing the absent request logging)",
+        "events.llm_intent writer gains tenant_id (worker knows the contractor) so per-tenant spend is possible; remove or document the dead T2B_DAILY_LLM_BUDGET (config.py never reads it)"
+      ],
+      "tests": [
+        "test_analytics_and_metrics.py: after N turns, M3/M7/M9 reflect recorded rows (no fallback); p95 present; /health includes db + depth; error-rate metric counts webhook_error events"
+      ],
+      "gate": "pytest + smoke + one scripted slow-LLM turn observed in metrics"
+    },
+    {
+      "id": "B6",
+      "title": "Realize the dormant lead pipeline (core value)",
+      "goal": "Enrichment, dedupe, sequences, and scoring become production-reachable; the score column mismatch is fixed.",
+      "changes": [
+        "Canonicalize scoring: pipeline (worker.py:128) writes lead.quality_score (0-1, mapped from compute_score) — or change the API to read lead.score — pick ONE canonical column and fix the enrichment gate that compares against the wrong scale (lead_enrichment.py:97,153,257 vs state_store.py:442). Tests must pass with real rows.",
+        "Wire find_fuzzy_duplicate_lead (state_store.py:713-748) into the ingest path (import-csv at least) — dedupe exists and is tested; nothing calls it",
+        "Wire enrichment: after ingest (config-gated: run OSS enrichment on score>=45 rows; Findymail only when key set) — lead_enrichment.py currently has zero production callers",
+        "import-csv: run through lead_sourcing helpers (sanitize/validate/dedupe, lead_sourcing.py:50-59) instead of raw INSERT",
+        "Make sequences startable: CLI command (python main.py start-sequence <id>) or API POST, honoring the existing consent gate (sequences.py:66-68) — scheduler.tick already reads sequence_run (scheduler.py:15,67)",
+        "Populate phone_e164 (migrate_state.py:179,197 + ingestion) and mint lead_token for leads so the Telegram deep-link upgrade path works (state_store.py:510, mint_lead_token)",
+        "Optional stretch: wire ONE experiments variant into a real surface (e.g. pricing trial_days A/B via variant_config) so the experiments engine stops being bookkeeping-only"
+      ],
+      "tests": [
+        "test_pipeline_ingest.py: import-csv → validated, deduped, enriched (OSS, offline-safe), score canonical column written, e164 populated",
+        "test_sequences_ingest.py: start-sequence CLI with consent_at → rows created; without consent_at → refused"
+      ],
+      "gate": "pytest + smoke + manual: `python main.py import-csv sample.csv` produces enriched, deduped leads with quality_score set"
+    },
+    {
+      "id": "B7",
+      "title": "Growth hygiene & dead code (LOW)",
+      "goal": "Bounded data growth, paginated listings, honest requirements, no split-brain paths.",
+      "changes": [
+        "Schedule scripts/t2b_purge.sh (cron, monthly; events>548d rollup, lead PII redact >90d, conversation_turn >18mo) — script is ready, just unwired",
+        "api/leads.py:97-106 — LIMIT/OFFSET pagination + simplify the tenant filter so the existing lead(tenant_id,status,created_at) index (migrate_state.py:94) is hit",
+        "requirements.txt — remove the APScheduler pin (never imported) OR wire it; do not keep dependency drift",
+        "Retire the dead inline path: app.py:112-211 handle_inbound_message + discovery continuation (app.py:192-205) + trigger_supervisor_handoff import (app.py:20) — keep only as test-only import (tests/test_tcpa_compliance.py:5,24,33 reference it), comment as legacy",
+        "Remove duplicate backup_db() inside state_store.py:31-39 (unused; real one is backup_db.py)",
+        "OTP store persistence: security/otp.py:10 is in-memory — codes/lockouts vanish on restart; move to SQLite-backed store",
+        "Optional: add tenant_id to conversation_turn/turn_metrics/outbound_messages (schema v8) or explicitly document system-only analytics"
+      ],
+      "tests": [
+        "test_pagination.py: /api/leads returns pages with stable ordering; no negative page",
+        "Full-suite regression + smoke after dead-path retirement"
+      ],
+      "gate": "pytest + smoke; DB growth check: run purge script against a copy, assert rows rolled up"
+    }
+  ],
+
+  "explicit_skip_summary": [
+    "Redis/Dramatiq/Celery — unnecessary at current scale (async already real; queue depth 2 rows)",
+    "OpenTelemetry, Jaeger, Prometheus, Grafana — revisit only when a second service splits off",
+    "Unleash/GrowthBook — experiments engine exists; consumers, not platforms, are the gap",
+    "LangChain/Rasa/Pydantic AI — no capability gap identified; current LLM layer is schema-pinned and test-covered",
+    "XGBoost/SHAP — deferred until outcome labels accumulate (B5/B6 add them); no labels = no supervised model",
+    "Postgres — deferred (1-2 day lift, 274KB DB, 100x headroom); revisit at ~100x volume or multi-region",
+    "Jasmin SMS — keep Twilio (cost + 10DLC compliance + working signature verification)",
+    "LemonSqueezy/BTCPay — keep Stripe (non-negotiable; both alternatives are worse)",
+    "Scrapy/Firecrawl/ScrapeGraphAI — no crawl park exists or is needed; permit ingestion deferred pending owner consent policy",
+    "OpenCorporates/Hunter — 5th providers; revisit only after B6 realizes the pipeline and shows the enrichment gate needs them",
+    "Email address scraping — no email channel exists; CAN-SPAM lane is a separate product decision",
+    "Permit/GIS lead sourcing — DEFERRED under TCPA flag: scraped residential leads fail the consent gate the code enforces; non-E164 phone drift would evade the optout ledger. Owner decision required before any build."
+  ],
+
+  "deferred_items_with_triggers": [
+    {"item": "Postgres migration", "trigger": "DB > ~100MB, sustained >1 msg/sec, or multi-region"},
+    {"item": "OTel/Prom/Grafana", "trigger": "a second service/worker process splits off"},
+    {"item": "ML scoring", "trigger": ">=1k leads with outcome labels (unlock/dispute/refund/first_reply) from B5/B6 logging"},
+    {"item": "Permit-source ingestion", "trigger": "owner consent/outreach policy decision (TCPA) + B6 pipeline realized"},
+    {"item": "Experiments runtime consumer", "trigger": "B6 optional stretch not taken → decide consumer or demote to instrumentation-only"}
+  ]
+}
