@@ -333,6 +333,28 @@ def migrate(db_path: str = None) -> None:
         conn.commit()
         logger.info('Migration v7 applied successfully.')
 
+    # Migration v8: dedup pre-filter columns + indexes; processed_events index
+    if current_v < 8:
+        logger.info('Applying migration v8: dedup normalization columns, WAL/cleanup indexes...')
+        cols = [r[1] for r in conn.execute("PRAGMA table_info(lead)").fetchall()]
+        if "normalized_name" not in cols:
+            conn.execute("ALTER TABLE lead ADD COLUMN normalized_name TEXT COLLATE NOCASE")
+        if "normalized_last_name" not in cols:
+            conn.execute("ALTER TABLE lead ADD COLUMN normalized_last_name TEXT COLLATE NOCASE")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_lead_normalized_name ON lead(normalized_name)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_lead_normalized_last_name ON lead(normalized_last_name)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_lead_created_at ON lead(created_at)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_processed_events_processed_at ON processed_events(processed_at)")
+        conn.commit()
+
+        # Backfill normalized_name for existing rows (non-destructive; skips bad blobs)
+        from state_store import backfill_dedup_columns
+        backfilled = backfill_dedup_columns(conn)
+
+        conn.execute("INSERT OR IGNORE INTO schema_version (version) VALUES (8)")
+        conn.commit()
+        logger.info(f'Migration v8 applied successfully (backfilled {backfilled} lead rows).')
+
     logger.info('All migrations up to date.')
 
 if __name__ == '__main__':

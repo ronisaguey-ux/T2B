@@ -63,6 +63,13 @@ class Settings(BaseSettings):
     t2b_gemini_model: str = Field(default="gemini-3.1-flash-lite", alias="T2B_GEMINI_MODEL")
     t2b_router_keys: str = Field(default="", alias="T2B_ROUTER_KEYS")
     gemini_api_key: str = Field(default="", alias="GEMINI_API_KEY")
+    # SQLite durability/perf tuning (applied in state_store._get_conn at connection init)
+    # sqlite_sync_mode: "full" (fsync per commit, safest), "normal" (WAL default), "off" (fastest, risky)
+    sqlite_sync_mode: str = Field(default="normal", alias="T2B_SQLITE_SYNC")
+    subscription_cache_ttl_seconds: int = Field(default=3600, alias="T2B_SUBSCRIPTION_CACHE_TTL")
+    processed_events_retention_days: int = Field(default=30, alias="T2B_PROCESSED_EVENTS_RETENTION_DAYS")
+    wal_autocheckpoint_pages: int = Field(default=4000, alias="T2B_WAL_AUTOCHECKPOINT_PAGES")
+    wal_max_frames: int = Field(default=20000, alias="T2B_WAL_MAX_FRAMES")
 
     @model_validator(mode="after")
     def validate_production_keys(self) -> "Settings":
