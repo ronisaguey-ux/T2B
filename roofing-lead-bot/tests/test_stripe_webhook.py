@@ -147,3 +147,69 @@ def test_stripe_payment_link_metadata_no_buyer(monkeypatch):
     assert meta.get("credits") == "10"
     assert meta.get("plan_id") == "growth"
     assert "buyer" not in meta
+
+
+@pytest.mark.parametrize("placeholder", [
+    "placeholder",
+    "test",
+    "",
+    "whsec_placeholder",
+    "whsec_test",
+    "dummy",
+    "mock",
+    "token_placeholder",
+])
+def test_stripe_webhook_rejects_various_placeholder_secrets(client, monkeypatch, placeholder):
+    """Placeholder or missing Stripe secrets fail closed with 503 when mocks not permitted."""
+    monkeypatch.setenv("ALLOW_MOCK_WEBHOOKS", "0")
+    monkeypatch.setattr(settings, "stripe_webhook_secret", placeholder)
+    res = client.post("/webhooks/stripe", json={"id": "evt_test_placeholder"})
+    assert res.status_code == 503
+    assert "not configured" in res.get_json().get("error", "")
+
+
+def test_stripe_webhook_with_real_secret_rejects_unsigned_request(client, contractor, monkeypatch):
+    """When a real webhook secret is configured, requests without Stripe-Signature return 400."""
+    monkeypatch.setattr(settings, "stripe_webhook_secret", "whsec_real_secret_value_1234567890abcdef")
+    event_payload = {
+        "id": "evt_unsigned_attack_1",
+        "type": "checkout.session.completed",
+        "data": {"object": {"amount_total": 4000, "metadata": {"contractor_id": contractor, "credits": "40"}}}
+    }
+    before = _balance(contractor)
+    res = client.post("/webhooks/stripe", json=event_payload)
+    assert res.status_code == 400
+    assert "Invalid signature" in res.get_json().get("error", "")
+    assert _balance(contractor) == before  # No credits minted!
+
+
+def test_stripe_webhook_with_real_secret_rejects_invalid_signature(client, contractor, monkeypatch):
+    """When a real webhook secret is configured, invalid Stripe-Signature returns 400."""
+    monkeypatch.setattr(settings, "stripe_webhook_secret", "whsec_real_secret_value_1234567890abcdef")
+    event_payload = {
+        "id": "evt_bad_sig_attack_1",
+        "type": "checkout.session.completed",
+        "data": {"object": {"amount_total": 4000, "metadata": {"contractor_id": contractor, "credits": "40"}}}
+    }
+    before = _balance(contractor)
+    headers = {"Stripe-Signature": "t=1725200000,v1=invalid_forged_sig_deadbeef"}
+    res = client.post("/webhooks/stripe", json=event_payload, headers=headers)
+    assert res.status_code == 400
+    assert "Invalid signature" in res.get_json().get("error", "")
+    assert _balance(contractor) == before  # No credits minted!
+
+
+def test_unsigned_stripe_events_cannot_mint_credits_in_production(client, contractor, monkeypatch):
+    """In production, unsigned Stripe events are rejected with 503 even if ALLOW_MOCK_WEBHOOKS=1."""
+    monkeypatch.setattr(settings, "environment", "production")
+    monkeypatch.setattr(settings, "stripe_webhook_secret", "whsec_placeholder")
+    monkeypatch.setenv("ALLOW_MOCK_WEBHOOKS", "1")
+    before = _balance(contractor)
+    event_payload = {
+        "id": "evt_prod_fraud_mint",
+        "type": "checkout.session.completed",
+        "data": {"object": {"amount_total": 5000, "metadata": {"contractor_id": contractor, "credits": "40"}}}
+    }
+    res = client.post("/webhooks/stripe", json=event_payload)
+    assert res.status_code == 503
+    assert _balance(contractor) == before  # Balance is strictly untouched!

@@ -12,16 +12,26 @@ CSRF_COOKIE = "t2b_csrf"
 CSRF_TTL_SECONDS = 28800  # 8 hours
 
 
+_per_boot_csrf_secret: str | None = None
+
+
+def _get_dev_csrf_secret() -> str:
+    global _per_boot_csrf_secret
+    if not _per_boot_csrf_secret:
+        _per_boot_csrf_secret = secrets.token_urlsafe(32)
+    return _per_boot_csrf_secret
+
+
 def _get_secret() -> str:
     secret = settings.csrf_secret or settings.session_secret
-    if not secret:
+    if not secret or secret.startswith("dev-"):
         if settings.environment.lower() == "production":
-            raise RuntimeError("CSRF_SECRET must be configured in production")
+            raise RuntimeError("CSRF_SECRET must be configured in production and cannot start with 'dev-'")
         logger.warning(
-            "CSRF_SECRET is empty in development — using a per-boot random key; "
-            "csrf tokens reset on restart (a constant fallback would be forgeable)"
+            "CSRF_SECRET is empty or using insecure 'dev-' prefix in development — "
+            "using a per-boot random key; csrf tokens reset on restart (a constant fallback would be forgeable)"
         )
-        secret = secrets.token_urlsafe(32)
+        secret = _get_dev_csrf_secret()
     return secret
 
 

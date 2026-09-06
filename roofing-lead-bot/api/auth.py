@@ -212,19 +212,32 @@ def api_request_otp():
     if not allowed_ip:
         return jsonify({"error": "Daily OTP request limit exceeded for this IP", "retry_after": retry_ip}), 429, {"Retry-After": str(retry_ip)}
 
-    allowed_phone, retry_phone = check_sliding_rate_limit(f"otp_phone:{target}", 3, 3600)
-    if not allowed_phone:
-        return jsonify({"error": "Hourly OTP request limit exceeded for this target", "retry_after": retry_phone}), 429, {"Retry-After": str(retry_phone)}
+    target_norm = re.sub(r"[\r\n\t\x00-\x1f]", "", raw_target).strip().lower()
+    allowed_target, retry_target = check_sliding_rate_limit(f"otp_target:{target_norm}", 3, 300)
+    if not allowed_target:
+        return jsonify({
+            "error": "OTP request rate limit exceeded (maximum 3 requests per 300 seconds)",
+            "retry_after": retry_target
+        }), 429, {"Retry-After": str(retry_target)}
 
     result = request_otp(target, channel=channel)
     if not result.get("success"):
-        return jsonify(result), 429 if "locked out" in result.get("error", "") else 400
+        status = 429 if "locked out" in result.get("error", "").lower() else 400
+        headers = {}
+        if "retry_after_seconds" in result:
+            headers["Retry-After"] = str(result["retry_after_seconds"])
+        return jsonify(result), status, headers
 
     return jsonify(result), 200
 
 
 @auth_bp.route("/auth/verify-otp", methods=["POST"])
 def api_verify_otp():
+    ip = request.remote_addr or "127.0.0.1"
+    allowed_ip, retry_ip = check_sliding_rate_limit(f"otp_verify_ip:{ip}", 30, 300)
+    if not allowed_ip:
+        return jsonify({"error": "Verification rate limit exceeded", "retry_after": retry_ip}), 429, {"Retry-After": str(retry_ip)}
+
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
         return jsonify({"error": "Invalid request body"}), 400
@@ -242,7 +255,8 @@ def api_verify_otp():
 
     success, message = verify_otp(target, code)
     if not success:
-        return jsonify({"success": False, "error": message}), 400
+        status_code = 429 if "locked out" in message.lower() else 400
+        return jsonify({"success": False, "error": message}), status_code
 
     # Ensure contractor account exists and issue real session token
     conn = _get_conn()

@@ -8,16 +8,26 @@ from config import settings
 logger = logging.getLogger("security.sessions")
 
 
+_per_boot_session_secret: str | None = None
+
+
+def _get_dev_session_secret() -> str:
+    global _per_boot_session_secret
+    if not _per_boot_session_secret:
+        _per_boot_session_secret = secrets.token_urlsafe(32)
+    return _per_boot_session_secret
+
+
 def get_serializer() -> URLSafeTimedSerializer:
     secret = settings.session_secret
-    if not secret:
+    if not secret or secret.startswith("dev-"):
         if settings.environment.lower() == "production":
-            raise RuntimeError("SESSION_SECRET must be configured in production")
+            raise RuntimeError("SESSION_SECRET must be configured in production and cannot start with 'dev-'")
         logger.warning(
-            "SESSION_SECRET is empty in development — using a per-boot random key; "
-            "all sessions reset on restart (a constant fallback would be forgeable)"
+            "SESSION_SECRET is empty or using insecure 'dev-' prefix in development — "
+            "using a per-boot random key; all sessions reset on restart (a constant fallback would be forgeable)"
         )
-        secret = secrets.token_urlsafe(32)
+        secret = _get_dev_session_secret()
     return URLSafeTimedSerializer(
         secret_key=secret,
         salt="t2b-session-token"

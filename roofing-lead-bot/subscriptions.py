@@ -183,24 +183,21 @@ class SubscriptionManager:
 
     @staticmethod
     def record_credit_spend(tenant_id: str, credits: int, reason: str = "lead_unlock") -> bool:
-        """Decrement credit balance and record audit log."""
+        """Decrement credit balance and record audit log atomically."""
         if credits <= 0:
             return True
 
         conn = _get_conn()
-        acct = conn.execute(
-            "SELECT credit_balance FROM contractor_account WHERE contractor_id = ?",
-            (tenant_id,)
-        ).fetchone()
-
-        if not acct or acct[0] < credits:
-            return False
-
-        with conn:
-            conn.execute(
-                "UPDATE contractor_account SET credit_balance = credit_balance - ? WHERE contractor_id = ?",
-                (credits, tenant_id)
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            cur = conn.execute(
+                "UPDATE contractor_account SET credit_balance = credit_balance - ? WHERE contractor_id = ? AND credit_balance >= ?",
+                (credits, tenant_id, credits)
             )
+            if cur.rowcount == 0:
+                conn.rollback()
+                return False
+
             conn.execute(
                 "UPDATE subscription SET monthly_used = monthly_used + ? WHERE tenant_id = ? AND status = 'active'",
                 (credits, tenant_id)
@@ -210,7 +207,15 @@ class SubscriptionManager:
                 "VALUES (?, ?, 'credit_spend', 0, ?, ?, datetime('now'))",
                 (str(uuid.uuid4()), tenant_id, -credits, reason)
             )
-        return True
+            conn.commit()
+            return True
+        except Exception as e:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            logger.error(f"Error recording credit spend for {tenant_id}: {e}")
+            raise
 
     @staticmethod
     def record_credit_grant(tenant_id: str, credits: int, reason: str = "credit_grant") -> None:

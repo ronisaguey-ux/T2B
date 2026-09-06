@@ -13,33 +13,22 @@ import state_store
 @pytest.fixture(autouse=True)
 def setup_test_db(monkeypatch):
     """Automatically redirects user_state database target to temp directory during testing."""
-    temp_dir = tempfile.gettempdir()
-    test_db = os.path.join(temp_dir, "test_user_state.db")
+    import shutil
+    test_dir = tempfile.mkdtemp(prefix="t2b_test_")
+    test_db = os.path.join(test_dir, "test_user_state.db")
     
     # Close any pre-existing connection before switching DB_FILE
     state_store.cleanup_connections()
     monkeypatch.setattr(state_store, "DB_FILE", test_db)
     
-    # Remove existing db if dirty
-    for ext in ["", "-wal", "-shm"]:
-        path = test_db + ext
-        if os.path.exists(path):
-            try:
-                os.remove(path)
-            except Exception:
-                pass
-
     yield test_db
 
     # Teardown connection cleanup
     state_store.cleanup_connections()
-    for ext in ["", "-wal", "-shm"]:
-        path = test_db + ext
-        if os.path.exists(path):
-            try:
-                os.remove(path)
-            except Exception:
-                pass
+    try:
+        shutil.rmtree(test_dir, ignore_errors=True)
+    except Exception:
+        pass
 
 
 @pytest.fixture

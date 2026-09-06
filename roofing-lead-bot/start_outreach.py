@@ -35,7 +35,8 @@ def initiate_outreach():
             logger.warning(f"BLOCKED: {phone} is not in the ALLOWED_TEST_NUMBERS. Skipping cold outreach to comply with policy.")
             continue
 
-        lead_token = lead.get('lead_token') or hashlib.sha256(phone.encode()).hexdigest()[:10]
+        from state_store import mint_lead_token
+        lead_token = lead.get('lead_token') or mint_lead_token()
         invite_url = make_invite_link(lead_token)
         msg = (
             f"Hi {lead.get('first_name', '')}, I noticed {lead.get('company', '')} might need roofing help. "
