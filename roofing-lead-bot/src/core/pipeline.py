@@ -13,7 +13,7 @@ logger = logging.getLogger("core.pipeline")
 STOP_REGEX = re.compile(r"^(STOP|END|CANCEL|UNSUBSCRIBE|UNSUB|QUIT|REMOVE|STOPALL|STOP)[!. ]*$", re.IGNORECASE)
 HELP_REGEX = re.compile(r"^(HELP|INFO|SUPPORT)[!. ]*$", re.IGNORECASE)
 
-APPROVED_PRICES = {"$5", "$15", "$50", "$5/mo", "$15/mo", "$50/mo"}
+APPROVED_PRICES = {"$5", "$15", "$30", "$50", "$5/mo", "$15/mo", "$30/mo", "$50/mo"}
 
 
 def _normalize_text(text: str) -> str:

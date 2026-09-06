@@ -587,9 +587,10 @@ def save_state(state: dict):
 def check_and_record_event(event_id: str, source: str, conn: sqlite3.Connection = None) -> bool:
     """Idempotency check: insert event_id into processed_events table.
     Returns True if event is NEW and recorded. Returns False if duplicate.
+    Fails closed / raises on database error rather than silently masking errors.
     """
     if not event_id:
-        return True
+        return False
     if conn is None:
         conn = _get_conn()
     try:
@@ -601,7 +602,12 @@ def check_and_record_event(event_id: str, source: str, conn: sqlite3.Connection 
         return cursor.rowcount > 0
     except Exception as e:
         logger.error(f"Error recording event {event_id}: {e}")
-        return True
+        if conn:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+        raise
 
 
 def apply_payment_credit(contractor_id: str, credits: int = 1, lead_id: str = "", conn: sqlite3.Connection = None) -> dict:

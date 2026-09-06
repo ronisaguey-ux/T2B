@@ -73,13 +73,15 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_production_keys(self) -> "Settings":
-        """Strict fail-fast validation: raise RuntimeError if production keys are missing."""
+        """Strict fail-fast validation: raise RuntimeError if production keys are missing or insecure."""
         if self.environment.lower() == "production":
             missing = []
             for attr, env_name in REQUIRED_PROD_KEYS:
                 val = getattr(self, attr, None)
                 if not val or not str(val).strip():
                     missing.append(env_name)
+                elif attr in ("session_secret", "csrf_secret") and str(val).startswith("dev-"):
+                    missing.append(f"{env_name} (insecure 'dev-' prefix not allowed in production)")
             if missing:
                 raise RuntimeError(f"missing token configuration: {', '.join(missing)}")
         else:

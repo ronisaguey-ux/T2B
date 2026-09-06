@@ -8,6 +8,118 @@ const API_CONFIG = {
   latency: [300, 900]
 };
 
+function showMockBanner({ type, path, error }) {
+  if (typeof document === 'undefined') return;
+
+  const render = () => {
+    if (!document.body) return;
+    let banner = document.getElementById('t2b-mock-banner');
+    if (!banner) {
+      banner = document.createElement('div');
+      banner.id = 't2b-mock-banner';
+      banner.setAttribute('role', 'alert');
+      banner.setAttribute('aria-live', 'assertive');
+      banner.style.position = 'fixed';
+      banner.style.top = '0';
+      banner.style.left = '0';
+      banner.style.right = '0';
+      banner.style.zIndex = '99999';
+      banner.style.display = 'flex';
+      banner.style.alignItems = 'center';
+      banner.style.justifyContent = 'space-between';
+      banner.style.padding = '10px 18px';
+      banner.style.fontSize = '12px';
+      banner.style.fontFamily = 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
+      banner.style.fontWeight = '600';
+      banner.style.letterSpacing = '0.025em';
+      banner.style.lineHeight = '1.4';
+      banner.style.boxShadow = '0 4px 14px rgba(0, 0, 0, 0.4)';
+      banner.style.transition = 'all 0.2s ease-in-out';
+
+      const contentWrap = document.createElement('div');
+      contentWrap.className = 't2b-banner-content';
+      contentWrap.style.display = 'flex';
+      contentWrap.style.alignItems = 'center';
+      contentWrap.style.gap = '10px';
+      contentWrap.style.flexWrap = 'wrap';
+
+      const badge = document.createElement('span');
+      badge.className = 't2b-banner-badge';
+      badge.style.padding = '2px 8px';
+      badge.style.borderRadius = '4px';
+      badge.style.fontSize = '11px';
+      badge.style.fontWeight = '700';
+      badge.style.textTransform = 'uppercase';
+
+      const textSpan = document.createElement('span');
+      textSpan.className = 't2b-banner-text';
+
+      contentWrap.appendChild(badge);
+      contentWrap.appendChild(textSpan);
+      banner.appendChild(contentWrap);
+
+      const closeBtn = document.createElement('button');
+      closeBtn.textContent = '✕';
+      closeBtn.setAttribute('aria-label', 'Dismiss banner');
+      closeBtn.style.background = 'transparent';
+      closeBtn.style.border = 'none';
+      closeBtn.style.color = 'currentColor';
+      closeBtn.style.fontSize = '16px';
+      closeBtn.style.fontWeight = 'bold';
+      closeBtn.style.cursor = 'pointer';
+      closeBtn.style.padding = '2px 6px';
+      closeBtn.style.marginLeft = '12px';
+      closeBtn.style.lineHeight = '1';
+      closeBtn.addEventListener('click', () => {
+        banner.remove();
+      });
+      banner.appendChild(closeBtn);
+
+      document.body.prepend(banner);
+    }
+
+    const badge = banner.querySelector('.t2b-banner-badge');
+    const textSpan = banner.querySelector('.t2b-banner-text');
+
+    if (type === 'fallback') {
+      // Critical Red styling for unexpected backend failure
+      banner.style.background = '#7f1d1d';
+      banner.style.color = '#fecaca';
+      banner.style.borderBottom = '2px solid #ef4444';
+      if (badge) {
+        badge.textContent = 'BACKEND ERROR (MOCK FALLBACK)';
+        badge.style.background = '#ef4444';
+        badge.style.color = '#ffffff';
+      }
+      const errMsg = error ? (error.message || String(error)) : 'Request failed';
+      if (textSpan) {
+        textSpan.textContent = `API request to "${path}" failed (${errMsg}) — serving fallback demo data. Live database unavailable.`;
+      }
+      banner.dataset.type = 'fallback';
+    } else if (banner.dataset.type !== 'fallback') {
+      // Amber styling for explicit ?mock=1 mode
+      banner.style.background = '#78350f';
+      banner.style.color = '#fde68a';
+      banner.style.borderBottom = '2px solid #f59e0b';
+      if (badge) {
+        badge.textContent = 'DEMO MODE';
+        badge.style.background = '#f59e0b';
+        badge.style.color = '#000000';
+      }
+      if (textSpan) {
+        textSpan.textContent = `Showing simulated mock data (?mock=1 active). Live backend requests are bypassed.`;
+      }
+      banner.dataset.type = 'explicit';
+    }
+  };
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', render, { once: true });
+  } else {
+    render();
+  }
+}
+
 async function api(path, options = {}) {
   const isMock = API_CONFIG.mock;
   
@@ -21,7 +133,10 @@ async function api(path, options = {}) {
       return await response.json();
     } catch (err) {
       console.warn(`API: Fallback to mock for ${path}`, err);
+      showMockBanner({ type: 'fallback', path, error: err });
     }
+  } else {
+    showMockBanner({ type: 'explicit', path });
   }
 
   // Mock Latency

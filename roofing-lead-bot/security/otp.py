@@ -41,20 +41,34 @@ def request_otp(target: str, channel: str = 'sms') -> dict:
     now = time.time()
     with _otp_lock:
         entry = _otp_store.get(target_key)
-        if entry and entry.get('lockout_until', 0) > now:
-            remaining = int(entry['lockout_until'] - now)
+        # Check active lockout
+        if entry and (entry.get('lockout_until', 0) > now or entry.get('attempts_left', 1) <= 0):
+            lockout_until = entry.get('lockout_until', 0)
+            remaining = int(max(1, lockout_until - now)) if lockout_until > now else LOCKOUT_SECONDS
             return {
                 'success': False,
                 'error': 'Account locked out due to excessive failed attempts',
                 'retry_after_seconds': remaining
             }
 
+        # Prevent bypassing lockout by carrying over remaining attempts if active code is unexpired
+        attempts = MAX_ATTEMPTS
+        if entry and entry.get('expires_at', 0) > now:
+            attempts = min(MAX_ATTEMPTS, entry.get('attempts_left', MAX_ATTEMPTS))
+            if attempts <= 0:
+                entry['lockout_until'] = now + LOCKOUT_SECONDS
+                return {
+                    'success': False,
+                    'error': 'Account locked out due to excessive failed attempts',
+                    'retry_after_seconds': LOCKOUT_SECONDS
+                }
+
         code = generate_otp()
         code_hash = hashlib.sha256(code.encode()).hexdigest()
         _otp_store[target_key] = {
             'hash': code_hash,
             'expires_at': now + OTP_TTL_SECONDS,
-            'attempts_left': MAX_ATTEMPTS,
+            'attempts_left': attempts,
             'lockout_until': 0,
             'channel': channel,
         }
@@ -86,15 +100,17 @@ def verify_otp(target: str, code: str) -> Tuple[bool, str]:
         if not entry:
             return False, 'No OTP request found for this target. Please request one.'
 
-        if entry.get('lockout_until', 0) > now:
+        if entry.get('lockout_until', 0) > now or entry.get('attempts_left', 1) <= 0:
             return False, 'Account locked out. Try again later.'
 
         if entry['expires_at'] < now:
+            # Clean up expired un-locked entry to avoid state leak
+            _otp_store.pop(target_key, None)
             return False, 'OTP has expired. Please request a new code.'
 
         code_hash = hashlib.sha256(clean_code.encode()).hexdigest()
         if hmac.compare_digest(entry['hash'], code_hash):
-            del _otp_store[target_key]
+            _otp_store.pop(target_key, None)
             return True, 'Verification successful.'
 
         entry['attempts_left'] -= 1

@@ -2,7 +2,7 @@ import pytest
 import os
 import json
 import state_store
-from app import app
+from app import app, is_placeholder_secret, _is_mock_webhook_allowed
 from config import Settings, settings
 from monitor import redact
 from free_tier import TrialManager
@@ -58,7 +58,22 @@ def test_telegram_lead_token_exact_match(client, monkeypatch):
         })
         assert res_malformed.status_code == 404
 
-        # 3. Valid token converts
+        # 3. SQL wildcard injection attempt with single-char wildcard '_'
+        underscore_token = test_token[:-1] + "_"
+        res_wildcard_underscore = client.post("/webhooks/telegram", json={
+            "message": {"chat": {"id": "tg_chat_hack"}, "text": f"/start {underscore_token}"}
+        })
+        assert res_wildcard_underscore.status_code == 404
+
+        # 4. Direct state_store verification: wildcards and malformed tokens rejected
+        assert state_store.upgrade_lead_to_telegram(underscore_token, "tg_chat_hack") is False
+        assert state_store.upgrade_lead_to_telegram("_" * len(test_token), "tg_chat_hack") is False
+        assert state_store.upgrade_lead_to_telegram("%" * len(test_token), "tg_chat_hack") is False
+        assert state_store.upgrade_lead_to_telegram("short", "tg_chat_hack") is False
+        assert state_store.upgrade_lead_to_telegram("a" * 65, "tg_chat_hack") is False
+        assert state_store.upgrade_lead_to_telegram("token with spaces!", "tg_chat_hack") is False
+
+        # 5. Valid token converts
         res_valid = client.post("/webhooks/telegram", json={
             "message": {"chat": {"id": "tg_chat_valid_88"}, "text": f"/start {test_token}"}
         })
@@ -161,3 +176,191 @@ def test_logger_redaction():
     assert redact("david.miller@roofing.com") == "d•••r@roofing.com"
     assert redact("ab@c.com") == "•••@c.com"
     assert redact("") == ""
+
+
+# --- Webhook Security & Signatures Tests ---
+
+@pytest.mark.parametrize("secret,expected", [
+    (None, True),
+    ("", True),
+    ("   ", True),
+    ("placeholder", True),
+    ("test", True),
+    ("whsec_placeholder", True),
+    ("whsec_test", True),
+    ("token_placeholder", True),
+    ("dummy", True),
+    ("mock", True),
+    ("changeme", True),
+    ("my_placeholder_secret", True),
+    ("whsec_1234567890abcdef1234567890", False),
+    ("AC1234567890abcdef", False),
+    ("super_secret_telegram_token_xyz", False),
+])
+def test_is_placeholder_secret_detection(secret, expected):
+    assert is_placeholder_secret(secret) is expected
+
+
+def test_mock_webhook_disallowed_in_production(monkeypatch):
+    monkeypatch.setattr(settings, "environment", "production")
+    monkeypatch.setenv("ALLOW_MOCK_WEBHOOKS", "1")
+    assert _is_mock_webhook_allowed() is False
+
+
+def test_mock_webhook_disallowed_without_allow_mocks_env(monkeypatch):
+    monkeypatch.setattr(settings, "environment", "development")
+    monkeypatch.setenv("ALLOW_MOCK_WEBHOOKS", "0")
+    assert _is_mock_webhook_allowed() is False
+
+
+def test_mock_webhook_disallowed_outside_test_suite(monkeypatch):
+    monkeypatch.setattr(settings, "environment", "development")
+    monkeypatch.setenv("ALLOW_MOCK_WEBHOOKS", "1")
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setattr(app, "testing", False)
+    monkeypatch.setitem(app.config, "TESTING", False)
+    assert _is_mock_webhook_allowed() is False
+
+
+@pytest.mark.parametrize("placeholder", [
+    "placeholder",
+    "test",
+    "",
+    "token_placeholder",
+    "dummy",
+    "mock",
+])
+def test_twilio_sms_rejects_various_placeholder_secrets(client, monkeypatch, placeholder):
+    """Twilio SMS webhook rejects requests with 403 when auth token is placeholder and mocks disabled."""
+    monkeypatch.setenv("ALLOW_MOCK_WEBHOOKS", "0")
+    monkeypatch.setattr(settings, "twilio_auth_token", placeholder)
+    res = client.post("/webhooks/twilio-sms", data={"From": "+15551234567", "Body": "Hello"})
+    assert res.status_code == 403
+    assert "Forbidden" in res.get_json().get("error", "")
+
+
+def test_twilio_sms_rejects_missing_signature_when_configured(client, monkeypatch):
+    """Twilio SMS webhook rejects unsigned requests with 403 when real auth token is configured."""
+    monkeypatch.setattr(settings, "twilio_auth_token", "real_secret_token_1234567890")
+    res = client.post("/webhooks/twilio-sms", data={"From": "+15551234567", "Body": "Hello"})
+    assert res.status_code == 403
+    assert "Invalid signature" in res.get_json().get("error", "")
+
+
+def test_twilio_sms_rejects_invalid_signature_when_configured(client, monkeypatch):
+    """Twilio SMS webhook rejects invalid signatures with 403 when real auth token is configured."""
+    monkeypatch.setattr(settings, "twilio_auth_token", "real_secret_token_1234567890")
+    headers = {"X-Twilio-Signature": "invalid_signature_string"}
+    res = client.post("/webhooks/twilio-sms", data={"From": "+15551234567", "Body": "Hello"}, headers=headers)
+    assert res.status_code == 403
+    assert "Invalid signature" in res.get_json().get("error", "")
+
+
+@pytest.mark.parametrize("placeholder", [
+    "placeholder",
+    "test",
+    "",
+    "whsec_placeholder",
+    "dummy",
+    "mock",
+])
+def test_telegram_rejects_various_placeholder_secrets(client, monkeypatch, placeholder):
+    """Telegram webhook rejects requests with 403 when secret is placeholder and mocks disabled."""
+    monkeypatch.setenv("ALLOW_MOCK_WEBHOOKS", "0")
+    monkeypatch.setattr(settings, "telegram_webhook_secret", placeholder)
+    res = client.post("/webhooks/telegram", json={"message": {"chat": {"id": 123}, "text": "Hi"}})
+    assert res.status_code == 403
+    assert "Forbidden" in res.get_json().get("error", "")
+
+
+def test_telegram_rejects_missing_secret_token_when_configured(client, monkeypatch):
+    """Telegram webhook rejects requests without X-Telegram-Bot-Api-Secret-Token when secret is configured."""
+    monkeypatch.setattr(settings, "telegram_webhook_secret", "real_tg_secret_token_98765")
+    res = client.post("/webhooks/telegram", json={"message": {"chat": {"id": 123}, "text": "Hi"}})
+    assert res.status_code == 403
+    assert "Invalid secret token" in res.get_json().get("error", "")
+
+
+def test_telegram_rejects_invalid_secret_token_when_configured(client, monkeypatch):
+    """Telegram webhook rejects requests with invalid X-Telegram-Bot-Api-Secret-Token."""
+    monkeypatch.setattr(settings, "telegram_webhook_secret", "real_tg_secret_token_98765")
+    headers = {"X-Telegram-Bot-Api-Secret-Token": "wrong_attacker_secret"}
+    res = client.post("/webhooks/telegram", json={"message": {"chat": {"id": 123}, "text": "Hi"}}, headers=headers)
+    assert res.status_code == 403
+    assert "Invalid secret token" in res.get_json().get("error", "")
+
+
+def test_telegram_accepts_valid_secret_token_when_configured(client, monkeypatch):
+    """Telegram webhook accepts requests with valid X-Telegram-Bot-Api-Secret-Token."""
+    secret = "real_tg_secret_token_98765"
+    monkeypatch.setattr(settings, "telegram_webhook_secret", secret)
+    headers = {"X-Telegram-Bot-Api-Secret-Token": secret}
+    res = client.post("/webhooks/telegram", json={"message": {"chat": {"id": 123}, "text": "Hi"}}, headers=headers)
+    assert res.status_code == 200
+    assert res.get_json().get("status") == "accepted"
+
+
+@pytest.mark.parametrize("placeholder", ["", "placeholder", "test", "dummy"])
+def test_twilio_email_rejects_placeholder_secret(client, monkeypatch, placeholder):
+    """Twilio email webhook rejects requests when secret is missing or placeholder."""
+    monkeypatch.setenv("TWILIO_EMAIL_WEBHOOK_SECRET", placeholder)
+    res = client.post("/webhooks/twilio-email", json={"event": "spam"})
+    assert res.status_code == 403
+    assert "Email event webhook unconfigured" in res.get_json().get("error", "")
+
+
+def test_twilio_email_rejects_missing_signature(client, monkeypatch):
+    """Twilio email webhook rejects missing signature header."""
+    monkeypatch.setenv("TWILIO_EMAIL_WEBHOOK_SECRET", "valid_email_secret_xyz")
+    res = client.post("/webhooks/twilio-email", json={"event": "spam"})
+    assert res.status_code == 403
+    assert "Invalid signature" in res.get_json().get("error", "")
+
+
+def test_twilio_email_rejects_invalid_signature(client, monkeypatch):
+    """Twilio email webhook rejects invalid signature header."""
+    monkeypatch.setenv("TWILIO_EMAIL_WEBHOOK_SECRET", "valid_email_secret_xyz")
+    headers = {"X-Twilio-Email-Event-Webhook-Signature": "invalid_signature"}
+    res = client.post("/webhooks/twilio-email", json={"event": "spam"}, headers=headers)
+    assert res.status_code == 403
+    assert "Invalid signature" in res.get_json().get("error", "")
+
+
+def test_twilio_email_accepts_valid_signature(client, monkeypatch):
+    """Twilio email webhook accepts valid signature header."""
+    secret = "valid_email_secret_xyz"
+    monkeypatch.setenv("TWILIO_EMAIL_WEBHOOK_SECRET", secret)
+    headers = {"X-Twilio-Email-Event-Webhook-Signature": secret}
+    res = client.post("/webhooks/twilio-email", json={"event": "delivered"}, headers=headers)
+    assert res.status_code == 200
+    assert res.get_json().get("status") == "received"
+
+
+def test_csp_headers_no_unsafe_inline_or_eval(client):
+    """Verify CSP headers enforce script-src 'self' and prohibit 'unsafe-inline' and 'unsafe-eval' across routes."""
+    routes = ["/", "/auth/", "/contact.html", "/pricing.html", "/api/config"]
+    for route in routes:
+        res = client.get(route)
+        csp = res.headers.get("Content-Security-Policy", "")
+        assert "script-src 'self'" in csp, f"Expected script-src 'self' on {route}"
+        assert "'unsafe-inline'" not in csp, f"Found 'unsafe-inline' in CSP on {route}"
+        assert "'unsafe-eval'" not in csp, f"Found 'unsafe-eval' in CSP on {route}"
+
+
+def test_zero_inner_html_in_frontend():
+    """Verify zero innerHTML assignments across all HTML and JS files in frontend."""
+    import re
+    frontend_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../frontend"))
+    pattern = re.compile(r"\.innerHTML\s*=")
+    checked_files = 0
+    for root, _, files in os.walk(frontend_dir):
+        for f in files:
+            if f.endswith((".html", ".js")):
+                path = os.path.join(root, f)
+                with open(path, "r", encoding="utf-8") as file:
+                    content = file.read()
+                assert not pattern.search(content), f"Found .innerHTML assignment in {path}"
+                checked_files += 1
+    assert checked_files >= 10, f"Expected to check at least 10 frontend files, got {checked_files}"
+
+

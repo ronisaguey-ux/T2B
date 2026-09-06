@@ -4,6 +4,7 @@ import logging
 import hmac
 import hashlib
 import time
+from typing import Optional
 from flask import Flask, request, jsonify, make_response, g, send_from_directory, abort
 from ai_conversation import generate_response_sync
 from closing import create_stripe_payment_link, get_calendly_booking_link
@@ -208,7 +209,7 @@ def handle_inbound_message(channel: str, channel_key: str, incoming_msg: str, us
             else:
                 reply = (
                     "Choose a credit plan to get started: "
-                    "https://t2b.ai/pricing.html (Starter $5, Growth $15, Pro $50)"
+                    "https://t2b.ai/pricing.html (Starter $5, Growth $15, Pro $30)"
                 )
         elif intent == "schedule":
             email = user_data.get("email", "")
@@ -258,18 +259,61 @@ def handle_inbound_message(channel: str, channel_key: str, incoming_msg: str, us
     return {"status": "ok", "channel": channel, "to": user_number, "reply": reply}, 200
 
 
+def is_placeholder_secret(val: Optional[str]) -> bool:
+    """Return True if secret/token is missing, empty, or a recognized placeholder/test value."""
+    if not val or not isinstance(val, str):
+        return True
+    s = val.strip().lower()
+    if not s:
+        return True
+    placeholder_prefixes = (
+        "placeholder",
+        "test",
+        "mock",
+        "dummy",
+        "sample",
+        "changeme",
+        "token_placeholder",
+        "whsec_placeholder",
+        "whsec_test",
+    )
+    if s.startswith(placeholder_prefixes):
+        return True
+    if "placeholder" in s or s in ("none", "null", "undefined", "secret", "your_secret"):
+        return True
+    return False
+
+
+def _is_mock_webhook_allowed() -> bool:
+    """Allow mock webhook payloads ONLY within explicit automated test suites.
+    Strict fail-closed invariants:
+    1. NEVER allowed in production (regardless of environment variables).
+    2. Requires ALLOW_MOCK_WEBHOOKS == "1".
+    3. Requires active test runner context (app.testing, app.config['TESTING'], or PYTEST_CURRENT_TEST).
+    """
+    if settings.environment.lower() == "production":
+        return False
+    if os.environ.get("ALLOW_MOCK_WEBHOOKS", "0") != "1":
+        return False
+    is_test_suite = (
+        app.testing
+        or app.config.get("TESTING", False)
+        or bool(os.environ.get("PYTEST_CURRENT_TEST"))
+    )
+    return bool(is_test_suite)
+
+
 @app.route("/webhooks/twilio-sms", methods=["POST"])
 def webhook_twilio_sms():
     """Inbound Twilio SMS webhook with signature validation and deduplication."""
     adapter = SmsAdapter()
     
     auth_token = settings.twilio_auth_token
-    using_placeholder = (not auth_token) or auth_token.startswith(("placeholder", "test", "token_placeholder"))
-    allow_mocks = os.environ.get("ALLOW_MOCK_WEBHOOKS", "0") == "1"
+    using_placeholder = is_placeholder_secret(auth_token)
 
     if using_placeholder:
-        if settings.environment.lower() == "production" or not allow_mocks:
-            logger.critical("Twilio SMS webhook received without valid auth token and ALLOW_MOCK_WEBHOOKS!=1 — rejecting")
+        if not _is_mock_webhook_allowed():
+            logger.critical("Twilio SMS webhook received without valid auth token and test mocks not permitted — rejecting")
             return jsonify({"error": "Forbidden: Webhook unconfigured"}), 403
     else:
         sig = request.headers.get("X-Twilio-Signature", "")
@@ -282,7 +326,8 @@ def webhook_twilio_sms():
         return jsonify({"status": "ignored"}), 200
 
     # Idempotency check
-    msg_id = extra.get("message_sid") or f"sms_{from_phone}_{hash(body)}"
+    body_hash = hashlib.sha256(body.encode("utf-8")).hexdigest()[:16]
+    msg_id = extra.get("message_sid") or f"sms_{from_phone}_{body_hash}"
     if not check_and_record_event(msg_id, "twilio_sms"):
         logger.info(f"Duplicate SMS event {msg_id} ignored.")
         return jsonify({"status": "duplicate"}), 200
@@ -315,12 +360,11 @@ def webhook_telegram():
     adapter = TelegramAdapter()
     
     secret = settings.telegram_webhook_secret
-    using_placeholder = (not secret) or secret.startswith(("placeholder", "test", "whsec_placeholder"))
-    allow_mocks = os.environ.get("ALLOW_MOCK_WEBHOOKS", "0") == "1"
+    using_placeholder = is_placeholder_secret(secret)
 
     if using_placeholder:
-        if settings.environment.lower() == "production" or not allow_mocks:
-            logger.critical("Telegram webhook received without valid secret and ALLOW_MOCK_WEBHOOKS!=1 — rejecting")
+        if not _is_mock_webhook_allowed():
+            logger.critical("Telegram webhook received without valid secret and test mocks not permitted — rejecting")
             return jsonify({"error": "Forbidden: Webhook unconfigured"}), 403
     else:
         if not adapter.verify_signature(request.headers, secret):
@@ -334,7 +378,8 @@ def webhook_telegram():
         return jsonify({"status": "ignored"}), 200
 
     # Idempotency check
-    msg_id = str(extra.get("message_id") or f"tg_{chat_id}_{hash(text)}")
+    text_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+    msg_id = str(extra.get("message_id") or f"tg_{chat_id}_{text_hash}")
     if not check_and_record_event(msg_id, "telegram"):
         logger.info(f"Duplicate Telegram update {msg_id} ignored.")
         return jsonify({"status": "duplicate"}), 200
@@ -380,10 +425,14 @@ def webhook_telegram():
 def webhook_twilio_email():
     """Twilio Verify / Sendgrid email event webhook."""
     secret = os.getenv("TWILIO_EMAIL_WEBHOOK_SECRET", "")
-    sig = request.headers.get("X-Twilio-Email-Event-Webhook-Signature", "")
-    if not secret or not sig or not hmac.compare_digest(sig, secret):
-        logger.warning("Unauthenticated twilio-email webhook rejected")
+    if is_placeholder_secret(secret):
+        logger.warning("Unconfigured twilio-email webhook rejected")
         return jsonify({"error": "Forbidden: Email event webhook unconfigured"}), 403
+
+    sig = request.headers.get("X-Twilio-Email-Event-Webhook-Signature", "")
+    if not sig or not hmac.compare_digest(sig, secret):
+        logger.warning("Unauthenticated twilio-email webhook rejected")
+        return jsonify({"error": "Forbidden: Invalid signature"}), 403
 
     payload = request.get_json(silent=True) or {}
     logger.info("Received authenticated email event webhook")
@@ -399,17 +448,24 @@ def webhook_stripe():
     sig_header = request.headers.get("Stripe-Signature", "")
 
     secret = settings.stripe_webhook_secret
-    using_placeholder = (not secret) or secret.startswith("whsec_placeholder")
-    allow_mocks = os.environ.get("ALLOW_MOCK_WEBHOOKS", "0") == "1"
+    using_placeholder = is_placeholder_secret(secret)
 
     if using_placeholder:
-        # Mock events ONLY when ENVIRONMENT != production AND ALLOW_MOCK_WEBHOOKS=1
-        if settings.environment.lower() == "production" or not allow_mocks:
-            logger.critical("Stripe webhook received without valid secret and ALLOW_MOCK_WEBHOOKS!=1 — rejecting")
+        # Mock events ONLY when ENVIRONMENT != production AND strict testing mock flag is active
+        if not _is_mock_webhook_allowed():
+            logger.critical("Stripe webhook received without valid secret and test mocks not permitted — rejecting")
             return jsonify({"error": "Stripe webhook not configured"}), 503
 
-        event = request.get_json(silent=True) or {"id": f"evt_mock_{int(time.time())}", "type": "checkout.session.completed"}
+        raw_event = request.get_json(silent=True)
+        if raw_event is None:
+            raw_event = {"id": f"evt_mock_{int(time.time())}", "type": "checkout.session.completed"}
+        elif not isinstance(raw_event, dict):
+            return jsonify({"error": "Invalid event payload"}), 400
+        event = raw_event
     else:
+        if not sig_header:
+            logger.warning(f"Stripe signature verification failed: Missing Stripe-Signature header from {request.remote_addr}")
+            return jsonify({"error": "Invalid signature"}), 400
         try:
             event = stripe.Webhook.construct_event(
                 payload, sig_header, secret
@@ -417,6 +473,9 @@ def webhook_stripe():
         except Exception as e:
             logger.warning(f"Stripe signature verification failed: {e}")
             return jsonify({"error": "Invalid signature"}), 400
+
+    if not isinstance(event, dict):
+        return jsonify({"error": "Invalid event payload"}), 400
 
     event_id = event.get("id", "")
     if not check_and_record_event(event_id, "stripe"):

@@ -185,11 +185,17 @@ def unlock_lead(lead_id: str):
                 "code": "PAYWALL_CREDITS_EXHAUSTED"
             }), 402
 
-        # 3. Flip is_unlocked in the SAME transaction
-        conn.execute(
-            "UPDATE lead SET is_unlocked = 1, status = 'unlocked' WHERE lead_id = ?",
+        # 3. Flip is_unlocked in the SAME transaction (atomic CAS guard)
+        lead_cur = conn.execute(
+            "UPDATE lead SET is_unlocked = 1, status = 'unlocked' WHERE lead_id = ? AND is_unlocked = 0",
             (lead_id,)
         )
+        if lead_cur.rowcount == 0:
+            conn.rollback()
+            return jsonify({
+                "message": "Lead already unlocked",
+                "lead": format_lead_payload(row, True)
+            }), 200
 
         # 4. Write audit log
         conn.execute(
