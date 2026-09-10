@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # T2B Metrics & Health Alert Script (A1-A7)
 # Checks /api/metrics and local SQLite database.
-# Dedupe via state file. Delivery via tg_send.sh to 8932953349.
+# Dedupe via state file. Delivery via tg_send.sh (chat id comes from its own bot.env).
 set -euo pipefail
 
 METRICS_URL="${T2B_METRICS_URL:-http://127.0.0.1:5000/api/metrics}"
@@ -9,7 +9,6 @@ HEALTH_URL="${T2B_HEALTH_URL:-http://127.0.0.1:5000/api/health}"
 DB_PATH="${T2B_DB_PATH:-/home/roni/Roni_workspace/t2b/roofing-lead-bot/user_state.db}"
 STATE_FILE="${T2B_ALERT_STATE:-/tmp/t2b_metrics_alert_state.json}"
 TG_SEND="/home/roni/Roni_workspace/telebridge/tg_send.sh"
-TG_CHAT="8932953349"
 RUN_MODE="${RUN_MODE:-0}"
 
 notify() {
@@ -32,7 +31,10 @@ notify() {
         echo "ALERT DRY-RUN: $full_msg"
     else
         if [ -x "$TG_SEND" ]; then
-            "$TG_SEND" "$TG_CHAT" "$full_msg" || echo "Warn: tg_send failed" >&2
+            # tg_send.sh takes exactly ONE positional argument; it reads the chat id from
+            # bot.env. Passing the chat id first sent Bob the literal id and silently
+            # dropped every alert body.
+            "$TG_SEND" "$full_msg" || echo "Warn: tg_send failed" >&2
         else
             echo "$full_msg" >&2
         fi
