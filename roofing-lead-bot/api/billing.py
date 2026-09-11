@@ -78,13 +78,14 @@ def get_billing():
     # Get transactions from audit_log (latest 20 desc)
     tx_cursor = conn.execute(
         "SELECT created_at, action, delta_credits, amount_cents FROM audit_log "
-        "WHERE tenant_id = ? AND action IN ('credit_spend', 'credit_grant', 'trial_started', 'payment_received', 'subscription_created', 'subscription_renewed', 'subscription_upgrade') "
+        "WHERE tenant_id = ? AND action IN ('credit_spend', 'lead_unlock', 'credit_grant', 'trial_started', 'payment_received', 'subscription_created', 'subscription_renewed', 'subscription_upgrade') "
         "ORDER BY created_at DESC LIMIT 20",
         (contractor_id,)
     )
 
     action_label_map = {
         "credit_spend": "Lead unlocked",
+        "lead_unlock": "Lead unlocked",
         "credit_grant": "Credits granted",
         "trial_started": "Trial started",
         "payment_received": "Payment received",

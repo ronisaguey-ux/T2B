@@ -120,7 +120,7 @@ def _ensure_pool() -> List["_LoopWorker"]:
     """Return the live pool, restarting dead loop threads if needed."""
     global _pool
     with _pool_lock:
-        healthy = lambda w: not w.dead and not w.loop.is_closed()  # noqa: E731
+        healthy = lambda w: not w.dead and not w.loop.is_closed() and (w.thread is not None and w.thread.is_alive())  # noqa: E731
         if len(_pool) != _pool_size() or not all(healthy(w) for w in _pool):
             _pool = [_start_worker() for _ in range(_pool_size())]
         return _pool

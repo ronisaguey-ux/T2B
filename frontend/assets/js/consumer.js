@@ -44,3 +44,10 @@ let currentStep = 1;
       success.style.opacity = '0';
       setTimeout(() => { success.style.opacity = '1'; success.style.transition = 'opacity 0.5s ease-in'; }, 50);
     }
+
+    // Expose to window for inline onclick handlers in HTML
+    if (typeof window !== 'undefined') {
+      window.nextStep = nextStep;
+      window.prevStep = prevStep;
+      window.submitForm = submitForm;
+    }

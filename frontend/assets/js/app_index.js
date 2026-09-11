@@ -1,4 +1,4 @@
-import api from '../assets/api.js';
+import api from '../api.js';
 
 // Tab Navigation Logic
 const tabs = document.querySelectorAll('.tab-btn');

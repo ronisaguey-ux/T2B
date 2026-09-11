@@ -94,7 +94,7 @@ def list_leads():
     search_query = request.args.get("q", "").lower()
 
     conn = _get_conn()
-    query = """SELECT lead_id, tenant_id, vertical, lead_data, quality_score, status, price_tier, created_at, is_unlocked 
+    query = """SELECT lead_id, tenant_id, vertical, lead_data, COALESCE(quality_score, score, 0.0), status, price_tier, created_at, is_unlocked 
                FROM lead WHERE (tenant_id = ? OR contractor_id = ?)"""
     params = [contractor_id, contractor_id]
 
@@ -124,7 +124,7 @@ def get_lead(lead_id: str):
     contractor_id = g.contractor_id
     conn = _get_conn()
     row = conn.execute(
-        """SELECT lead_id, tenant_id, vertical, lead_data, quality_score, status, price_tier, created_at, is_unlocked 
+        """SELECT lead_id, tenant_id, vertical, lead_data, COALESCE(quality_score, score, 0.0), status, price_tier, created_at, is_unlocked 
            FROM lead WHERE lead_id = ? AND (tenant_id = ? OR contractor_id = ?)""",
         (lead_id, contractor_id, contractor_id)
     ).fetchone()
@@ -199,16 +199,16 @@ def unlock_lead(lead_id: str):
 
         # 4. Write audit log
         conn.execute(
-            """INSERT INTO audit_log (log_id, tenant_id, action, amount_cents) 
-               VALUES (?, ?, 'lead_unlock', 0)""",
-            (str(uuid.uuid4())[:8], contractor_id)
+            """INSERT INTO audit_log (log_id, tenant_id, action, amount_cents, delta_credits, notes, created_at) 
+               VALUES (?, ?, 'credit_spend', 0, -1, ?, datetime('now'))""",
+            (str(uuid.uuid4())[:8], contractor_id, f"lead_unlock:{lead_id}")
         )
 
         conn.commit()
 
         # Fetch updated unlocked lead
         updated_row = conn.execute(
-            """SELECT lead_id, tenant_id, vertical, lead_data, quality_score, status, price_tier, created_at, is_unlocked 
+            """SELECT lead_id, tenant_id, vertical, lead_data, COALESCE(quality_score, score, 0.0), status, price_tier, created_at, is_unlocked 
                FROM lead WHERE lead_id = ?""",
             (lead_id,)
         ).fetchone()

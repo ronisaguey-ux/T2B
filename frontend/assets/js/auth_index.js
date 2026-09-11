@@ -1,4 +1,4 @@
-import api from '../assets/api.js';
+import api from '../api.js';
 
 function getCsrfToken() {
   const match = document.cookie.match(new RegExp('(^|;\\s*)t2b_csrf=([^;]+)'));

@@ -151,10 +151,10 @@ def get_metrics():
     # M11: Credits consumed
     try:
         if is_admin:
-            m11_credits = conn.execute("SELECT SUM(delta_credits) FROM audit_log WHERE delta_credits > 0 AND action = 'unlock_lead' AND created_at >= datetime('now', '-30 days')").fetchone()[0] or cur_unlocked
+            m11_credits = conn.execute("SELECT SUM(ABS(delta_credits)) FROM audit_log WHERE action IN ('unlock_lead', 'lead_unlock', 'credit_spend') AND created_at >= datetime('now', '-30 days')").fetchone()[0] or cur_unlocked
         else:
             m11_credits = conn.execute(
-                "SELECT SUM(delta_credits) FROM audit_log WHERE tenant_id = ? AND delta_credits > 0 AND action = 'unlock_lead' AND created_at >= datetime('now', '-30 days')",
+                "SELECT SUM(ABS(delta_credits)) FROM audit_log WHERE tenant_id = ? AND action IN ('unlock_lead', 'lead_unlock', 'credit_spend') AND created_at >= datetime('now', '-30 days')",
                 (contractor_id,)
             ).fetchone()[0] or cur_unlocked
     except Exception:

@@ -139,6 +139,10 @@ fi
 # 9. Generate valid auth session token for authenticated endpoints
 auth_token=$(python3 -c "
 import sys; sys.path.insert(0, '/home/roni/Roni_workspace/t2b/roofing-lead-bot')
+from state_store import _get_conn
+conn = _get_conn()
+with conn:
+    conn.execute(\"INSERT OR IGNORE INTO contractor_account (contractor_id, email, session_epoch) VALUES ('smoke_contractor', 'smoke@t2b.local', 0)\")
 from security.sessions import create_session_token
 print(create_session_token({'contractor_id': 'smoke_contractor', 'email': 'smoke@t2b.local'}))
 ")

@@ -125,9 +125,9 @@ def process_one_turn(row: tuple) -> bool:
                 (turn_id, user_number, channel, incoming_msg, pipeline_res.intent.value, pipeline_res.extraction.model_dump_json())
             )
             conn.execute(
-                "UPDATE lead SET score = ?, score_json = ?, extraction_json = ?, needs_human_review = ? "
+                "UPDATE lead SET quality_score = ?, score = ?, score_json = ?, extraction_json = ?, needs_human_review = ? "
                 "WHERE json_extract(lead_data, '$.phone') = ? OR lead_id = ?",
-                (pipeline_res.score, json.dumps(pipeline_res.factors), pipeline_res.extraction.model_dump_json(),
+                (pipeline_res.score, pipeline_res.score, json.dumps(pipeline_res.factors), pipeline_res.extraction.model_dump_json(),
                  1 if pipeline_res.needs_human_review else 0, user_number, user_number)
             )
 

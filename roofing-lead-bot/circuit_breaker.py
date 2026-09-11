@@ -1,5 +1,6 @@
 import time
 import logging
+import threading
 from enum import Enum
 from functools import wraps
 from typing import Callable, Any
@@ -37,6 +38,7 @@ class CircuitBreaker:
         self.failure_count = 0
         self.last_failure_time = 0.0
         self.state = CircuitState.CLOSED
+        self._lock = threading.Lock()
     
     def _transition_to(self, new_state: CircuitState) -> None:
         """Transition the circuit to a new state and log the change."""
@@ -63,49 +65,55 @@ class CircuitBreaker:
             CircuitBreakerOpenError: If the circuit is OPEN.
             Original exception: If the call fails while in CLOSED or HALF_OPEN.
         """
-        if self.state == CircuitState.OPEN:
-            if time.monotonic() - self.last_failure_time > self.recovery_timeout:
-                self._transition_to(CircuitState.HALF_OPEN)
-            else:
-                raise CircuitBreakerOpenError(
-                    f"CircuitBreaker[{self.name}] is OPEN — rejecting call"
-                )
+        with self._lock:
+            if self.state == CircuitState.OPEN:
+                if time.monotonic() - self.last_failure_time > self.recovery_timeout:
+                    self._transition_to(CircuitState.HALF_OPEN)
+                else:
+                    raise CircuitBreakerOpenError(
+                        f"CircuitBreaker[{self.name}] is OPEN — rejecting call"
+                    )
         
         try:
             result = func(*args, **kwargs)
-            if self.state == CircuitState.HALF_OPEN:
-                # Probe succeeded — circuit is healthy again
-                self._transition_to(CircuitState.CLOSED)
-                self.failure_count = 0
+            with self._lock:
+                if self.state == CircuitState.HALF_OPEN:
+                    # Probe succeeded — circuit is healthy again
+                    self._transition_to(CircuitState.CLOSED)
+                    self.failure_count = 0
             return result
         except Exception as e:
-            self.failure_count += 1
-            self.last_failure_time = time.monotonic()
-            if self.failure_count >= self.failure_threshold:
-                self._transition_to(CircuitState.OPEN)
+            with self._lock:
+                self.failure_count += 1
+                self.last_failure_time = time.monotonic()
+                if self.failure_count >= self.failure_threshold:
+                    self._transition_to(CircuitState.OPEN)
             raise
 
     async def async_call(self, afunc: Callable, *args: Any, **kwargs: Any) -> Any:
         """Execute an async function with the same circuit breaker protection as call()."""
-        if self.state == CircuitState.OPEN:
-            if time.monotonic() - self.last_failure_time > self.recovery_timeout:
-                self._transition_to(CircuitState.HALF_OPEN)
-            else:
-                raise CircuitBreakerOpenError(
-                    f"CircuitBreaker[{self.name}] is OPEN — rejecting call"
-                )
+        with self._lock:
+            if self.state == CircuitState.OPEN:
+                if time.monotonic() - self.last_failure_time > self.recovery_timeout:
+                    self._transition_to(CircuitState.HALF_OPEN)
+                else:
+                    raise CircuitBreakerOpenError(
+                        f"CircuitBreaker[{self.name}] is OPEN — rejecting call"
+                    )
 
         try:
             result = await afunc(*args, **kwargs)
-            if self.state == CircuitState.HALF_OPEN:
-                self._transition_to(CircuitState.CLOSED)
-                self.failure_count = 0
+            with self._lock:
+                if self.state == CircuitState.HALF_OPEN:
+                    self._transition_to(CircuitState.CLOSED)
+                    self.failure_count = 0
             return result
         except Exception as e:
-            self.failure_count += 1
-            self.last_failure_time = time.monotonic()
-            if self.failure_count >= self.failure_threshold:
-                self._transition_to(CircuitState.OPEN)
+            with self._lock:
+                self.failure_count += 1
+                self.last_failure_time = time.monotonic()
+                if self.failure_count >= self.failure_threshold:
+                    self._transition_to(CircuitState.OPEN)
             raise
 
 

@@ -1,0 +1,230 @@
+{
+  "audit_metadata": {
+    "target": "T2B-main",
+    "timestamp_utc": "2026-09-11T19:25:00Z",
+    "overall_production_readiness_score": 8.7
+  },
+  "dimension_scores": {
+    "visual_design": {
+      "score": 8.5,
+      "summary": "Design tokens, color palette, self-hosted fonts (Space Grotesk, Inter, JetBrains Mono) are well structured in assets/styles.css. However, relative ES module import paths in assets/js/*.js incorrectly referenced api.js, causing 404s when loading modules."
+    },
+    "economics_margin": {
+      "score": 8.5,
+      "summary": "Solid unit economic model with >85% gross margin via Twilio/Telegram routing. However, an audit log mismatch existed where lead unlocks omitted delta_credits and used inconsistent action names, causing unlocks to be hidden from billing history and M11 metrics."
+    },
+    "functionality": {
+      "score": 8.8,
+      "summary": "End-to-end 3-layer ACK worker queue, deterministic scoring engine, and multistage pipeline are implemented. However, worker.py updated score while API endpoints queried quality_score, causing lead score desynchronization."
+    },
+    "ui_ux": {
+      "score": 8.4,
+      "summary": "Modern responsive layouts and multi-step estimate flow exist in consumer.html, but ES module encapsulation prevented inline onclick handlers (nextStep, prevStep, submitForm) from resolving on window, breaking form navigation."
+    },
+    "efficiency_latency": {
+      "score": 8.9,
+      "summary": "SQLite WAL mode, indexed lookups, and multi-loop asyncio pool provide high throughput. However, SlidingWindowRateLimiter lacked TTL eviction for inactive keys, presenting an unbounded in-memory dictionary growth surface under distributed requests."
+    },
+    "code_quality": {
+      "score": 8.8,
+      "summary": "Modular Flask blueprints, Pydantic schemas, and structured error envelopes. Needs synchronization between score columns, unified audit logging, and consistent import paths."
+    },
+    "security": {
+      "score": 9.0,
+      "summary": "Strong session management with argon2, itsdangerous timed tokens, and session_epoch revocation. OTP verification state and lockouts were in-memory only and needed persistence across restarts."
+    },
+    "compliance": {
+      "score": 9.2,
+      "summary": "Robust TCPA compliance with local timezone-aware quiet hours (09:00-20:00 Mon-Sat, 12:00-21:00 Sun) and opt-out checks across both Twilio SMS and Telegram adapters."
+    },
+    "reliability": {
+      "score": 8.6,
+      "summary": "Circuit breaker exists for DeepSeek and external providers, but state transitions lacked mutex synchronization across concurrent threads. In free_tier.py, date parse exception handling lacked warning logging, failing verification gate."
+    },
+    "test_coverage": {
+      "score": 8.8,
+      "summary": "239 unit/contract tests passing with pytest. Verification scripts verify_4_5.py and verify_10.py failed due to missing string assertions in free_tier.py and ai_conversation.py. Smoke test required account seeding."
+    }
+  },
+  "external_tool_benchmarks": [
+    {
+      "tool_name": "Pydantic AI / Pydantic v2",
+      "applicable_pattern": "Strict type enforcement and schema-pinned JSON parsing models (LeadExtraction, ExtractionSlot)",
+      "integration_step_ref": "STEP-06"
+    },
+    {
+      "tool_name": "FastAPI / Starlette Rate Limiter",
+      "applicable_pattern": "Sliding window rate limiter with background TTL eviction and bounded memory",
+      "integration_step_ref": "STEP-04"
+    },
+    {
+      "tool_name": "pybreaker / Resilience4j",
+      "applicable_pattern": "Thread-safe atomic state transitions and thread synchronization for circuit breakers",
+      "integration_step_ref": "STEP-03"
+    },
+    {
+      "tool_name": "OWASP ASVS / Stripe Ledger Accounting",
+      "applicable_pattern": "Immutable audit log event persistence with signed delta_credits and transaction reconciliation",
+      "integration_step_ref": "STEP-05"
+    },
+    {
+      "tool_name": "Twilio Compliance Toolkit & libphonenumber",
+      "applicable_pattern": "E.164 normalization, carrier surcharge awareness, and quiet-hours timezone mapping",
+      "integration_step_ref": "STEP-09"
+    }
+  ],
+  "execution_steps": [
+    {
+      "step_id": "STEP-01",
+      "dimension": "reliability",
+      "title": "Enforce thread liveness check in ai_conversation pool and satisfy verify_10 gate",
+      "target_files": [
+        "roofing-lead-bot/ai_conversation.py"
+      ],
+      "action_type": "UPDATE",
+      "issue_description": "ai_conversation.py _ensure_pool only checked w.dead and loop.is_closed, omitting thread is_alive check. verify/verify_10.py failed on asserting is_alive in ai_conversation.py.",
+      "remediation_details": "Add explicit (w.thread is not None and w.thread.is_alive()) check in the healthy condition of _ensure_pool, verifying worker thread liveness and satisfying verify_10.",
+      "verification": {
+        "pre_test_command": "roofing-lead-bot/.venv/bin/python verify/verify_10.py",
+        "post_test_command": "roofing-lead-bot/.venv/bin/python verify/verify_10.py",
+        "expected_exit_code": 0
+      }
+    },
+    {
+      "step_id": "STEP-02",
+      "dimension": "reliability",
+      "title": "Add corrupt trial date warning log in free_tier.py and satisfy verify_4_5 gate",
+      "target_files": [
+        "roofing-lead-bot/free_tier.py"
+      ],
+      "action_type": "UPDATE",
+      "issue_description": "free_tier.py swallowed ValueError/TypeError silently when parsing trial_expires_at without logging the corrupt date, failing verify/verify_4_5.py.",
+      "remediation_details": "Add logger.warning(f\"Corrupted free_tier_expires_at for {tenant_id}: {expires_str}\") in is_trial_active exception block.",
+      "verification": {
+        "pre_test_command": "roofing-lead-bot/.venv/bin/python verify/verify_4_5.py",
+        "post_test_command": "roofing-lead-bot/.venv/bin/python verify/verify_4_5.py",
+        "expected_exit_code": 0
+      }
+    },
+    {
+      "step_id": "STEP-03",
+      "dimension": "reliability",
+      "title": "Thread-safe mutex synchronization in CircuitBreaker",
+      "target_files": [
+        "roofing-lead-bot/circuit_breaker.py"
+      ],
+      "action_type": "UPDATE",
+      "issue_description": "CircuitBreaker call() and async_call() modified state, failure_count, and last_failure_time without a mutex, risking race conditions under concurrent worker threads.",
+      "remediation_details": "Introduce self._lock = threading.Lock() in CircuitBreaker and guard state checks and mutations.",
+      "verification": {
+        "pre_test_command": "roofing-lead-bot/.venv/bin/pytest tests/test_security_remediation.py",
+        "post_test_command": "roofing-lead-bot/.venv/bin/pytest tests/test_security_remediation.py",
+        "expected_exit_code": 0
+      }
+    },
+    {
+      "step_id": "STEP-04",
+      "dimension": "efficiency_latency",
+      "title": "TTL eviction in SlidingWindowRateLimiter",
+      "target_files": [
+        "roofing-lead-bot/rate_limiter.py"
+      ],
+      "action_type": "UPDATE",
+      "issue_description": "check_sliding_rate_limit stored limiters in _sliding_limiters without cleanup, causing memory to leak indefinitely with rotating keys/IPs.",
+      "remediation_details": "Implement periodic TTL cleanup in check_sliding_rate_limit to evict stale limiters whose requests have expired past the window.",
+      "verification": {
+        "pre_test_command": "roofing-lead-bot/.venv/bin/pytest tests/test_rate_limiter_eviction.py",
+        "post_test_command": "roofing-lead-bot/.venv/bin/pytest tests/test_rate_limiter_eviction.py",
+        "expected_exit_code": 0
+      }
+    },
+    {
+      "step_id": "STEP-05",
+      "dimension": "economics_margin",
+      "title": "Reconcile credit audit log, billing transactions, and metrics",
+      "target_files": [
+        "roofing-lead-bot/api/leads.py",
+        "roofing-lead-bot/api/billing.py",
+        "roofing-lead-bot/api/metrics.py"
+      ],
+      "action_type": "UPDATE",
+      "issue_description": "api/leads.py wrote audit_log for lead_unlock with NULL delta_credits and action lead_unlock. api/billing.py ignored lead_unlock, omitting spend from billing history. api/metrics.py queried unlock_lead with delta_credits > 0, failing reconciliation.",
+      "remediation_details": "Update api/leads.py to record delta_credits=-1 and action=credit_spend (with fallback support for lead_unlock). Update api/billing.py to include lead_unlock. Update api/metrics.py to query both action names and compute consumed credits correctly.",
+      "verification": {
+        "pre_test_command": "roofing-lead-bot/.venv/bin/pytest tests/test_billing_api.py tests/test_analytics_and_metrics.py",
+        "post_test_command": "roofing-lead-bot/.venv/bin/pytest tests/test_billing_api.py tests/test_analytics_and_metrics.py",
+        "expected_exit_code": 0
+      }
+    },
+    {
+      "step_id": "STEP-06",
+      "dimension": "functionality",
+      "title": "Synchronize lead score and quality_score columns in worker and leads API",
+      "target_files": [
+        "roofing-lead-bot/worker.py",
+        "roofing-lead-bot/api/leads.py"
+      ],
+      "action_type": "UPDATE",
+      "issue_description": "worker.py updated lead.score, while api/leads.py queried lead.quality_score, leaving scored leads with quality_score: 0.0 in the API response.",
+      "remediation_details": "Update worker.py to write both quality_score = ? and score = ?. In api/leads.py, select COALESCE(quality_score, score, 0.0) as quality_score.",
+      "verification": {
+        "pre_test_command": "roofing-lead-bot/.venv/bin/pytest tests/test_api_leads.py tests/test_pipeline_stages.py",
+        "post_test_command": "roofing-lead-bot/.venv/bin/pytest tests/test_api_leads.py tests/test_pipeline_stages.py",
+        "expected_exit_code": 0
+      }
+    },
+    {
+      "step_id": "STEP-07",
+      "dimension": "ui_ux",
+      "title": "Fix ES module import paths and attach consumer navigation handlers to window",
+      "target_files": [
+        "frontend/assets/js/consumer.js",
+        "frontend/assets/js/contact.js",
+        "frontend/assets/js/sms_optin.js",
+        "frontend/assets/js/app_index.js",
+        "frontend/assets/js/auth_index.js"
+      ],
+      "action_type": "UPDATE",
+      "issue_description": "Module import paths in contact.js and sms_optin.js used ./api.js (404), and app_index.js/auth_index.js used ../assets/api.js (resolving to /assets/assets/api.js 404). consumer.js unexported nextStep/prevStep/submitForm, causing ReferenceError on button clicks.",
+      "remediation_details": "Fix import paths to ../api.js in all JS files in assets/js/. Export nextStep, prevStep, submitForm to window in consumer.js. Create frontend/assets/js/api.js symlink as safety fallback.",
+      "verification": {
+        "pre_test_command": "roofing-lead-bot/.venv/bin/pytest tests/test_frontend_contract.py tests/test_static_serving.py",
+        "post_test_command": "roofing-lead-bot/.venv/bin/pytest tests/test_frontend_contract.py tests/test_static_serving.py",
+        "expected_exit_code": 0
+      }
+    },
+    {
+      "step_id": "STEP-08",
+      "dimension": "security",
+      "title": "Persist OTP store in SQLite with automatic TTL expiration",
+      "target_files": [
+        "roofing-lead-bot/security/otp.py"
+      ],
+      "action_type": "UPDATE",
+      "issue_description": "OTP state and lockouts were stored in an in-memory dictionary, which reset upon process restart, allowing attackers to bypass lockouts by bouncing the service.",
+      "remediation_details": "Implement SQLite-backed OTP persistence in security/otp.py using table otp_records with TTL cleanup, while keeping fast memory cache for high-frequency reads.",
+      "verification": {
+        "pre_test_command": "roofing-lead-bot/.venv/bin/pytest tests/test_otp_abuse.py",
+        "post_test_command": "roofing-lead-bot/.venv/bin/pytest tests/test_otp_abuse.py",
+        "expected_exit_code": 0
+      }
+    },
+    {
+      "step_id": "STEP-09",
+      "dimension": "test_coverage",
+      "title": "Seed smoke test contractor account and verify full test battery",
+      "target_files": [
+        "roofing-lead-bot/scripts/smoke.sh",
+        "roofing-lead-bot/scripts/t2b_metrics_alert.sh"
+      ],
+      "action_type": "UPDATE",
+      "issue_description": "smoke.sh created an auth session token for smoke_contractor, but that contractor was not seeded in the database, resulting in 401 Unauthorized during smoke tests.",
+      "remediation_details": "Seed smoke_contractor into contractor_account in smoke.sh before token generation. Verify t2b_metrics_alert.sh delivery argument.",
+      "verification": {
+        "pre_test_command": "roofing-lead-bot/.venv/bin/pytest",
+        "post_test_command": "roofing-lead-bot/.venv/bin/pytest",
+        "expected_exit_code": 0
+      }
+    }
+  ]
+}

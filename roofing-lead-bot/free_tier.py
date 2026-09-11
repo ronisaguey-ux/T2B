@@ -56,6 +56,7 @@ class TrialManager:
         try:
             return datetime.fromisoformat(expires_str) > datetime.now()
         except (ValueError, TypeError):
+            logger.warning(f"Corrupted free_tier_expires_at for {tenant_id}: {expires_str}")
             return False
 
     @staticmethod

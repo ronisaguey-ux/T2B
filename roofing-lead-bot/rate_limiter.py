@@ -63,10 +63,12 @@ class SlidingWindowRateLimiter:
         self.limit = int(limit)
         self.window = float(window_seconds)
         self.requests: list[float] = []
+        self.last_seen = time.monotonic()
         self._lock = threading.Lock()
 
     def allow(self) -> tuple[bool, int]:
         now = time.monotonic()
+        self.last_seen = now
         cutoff = now - self.window
         with self._lock:
             self.requests = [t for t in self.requests if t > cutoff]
@@ -77,12 +79,38 @@ class SlidingWindowRateLimiter:
             retry_after = max(1, int(oldest + self.window - now))
             return False, retry_after
 
+    def is_stale(self, now: Optional[float] = None) -> bool:
+        """Check if limiter has no active requests and has been idle longer than its window."""
+        current = now if now is not None else time.monotonic()
+        with self._lock:
+            self.requests = [t for t in self.requests if t > current - self.window]
+            return len(self.requests) == 0 and (current - self.last_seen) > self.window
+
 
 _sliding_limiters: dict[str, SlidingWindowRateLimiter] = {}
 _sliding_lock = threading.Lock()
+_last_sliding_cleanup = 0.0
+
+
+def _cleanup_stale_sliding_limiters() -> int:
+    """Evict expired sliding limiters to prevent unbounded in-memory leak."""
+    now = time.monotonic()
+    evicted = 0
+    with _sliding_lock:
+        stale_keys = [k for k, lim in _sliding_limiters.items() if lim.is_stale(now)]
+        for k in stale_keys:
+            del _sliding_limiters[k]
+            evicted += 1
+    return evicted
 
 
 def check_sliding_rate_limit(key: str, limit: int, window_seconds: float) -> tuple[bool, int]:
+    global _last_sliding_cleanup
+    now = time.monotonic()
+    if now - _last_sliding_cleanup > 60.0 or len(_sliding_limiters) > 5000:
+        _cleanup_stale_sliding_limiters()
+        _last_sliding_cleanup = now
+
     with _sliding_lock:
         if key not in _sliding_limiters:
             _sliding_limiters[key] = SlidingWindowRateLimiter(limit, window_seconds)
