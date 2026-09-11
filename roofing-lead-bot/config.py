@@ -59,7 +59,7 @@ class Settings(BaseSettings):
     credits_per_payment: int = Field(default=5, alias="CREDITS_PER_PAYMENT")
     t2b_otp_from: str = Field(default="+15005550006", alias="T2B_OTP_FROM")
     t2b_sms_from: str = Field(default="+15005550001", alias="T2B_SMS_FROM")
-    t2b_model: str = Field(default="deepseek-v4-flash-vision", alias="T2B_MODEL")
+    t2b_model: str = Field(default="deepseek-flash", alias="T2B_MODEL")
     t2b_gemini_model: str = Field(default="gemini-3.1-flash-lite", alias="T2B_GEMINI_MODEL")
     t2b_router_keys: str = Field(default="", alias="T2B_ROUTER_KEYS")
     gemini_api_key: str = Field(default="", alias="GEMINI_API_KEY")

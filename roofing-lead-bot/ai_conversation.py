@@ -264,7 +264,7 @@ async def generate_response(
         api_key = os.getenv("GEMINI_API_KEY") or getattr(settings, "gemini_api_key", "")
         breaker = gemini_breaker
     else:
-        model = os.getenv("T2B_MODEL") or getattr(settings, "t2b_model", "deepseek-v4-flash-vision")
+        model = os.getenv("T2B_MODEL") or getattr(settings, "t2b_model", "deepseek-flash")
         base_url = os.getenv("T2B_BASE_URL", "https://api.deepseek.com/v1")
         api_key = get_deepseek_key()
         breaker = deepseek_breaker

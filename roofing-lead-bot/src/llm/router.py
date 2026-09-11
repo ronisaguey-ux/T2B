@@ -12,8 +12,8 @@ logger = logging.getLogger("llm_router")
 # Tier Models: Cost-effective tiering for maximum gross margin
 TIER_MODELS = {
     "conversational": "deepseek/deepseek-chat",
-    "fallback": "deepseek/deepseek-v4-flash-vision-exp",
-    "vision": "deepseek/deepseek-v4-flash-vision-exp",
+    "fallback": "deepseek/deepseek-v4.1-flash",
+    "vision": "deepseek/deepseek-v4.1-flash",
 }
 
 TOKEN_CLAMPS = {
@@ -24,7 +24,7 @@ TOKEN_CLAMPS = {
 
 CANDIDATE_MODELS = [
     "deepseek/deepseek-chat",
-    "deepseek/deepseek-v4-flash-vision-exp",
+    "deepseek/deepseek-v4.1-flash",
 ]
 
 EVALUATOR_MODEL = "deepseek/deepseek-chat"
@@ -135,7 +135,7 @@ async def route_turn(
     is_arbitration: bool = False,
 ) -> dict:
     """Route LLM turns through cost tiers:
-    1. Vision tier for images (deepseek-v4-flash-vision-exp, image-capable)
+    1. Vision tier for images (deepseek-v4.1-flash, image-capable)
     2. Candidate + evaluation for high-value arbitration turns
     3. Conversational tier (deepseek-chat) with DeepSeek V4 Flash fallback —
        breaker-protected, so repeated primary failures skip straight to fallback

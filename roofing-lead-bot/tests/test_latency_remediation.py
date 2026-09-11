@@ -117,7 +117,7 @@ def test_two_door_model_routing_payload(monkeypatch):
     assert captured_payload is not None
     url, payload, headers = captured_payload
     assert "api.deepseek.com" in url or "chat/completions" in url
-    assert payload["model"] == "deepseek-v4-flash-vision"
+    assert payload["model"] == "deepseek-flash"
     assert payload["max_tokens"] == 350
     assert "usage" in res
 

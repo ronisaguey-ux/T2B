@@ -53,7 +53,7 @@ python3 main.py serve --host 0.0.0.0 --port 5000 --threads 24
 |---|---|---|
 | `DEEPSEEK_API_KEY` | `sk-...` | Primary LLM key for text & photo classification and extraction. |
 | `GEMINI_API_KEY` | `AIza...` | Key for audio/video media analysis and fallback routing. |
-| `T2B_MODEL` | `deepseek-v4-flash-vision` | Model ID for text/vision turns. |
+| `T2B_MODEL` | `deepseek-flash` | Model ID for text/vision turns. |
 | `T2B_GEMINI_MODEL` | `gemini-3.1-flash-lite` | Model ID for audio/video media turns. |
 | `T2B_ROUTER_KEYS` | JSON map (optional) | Router configuration for multi-provider failover. |
 | `T2B_DAILY_LLM_BUDGET`| `25.00` | Daily spend ceiling in USD before circuit throttling. |

@@ -190,9 +190,9 @@ async function api(path, options = {}) {
     '/api/leads/L-1042': {
         thread: [
             { dir: 'in', body: 'hi my roof is leaking in the back corner', ms: 0 },
-            { dir: 'out', body: 'Got it — sorry about the leak. Quick question while I check your area: about how big is the roof (sq ft) and how old is it?', ms: 3000, tier: 'deepseek-v4-flash', conf: 0.92 },
+            { dir: 'out', body: 'Got it — sorry about the leak. Quick question while I check your area: about how big is the roof (sq ft) and how old is it?', ms: 3000, tier: 'deepseek-flash', conf: 0.92 },
             { dir: 'in', body: 'around 2400 sq ft, built 2014 maybe', ms: 120000 },
-            { dir: 'out', body: '2,400 sq ft, ~12 years old, active leak. A licensed roofer can confirm a window this week.', ms: 4000, tier: 'deepseek-v4-flash', conf: 0.95 }
+            { dir: 'out', body: '2,400 sq ft, ~12 years old, active leak. A licensed roofer can confirm a window this week.', ms: 4000, tier: 'deepseek-flash', conf: 0.95 }
         ],
         score_json: {
             factors: [
