@@ -121,9 +121,18 @@ async def _filter_single_lead(
             f"<user_input>\n{json.dumps(lead_safe, default=str)}\n</user_input>"
         )
         payload = {
-            "model": "openai/gpt-4o-mini",
+            # The owner's rule: T2B runs on deepseek-flash ONLY. This call was
+            # pinned to openai/gpt-4o-mini, which is both off-policy and a second
+            # vendor on the bill. src/llm/router.py names this slug for the
+            # OpenRouter lane; the routing ladder and this filter now agree.
+            "model": "deepseek/deepseek-v4.1-flash",
             "messages": [{"role": "user", "content": prompt}],
             "response_format": {"type": "json_object"},
+            # A bounded completion. Without max_tokens the provider default is the
+            # model's maximum, so one pathological response could cost as much as
+            # the entire rest of a lead's pipeline. The reply is a small JSON
+            # object — keep/not-keep plus a short reason.
+            "max_tokens": 256,
             "temperature": 0,
         }
         client = await _get_filter_client()
