@@ -118,3 +118,36 @@ def test_lead_dispute_refund(auth_client):
     # Verify attempting to unlock a disputed lead returns 409
     res_reunlock = client.post("/api/leads/unlocked_002/unlock")
     assert res_reunlock.status_code == 409
+
+
+def test_export_downloads_only_unlocked_leads(auth_client):
+    """The export endpoint delivers a real file, and only the leads the
+    contractor has paid to unlock — a locked lead stays masked and is excluded."""
+    client, contractor_id = auth_client
+
+    res = client.get("/api/leads/export?format=csv")
+    assert res.status_code == 200
+    assert res.mimetype == "text/csv"
+    assert "attachment" in res.headers.get("Content-Disposition", "")
+
+    body = res.data.decode("utf-8-sig")
+    assert "Harbor View Condos" in body, "unlocked lead must be present"
+    assert "Bob" in body and "Smith" in body  # contact name split into first/last
+    assert "bob@harborview.com" in body
+    assert "Skyline Towers" not in body, "locked lead must NOT leak into export"
+    assert "Alice Walker" not in body
+
+
+def test_export_xlsx_is_a_spreadsheet(auth_client):
+    client, contractor_id = auth_client
+    res = client.get("/api/leads/export?format=xlsx")
+    assert res.status_code == 200
+    assert res.mimetype.startswith("application/vnd.openxmlformats")
+    assert res.data[:2] == b"PK", "xlsx must be a ZIP archive"
+
+
+def test_export_rejects_unknown_format(auth_client):
+    client, contractor_id = auth_client
+    res = client.get("/api/leads/export?format=pdf")
+    assert res.status_code == 400
+    assert "unsupported format" in res.get_json()["error"].lower()

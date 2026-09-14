@@ -1,14 +1,58 @@
+import io
 import json
 import logging
 import uuid
 import time
-from flask import Blueprint, request, jsonify, g
+from flask import Blueprint, Response, request, jsonify, g
 from security.sessions import auth_required
 from security.csrf import csrf_protect
 from state_store import _get_conn
+from delivery import export_leads, mime_for
 
 logger = logging.getLogger("api.leads")
 leads_bp = Blueprint("leads", __name__)
+
+
+def _lead_data_to_export(lead_data: dict) -> dict:
+    """Map a stored lead_data blob to the delivery column shape.
+
+    lead_data is free-form JSON: person-centric rows carry phone/email/contact/
+    company; company-centric rows (from the Overture source) carry
+    phone_number/company_domain/website/address. Both must serialize into one
+    spreadsheet, so the delivery module's columns are fed from whichever aliases
+    are present. Unknown fields are simply not present in the export.
+    """
+    def pick(*keys):
+        for k in keys:
+            v = lead_data.get(k)
+            if v not in (None, ""):
+                return v
+        return ""
+
+    contact = pick("contact", "name", "full_name")
+    first_name = lead_data.get("first_name", "")
+    last_name = lead_data.get("last_name", "")
+    # A single "contact" string is a full name; split on first space.
+    if not first_name and not last_name and " " in contact:
+        parts = contact.split(" ", 1)
+        first_name, last_name = parts[0], parts[1]
+
+    return {
+        "company": pick("company", "business_name", "name"),
+        "first_name": first_name,
+        "last_name": last_name,
+        "title": pick("title", "role"),
+        "phone_number": pick("phone_number", "phone"),
+        "email": pick("email"),
+        "company_domain": pick("company_domain", "domain"),
+        "website": pick("website", "url"),
+        "address": pick("address"),
+        "city": pick("city"),
+        "state": pick("state"),
+        "zip": pick("zip", "zip_code", "postal_code"),
+        "category": pick("category", "vertical", "service"),
+        "source": pick("source", "source_id"),
+    }
 
 
 def mask_phone(phone: str) -> str:
@@ -116,6 +160,56 @@ def list_leads():
         leads.append(item)
 
     return jsonify({"leads": leads, "count": len(leads)}), 200
+
+
+@leads_bp.route("/leads/export", methods=["GET"])
+@auth_required
+def export_leads_file():
+    """Download the contractor's unlocked leads as CSV, XLSX or Markdown.
+
+    This is the "we deliver a file" half of the product. Before it, the per-lead
+    `export` action returned `{"success": True}` and produced nothing, so a
+    customer who had paid to unlock leads could never actually take them away.
+
+    Only unlocked leads are exported: a lead the customer has not paid to unlock
+    stays masked in the list view and is excluded here, so the download cannot
+    leak contact details through a wider surface than the unlock action already
+    gates.
+    """
+    contractor_id = g.contractor_id
+    fmt = (request.args.get("format") or "csv").lower()
+
+    conn = _get_conn()
+    rows = conn.execute(
+        """SELECT lead_data, is_unlocked
+           FROM lead WHERE (tenant_id = ? OR contractor_id = ?)
+           ORDER BY created_at DESC""",
+        (contractor_id, contractor_id),
+    ).fetchall()
+
+    leads = []
+    for raw_data, unlocked in rows:
+        if not bool(unlocked):
+            continue
+        try:
+            data = json.loads(raw_data) if isinstance(raw_data, str) else (raw_data or {})
+        except Exception:
+            data = {}
+        leads.append(_lead_data_to_export(data))
+
+    try:
+        payload = export_leads(leads, fmt)
+    except ValueError:
+        return jsonify({"error": f"unsupported format {fmt!r}; use csv, xlsx or md"}), 400
+
+    ext = {"xlsx": "xlsx", "md": "md"}.get(fmt, "csv")
+    return Response(
+        payload,
+        mimetype=mime_for(fmt),
+        headers={
+            "Content-Disposition": f"attachment; filename=leads-{contractor_id}.{ext}",
+        },
+    )
 
 
 @leads_bp.route("/leads/<lead_id>", methods=["GET"])
