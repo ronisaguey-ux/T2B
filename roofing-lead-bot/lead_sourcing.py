@@ -35,9 +35,13 @@ def source_leads(source: str, **kwargs) -> List[Dict]:
             deduplicate,
             source_leads_from_overture,
         )
+        bbox = kwargs.get("bbox")
+        if bbox is None:
+            from geocode import bbox_for_place
+            bbox = bbox_for_place(kwargs["place"])
         leads = source_leads_from_overture(
             category_terms=kwargs.get("category_terms", []),
-            bbox=kwargs["bbox"],
+            bbox=bbox,
             limit=kwargs.get("limit", 200),
         )
         return deduplicate(leads)
