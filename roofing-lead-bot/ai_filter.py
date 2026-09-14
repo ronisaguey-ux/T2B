@@ -4,7 +4,7 @@ import hashlib
 import asyncio
 import logging
 import logging
-from typing import List, Dict
+from typing import List, Dict, Any, Optional
 from pydantic import BaseModel, ValidationError
 import httpx
 from cachetools import TTLCache
@@ -156,17 +156,31 @@ async def filter_leads(
     criteria: str = "Must be a roofing company operating in Miami, Florida.",
     max_concurrency: int = 10,
     chunk_size: int = 50,
+    report: Optional[Dict[str, Any]] = None,
 ) -> List[Dict]:
     """Parallel, failure-isolated lead filtering via OpenRouter.
 
-    Each lead is processed independently. If one fails, the rest continue.
-    Results are cached via TTLCache by lead signature + criteria.
+    Each lead is processed independently so one failure cannot take the batch
+    down. Results are cached via TTLCache by lead signature + criteria.
+
+    `report`, when supplied, is populated with three lists so a caller can see
+    and act on what happened rather than guessing:
+        {"kept": [...], "rejected": [(lead, reason)], "failed": [(lead, error)]}
+
+    This matters because the previous behaviour was `continue` on any exception:
+    the lead was neither kept NOR recorded — it simply ceased to exist, with no
+    reason, no retry and no dead-letter. A transient provider blip silently
+    deleted real prospects, and nobody could tell how many. Rejections (a
+    deliberate keep=False) were equally invisible, so a filter that was throwing
+    away good leads looked identical to one that was working.
     """
     if not leads:
         return []
 
     sem = asyncio.Semaphore(max_concurrency)
     kept: List[Dict] = []
+    rejected: List[tuple] = []
+    failed: List[tuple] = []
 
     for i in range(0, len(leads), chunk_size):
         chunk = leads[i:i + chunk_size]
@@ -174,17 +188,41 @@ async def filter_leads(
         results = await asyncio.gather(*tasks, return_exceptions=True)
         for lead, result in zip(chunk, results):
             if isinstance(result, Exception):
+                ident = lead.get("company") or lead.get("email") or lead.get("phone") or "<unnamed>"
                 logger.warning(
-                    f"Filter failed for {lead.get('company', 'unknown')}: "
-                    f"{type(result).__name__}: {result}"
+                    f"Filter FAILED for {ident}: {type(result).__name__}: {result} "
+                    f"— lead NOT kept and NOT recorded; needs retry or dead-letter"
                 )
+                failed.append((lead, f"{type(result).__name__}: {result}"))
                 continue
-            if isinstance(result, LeadFilterResult) and result.keep:
-                kept.append(lead)
+            if isinstance(result, LeadFilterResult):
+                if result.keep:
+                    kept.append(lead)
+                else:
+                    ident = lead.get("company") or lead.get("email") or lead.get("phone") or "<unnamed>"
+                    rejected.append((lead, getattr(result, "reason", "") or "no reason given"))
+                    logger.info(f"Filter rejected {ident}: {getattr(result, 'reason', '') or 'no reason given'}")
+            else:
+                # A result that is neither an exception nor a LeadFilterResult is a
+                # contract violation, not a rejection — record it as a failure so
+                # it cannot masquerade as a considered decision.
+                failed.append((lead, f"unexpected result type {type(result).__name__}"))
 
-    # Log cache statistics
+    if report is not None:
+        report["kept"] = kept
+        report["rejected"] = rejected
+        report["failed"] = failed
+
     cache_size = len(_filter_cache)
-    logger.info(f"Filtered {len(leads)} leads down to {len(kept)} (cache entries: {cache_size})")
+    logger.info(
+        f"Filtered {len(leads)} leads -> {len(kept)} kept, {len(rejected)} rejected, "
+        f"{len(failed)} FAILED (cache entries: {cache_size})"
+    )
+    if failed:
+        logger.error(
+            f"{len(failed)} lead(s) were dropped by filter ERRORS and are not in the output. "
+            f"These are unprocessed, not rejected — re-run or dead-letter them."
+        )
     return kept
 
 
