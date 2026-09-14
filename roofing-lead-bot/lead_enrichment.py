@@ -20,6 +20,27 @@ _enrich_cache: TTLCache = TTLCache(maxsize=4096, ttl=86400)
 # Circuit breaker for Findymail API: trips after 5 consecutive failures, 60s cooldown
 findymail_breaker = CircuitBreaker(name="findymail", failure_threshold=5, recovery_timeout=60.0)
 
+# HTTP statuses worth retrying: rate limiting and the transient 5xx family. 4xx
+# other than 429 are client mistakes and retrying them just burns quota.
+_TRANSIENT_HTTP_STATUSES = (408, 409, 425, 429, 500, 502, 503, 504)
+
+
+def _is_transient_http_error(exc: "requests.exceptions.HTTPError") -> bool:
+    """True when an HTTPError is worth retrying.
+
+    This helper was CALLED at lead_enrichment.py:195 but never defined anywhere
+    in the repo, so any Findymail HTTP error raised a NameError out of the
+    except block instead of being classified — turning a recoverable upstream
+    blip into a crashed enrichment. The 429/502/503/504 pre-check above raises
+    for exactly the statuses handled here, so this closes the loop.
+    """
+    resp = getattr(exc, "response", None)
+    status = getattr(resp, "status_code", None)
+    if status is not None:
+        return status in _TRANSIENT_HTTP_STATUSES
+    # No response attached (connection-level failure): treat as transient.
+    return True
+
 
 def read_csv_with_bom_handling(filename: str) -> List[Dict]:
     """Read CSV file handling possible UTF-8 BOM encoding."""
