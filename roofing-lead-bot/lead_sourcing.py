@@ -12,6 +12,38 @@ logger = logging.getLogger("lead_sourcing")
 _CSV_INJECTION_RE = re.compile(r'^\s*[=+\-@\uFF1D]')
 
 
+def source_leads(source: str, **kwargs) -> List[Dict]:
+    """Acquire leads from a named source.
+
+    This is the acquisition entry point the pipeline was missing (audit B2: no
+    orchestrator joined the sourcing/enrichment/filter stages, and the only
+    input was a hand-fed CSV). New sources register here instead of each caller
+    importing a different module.
+
+    Currently supported:
+      source="overture"  — free, keyless Overture Maps places (see
+                           overture_source.py). kwargs: category_terms, bbox,
+                           limit.
+
+    Returns a list of lead dicts. A company lead carries: company,
+    company_domain, phone_number, website, address, city, state, zip, category,
+    source, source_id. These are company-centric and intentionally NOT pushed
+    through the person-centric LeadSchema (which requires first_name/last_name).
+    """
+    if source == "overture":
+        from overture_source import (
+            deduplicate,
+            source_leads_from_overture,
+        )
+        leads = source_leads_from_overture(
+            category_terms=kwargs.get("category_terms", []),
+            bbox=kwargs["bbox"],
+            limit=kwargs.get("limit", 200),
+        )
+        return deduplicate(leads)
+    raise ValueError(f"unknown lead source: {source!r}")
+
+
 def sanitize_lead(lead: dict) -> dict:
     """Converts None entries to safe defaults and sanitizes injection attacks."""
     sanitized = {}
