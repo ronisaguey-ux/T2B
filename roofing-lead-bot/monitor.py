@@ -52,6 +52,14 @@ def timed(func):
                 f"PERF trace={trace_id} fn={func.__name__} ms={elapsed:.1f} "
                 f"error={type(e).__name__}: {e}"
             )
+            # RE-RAISE. This used to fall off the end of the except block, which
+            # made the wrapper return None on every failure: the caller could not
+            # tell a timed function that succeeded-and-returned-None from one that
+            # blew up, and any retry decorator sitting ABOVE @timed never saw an
+            # exception, so it never retried. Both decorated paths here are
+            # critical — Stripe checkout and lead enrichment. A timing decorator
+            # must not change the behaviour of the function it wraps.
+            raise
     return wrapper
 
 
