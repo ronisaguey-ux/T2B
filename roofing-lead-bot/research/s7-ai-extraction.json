@@ -1,0 +1,510 @@
+{
+  "track": "S7-ai-extraction",
+  "agent": "S7 AI-powered extraction & agentic browsing",
+  "summary": "The AI half of the engine should be a fallback, not the default. A real 4-rung ladder (JSON-LD -> microdata -> regex on tel:/mailto: -> LLM on extracted text) resolved 7 of 14 live business pages (50.0%) with zero model calls: 21.4% from JSON-LD that actually carries telephone/email, 28.6% incremental from tel:/mailto: regex, 0% from microdata. The biggest cost lever is NOT the model choice, it is the HTML-to-text step before the model: the measured median page is 143,879 chars of HTML but 6,191 chars of text, a 23.2x token cut, and sending raw HTML to the LLM costs $5.61 per 1,000 pages versus $0.44 for text. Through the ladder a 1,000-lead job costs about $0.22 of model fees on deepseek-flash off-peak, plus $0.07 to AI-filter it. T2B should keep deepseek-flash with native json_object output, repair with the real PyPI json-repair (the repo's local json_repair/ stub shadows it and silently returns {} on malformed JSON), and reject crawl4ai/ScrapeGraphAI/Firecrawl as dependencies -- while stealing crawl4ai's JsonCssExtractionStrategy pattern as an optional 5th rung where one LLM call writes a CSS schema per domain and extraction then runs deterministically.",
+  "cost_ladder": [
+    {
+      "rung": 0,
+      "name": "Fetch + HTML-to-text normalization (preparation, not resolution)",
+      "what_it_handles": "Every page. Drop script/style/svg/head/noscript, collapse whitespace, keep title + visible text + any JSON-LD block. Emits ~1.5-2.3k tokens instead of ~36-47k.",
+      "pct_of_pages": 100.0,
+      "pages_resolved": "100% (preparation step; nothing is resolved here)",
+      "pct_confidence": "high",
+      "pages_per_1000": 1000,
+      "llm_calls_per_page": 0,
+      "tokens_in_per_page": 0,
+      "cost_per_1000_leads_usd": 0.0,
+      "evidence": "Measured with /tmp/s7/measure.py and /tmp/s7/ladder.py over 14 live business/roofing pages: median HTML 143,879 chars (~35,970 tok at 4 chars/tok) vs median extracted text 6,191 chars (~1,548 tok) = 23.2x; mean 186,295 -> 9,193 chars = 20.3x. Worst measured (tectaamerica.com) 418,457 HTML chars -> 5,705 text chars = 73x.",
+      "how_to_implement": "stdlib html.parser subclass in the new extraction module (no dependency). Selectolax/lxml only if already present.",
+      "failure_mode": "2 of 14 sampled pages (nomadcoffee.co.uk 114 chars, thepizzacompany.co.uk 6,687 chars) were JS shells with zero extractable text. No LLM can fix that; those need a real browser (track S4)."
+    },
+    {
+      "rung": 1,
+      "name": "JSON-LD / schema.org",
+      "what_it_handles": "Pages whose ld+json holds a business @type (LocalBusiness/Organization/ProfessionalService/Contractor) AND carries telephone or email.",
+      "pct_of_pages": 21.4,
+      "pages_resolved": "3 of 14 measured",
+      "pct_confidence": "medium (n=14, so +/- ~21pp at 95%; cross-checked against published corpus stats)",
+      "pages_per_1000": 214,
+      "llm_calls_per_page": 0,
+      "tokens_in_per_page": 0,
+      "cost_per_1000_leads_usd": 0.0,
+      "evidence": "Measured 3/14 = 21.4% (roofingsouthflorida.com, owenscorning.com, iko.com). 10/14 = 71.4% carried SOME ld+json but most was BreadcrumbList/WebSite/Organization-without-contact: tectaamerica, atlasroofing, bakerroofing, pimlicoplumbers, jdplumbing, smilesdental, bupa all had ld+json and no contact field. Literature cross-check: JSON-LD on 41% of pages (HTTP Archive Web Almanac 2024), structured data on 51.25% of pages (Web Data Commons Oct-2024 corpus of 2.4bn pages), but LocalBusiness on only 3.97% of mobile pages (Web Almanac).",
+      "how_to_implement": "Regex the <script type=application/ld+json> blocks, json.loads them, walk for @type + telephone/email/address/name, tolerate @graph and arrays, never fail the page on a malformed block.",
+      "failure_mode": "The type usually present is not the one that carries contact data. 'Has JSON-LD' is not 'JSON-LD answers the question' -- that is the trap in the 41%/51% headline statistics."
+    },
+    {
+      "rung": 2,
+      "name": "Microdata / RDFa itemprop",
+      "what_it_handles": "Legacy itemscope vocabularies with itemprop=telephone or itemprop=email.",
+      "pct_of_pages": 0.0,
+      "pages_resolved": "0 of 14 measured",
+      "pct_confidence": "medium (0/14 measured; Web Data Commons 2024 still reports ~7.6M hosts using microdata, so the true rate is small but not provably zero)",
+      "pages_per_1000": 0,
+      "llm_calls_per_page": 0,
+      "tokens_in_per_page": 0,
+      "cost_per_1000_leads_usd": 0.0,
+      "evidence": "Measured 0/14: no page in the sample used itemprop=telephone or itemprop=email. WDC 2024 reports microdata on ~46% of hosts that use structured data at all (7.6M hosts vs 11.5M for JSON-LD), but it is effectively gone from modern commercial pages.",
+      "how_to_implement": "Two regexes: itemprop=[\"']telephone[\"'] and itemprop=[\"']email[\"']. ~10 lines, zero cost, keep as a safety net.",
+      "failure_mode": "A rung that resolves nothing on current pages. Keep it, but do not spend a day on it."
+    },
+    {
+      "rung": 3,
+      "name": "Regex on tel: / mailto: (plus E.164 normalization)",
+      "what_it_handles": "Every page that links a phone or address the ordinary way -- the highest-yield free rung after JSON-LD.",
+      "pct_of_pages": 28.6,
+      "pages_resolved": "4 incremental of 14 (5/14 had tel or mailto; 1 was already resolved at rung 1)",
+      "pct_confidence": "medium (n=14)",
+      "pages_per_1000": 286,
+      "llm_calls_per_page": 0,
+      "tokens_in_per_page": 0,
+      "cost_per_1000_leads_usd": 0.0,
+      "evidence": "Measured tel: on 4/14 = 28.6% (tectaamerica, roofingsouthflorida, bakerroofing, pimlicoplumbers) and mailto: on 2/14 = 14.3% (tectaamerica, miamiroofingpros); union 5/14 = 35.7%. No census statistic for tel: adoption exists -- a targeted search found only a vendor survey (matelso Lead Management Study 2024: 61% of German mid-market firms) and the install base of one WordPress plugin. The measured number is the defensible one.",
+      "how_to_implement": "href=[\"']tel:([^\"']+) and href=[\"']mailto:([^\"']+), then normalize to E.164 with the phonenumbers package already in .venv (8.13.55, requirements.txt) -- but see finding S7-F3: sanitize_lead prepends an apostrophe to a leading '+' and LeadSchema.validate_phone rejects formatting.",
+      "failure_mode": "A tel: href gives the phone, not the company name or the person. A lead built only from rung 3 still needs the other fields."
+    },
+    {
+      "rung": 4,
+      "name": "LLM extraction on the rung-0 text",
+      "what_it_handles": "Everything the free rungs missed -- contact details buried in prose, footer-only numbers, odd layouts -- but only where rung 0 produced real text.",
+      "pct_of_pages": 50.0,
+      "pages_resolved": "7 of 14 measured (5 with usable text; 2 JS shells where an LLM gets nothing)",
+      "pct_confidence": "medium (n=14)",
+      "pages_per_1000": 500,
+      "llm_calls_per_page": 1,
+      "tokens_in_per_page": 1948,
+      "cost_per_1000_leads_usd": 0.2211,
+      "evidence": "Computed from measured tokens, not guessed. Median text 1,548 tok + ~400 tok prompt/schema = 1,948 tok in at $0.15/1M off-peak = $0.000292; 250 tok out at $0.60/1M = $0.00015; $0.000442/page x 500 pages = $0.2211 per 1,000 leads. Peak pricing doubles it to $0.4422. The same 500 pages fed RAW HTML (35,970 tok in) cost $2.8028 per 1,000 leads, so the HTML-to-text step saves 12.7x on the ladder. If EVERY page needed the LLM: $0.442/1,000 on text vs $5.606/1,000 on raw HTML.",
+      "how_to_implement": "httpx POST to {T2B_BASE_URL}/chat/completions with model=deepseek-flash, response_format={'type':'json_object'}, temperature=0, max_tokens=400. DeepSeek's docs require the word 'json' and a literal example of the target object in the system message for JSON Output to engage. Validate with LeadSchema; repair truncated output with the real json-repair.",
+      "failure_mode": "The model will invent a plausible phone number from marketing copy. Every rung-4 field must be substring-checked against the rung-0 text before it is written (see the confidence design in S7-F5)."
+    },
+    {
+      "rung": 5,
+      "name": "LLM writes a per-domain extractor once, then run it deterministically (optional, high volume)",
+      "what_it_handles": "Repeated pages from the same domain or template: directory listings, paginated results, 50 branches of one franchise.",
+      "pct_of_pages": 0.0,
+      "pages_resolved": "amortised: 1 LLM call per DOMAIN (or per template cluster), not per page",
+      "pct_confidence": "low (cost is an estimate from a modelled prompt, not a measured run)",
+      "pages_per_1000": 0,
+      "llm_calls_per_page": 0.01,
+      "tokens_in_per_page": 0,
+      "cost_per_1000_leads_usd": 0.01,
+      "evidence": "Pattern is documented: 'Generative Model-Assisted Generation of Structural Selectors for Web Data Extraction' (Technical Disclosure Commons, 18 Jan 2026) explicitly decouples selector generation from value extraction; arXiv 2607.00035 'Making Failure Safe' reports zero execution-stage LLM tokens using typed JSON collector configs; IEEE 'Self-Repairing Data Scraping for Websites' (Nov 2024) activates the LLM only on a detected parse error. crawl4ai ships the primitive as JsonCssExtractionStrategy (https://docs.crawl4ai.com/extraction/no-llm-strategies/, Apache-2.0).",
+      "how_to_implement": "Per domain: cluster the first 3-5 fetched pages, send their rung-0 text to deepseek-flash once asking for {field: css_selector}, store the rule keyed by domain in SQLite, run it with selectolax/lxml for every later page, validate the output, and re-invoke the LLM only after N consecutive validation failures. Modelled cost ~2-4k tok in + ~400 out per domain = ~$0.0008-0.0014/domain; at 100 leads/domain that is ~$0.01-0.014 per 1,000 leads.",
+      "failure_mode": "Silent drift: selectors keep 'working' while matching the wrong node, with no exception raised. Needs the same substring validation as rung 4 plus a per-domain rolling success rate."
+    }
+  ],
+  "cost_ladder_blended": {
+    "model": "deepseek-flash (DeepSeek-V4.1-Flash), off-peak rates",
+    "unit": "1,000 business pages -> ~1,000 leads",
+    "deterministic_resolution_pct": 50.0,
+    "llm_resolution_pct": 50.0,
+    "total_model_cost_per_1000_leads_usd": 0.2211,
+    "total_model_cost_per_1000_leads_peak_usd": 0.4422,
+    "plus_filter_cost_per_1000_leads_usd": 0.0705,
+    "grand_total_per_1000_leads_usd": 0.2916,
+    "counterfactual_raw_html_to_llm_per_1000_leads_usd": 5.6055,
+    "counterfactual_llm_on_every_page_text_per_1000_leads_usd": 0.4422,
+    "note": "Model fees only. Fetching, proxies, storage and DNS/MX verification belong to other tracks. Even the pessimistic variant (LLM on every page, peak pricing) stays under 90 cents per 1,000 leads, so the cost constraint is met by a wide margin and the real risk is quality, not price."
+  },
+  "findings": [
+    {
+      "id": "S7-F1",
+      "title": "The repo's local json_repair/ package shadows the installed json-repair library and silently destroys malformed model output",
+      "symptom": "Any LLM JSON that is truncated at max_tokens, or contains a trailing comma, a Python-style dict, or a markdown fence wrapping a partial object, is converted to {} -- the lead is silently lost with no error raised.",
+      "root_cause": "json_repair/__init__.py:4-21 defines a local module with the SAME NAME as the PyPI package declared in requirements.txt (json-repair>=0.30,<1.0, installed at .venv/lib/python3.12/site-packages/json_repair, version 0.63.4). The repo root is on sys.path ahead of site-packages (verified: sys.path[0]=''), so `import json_repair` resolves to the repo stub at /home/roni/Roni_workspace/t2b/roofing-lead-bot/json_repair/__init__.py.",
+      "evidence": [
+        "Measured: .venv/bin/python -c 'import json_repair; print(inspect.getfile(json_repair))' -> /home/roni/Roni_workspace/t2b/roofing-lead-bot/json_repair/__init__.py",
+        "Measured: stub repair_json('{\"a\": 1,}') -> {} ; stub repair_json('{\"company\": \"Acme\", \"phone\": \"305') -> {}",
+        "Measured: real library at .venv/lib/python3.12/site-packages/json_repair loads('{\"a\": 1,}') -> {'a': 1} ; loads('{\"company\": \"Acme\", \"phone\": \"305') -> {'company': 'Acme', 'phone': '305'} ; loads(\"{'a': 1}\") -> {'a': 1}",
+        "Measured: the stub has no `loads` attribute at all (AttributeError); the real library has one, plus from_file and a CLI",
+        "grep -rn 'repair_json' --include=*.py . -> only json_repair/__init__.py:4 and src/core/pipeline.py:33 (its own private _repair_json). Neither the stub nor the real library is called on any lead path today."
+      ],
+      "confidence": "high",
+      "impact": "This is the exact failure mode that eats leads. A 95%-correct model response is discarded as empty, and because the stub returns {} instead of raising, the caller cannot distinguish 'the model said nothing' from 'we threw away what it said'. For a lead product that is silent data loss, and it bites hardest exactly where the LLM is needed most: large, messy pages that hit max_tokens."
+    },
+    {
+      "id": "S7-F2",
+      "title": "There is no HTML-to-text step anywhere in the repo, and without it every model call costs 13-23x more than it must",
+      "symptom": "There is no scraper at all. lead_sourcing.py (71 lines) reads a CSV that already exists (lead_sourcing.py:36-47). Nothing fetches a URL or converts HTML to text, so the first LLM call anyone writes against a fetched page will send raw markup.",
+      "root_cause": "Missing capability, not a bug -- the acquisition layer genuinely does not exist (SCRAPING_CONTEXT.md:64). The economic consequence is the measured ratio below.",
+      "evidence": [
+        "Measured over 14 live pages (/tmp/s7/ladder.py): median HTML 143,879 chars (~35,970 tok) vs median text 6,191 chars (~1,548 tok) = 23.2x; mean 186,295 vs 9,193 chars = 20.3x",
+        "Measured per page: tectaamerica.com 418,457 HTML chars -> 5,705 text chars (73x); certainteed.com 121,633 -> 4,483 (27x); bupa.co.uk/dental 580,183 -> 28,233 (21x)",
+        "Cost at deepseek-flash off-peak ($0.15/1M in, $0.60/1M out, https://api-docs.deepseek.com/quick_start/pricing): 1,000 pages on text = $0.442 vs 1,000 pages on raw HTML = $5.606 -- a 12.7x saving on the blended ladder (23x per individual call)."
+      ],
+      "confidence": "high",
+      "impact": "Sending raw HTML would make the 'dirt cheap' product 12x more expensive on the only metered cost in the pipeline, for zero accuracy gain -- the model needs the text, not the markup. This is the highest-leverage engineering decision in the AI layer."
+    },
+    {
+      "id": "S7-F3",
+      "title": "validator.LeadSchema cannot represent a scraped company lead, and the research brief points at the wrong file",
+      "symptom": "Extracted business data (company + phone + domain, no human name) fails validation, because first_name and last_name are required with min_length=1 and no default. Validate fails -> the row is dropped.",
+      "root_cause": "validator.py:5-7 declares first_name/last_name as Field(..., min_length=1) -- required. lead_sourcing.sanitize_lead:18-24 papers over this by substituting the literal string 'Unknown' for None name fields, but that only fires on the CSV path and only for a present-but-None key; validate_leads (lead_sourcing.py:62-71) raises ValidationError and drops the row when the key is absent entirely. Separately, the brief SCRAPING_CONTEXT.md:67 says LeadSchema is in src/core/schemas.py; it is not. That file (src/core/schemas.py:1-52) contains Intent, ExtractionSlot, LeadExtraction and PipelineResult only. The real definition is validator.py:4.",
+      "evidence": [
+        "validator.py:5-7 -- first_name/last_name = Field(..., min_length=1)",
+        "lead_sourcing.py:21-22 -- comment 'Use \"Unknown\" for name fields so LeadSchema validation passes'",
+        "src/core/schemas.py:1-52 -- Intent, ExtractionSlot, LeadExtraction, PipelineResult; grep 'class LeadSchema' returns validator.py:4 only",
+        "lead_sourcing.py:69-70 -- except ValidationError: logger.warning(...) and implicit drop"
+      ],
+      "confidence": "high",
+      "impact": "A scraper that finds 1,000 real companies with phones and no named contact would import zero of them. Either LeadSchema grows a company-lead mode, or the extraction layer writes 'Unknown' deliberately and the customer receives a column of 'Unknown' names."
+    },
+    {
+      "id": "S7-F4",
+      "title": "ai_filter.py is per-lead, is not batched, and is not called by anything in production",
+      "symptom": "The natural home for 'the customer's requirements' is orphaned -- grep finds no production caller. If it were called at 1,000 leads it would make 1,000 separate HTTP round trips.",
+      "root_cause": "_filter_single_lead (ai_filter.py:100-152) builds one prompt per lead (ai_filter.py:116-122) and POSTs once (ai_filter.py:139-142); filter_leads (ai_filter.py:185-188) fans a chunk of 50 across a semaphore of 10 with asyncio.gather. The cost is fine; the shape is the issue only for latency and rate limits. The larger problem is that filter_leads:154 and filter_leads_sync:230 have no caller outside tests/test_ai_filter_report.py.",
+      "evidence": [
+        "grep -rn 'filter_leads' --include=*.py . -> ai_filter.py:154, ai_filter.py:230/236/238, and tests/test_ai_filter_report.py only",
+        "Measured cost of the per-lead shape: ~150 tok in + ~80 tok out = $0.0000705/lead = $0.0705 per 1,000 leads (deepseek/deepseek-v4.1-flash on OpenRouter, verified at $0.00000015/token in and $0.0000006/token out via GET https://openrouter.ai/api/v1/models)",
+        "The kept/rejected/failed fix is present and correct: ai_filter.py:159-176 documents the old silent-drop behaviour, 188-209 fills all three lists, 211-214 publishes them into the `report` dict, 221-225 logs the failures loudly",
+        "Residual gap: filter_leads still returns only `kept` (ai_filter.py:226), so a caller that ignores the optional `report` dict sees failures vanish exactly as before",
+        "Model slug check: ai_filter.py:128 pins deepseek/deepseek-v4.1-flash, which exists in the live OpenRouter catalogue at $0.15/$0.60 per 1M -- on-policy and correctly priced"
+      ],
+      "confidence": "high",
+      "impact": "At 1,000 leads the per-lead shape is $0.07 and 1,000 requests -- 100 sequential waves at concurrency 10 against a 15s timeout (ai_filter.py:38), so minutes of latency and 1,000 chances to hit a provider rate limit, for something that batches to nearly the same token spend. Batching 20-25 leads per call cuts round trips 20-25x. The fix is small: keep _filter_single_lead for the cached path and add a _filter_batch that sends N leads in one prompt and expects a JSON array."
+    },
+    {
+      "id": "S7-F5",
+      "title": "No confidence or provenance signal on any extracted field, and LeadSchema has nowhere to put one",
+      "symptom": "A customer receiving a CSV cannot tell a JSON-LD contact block (machine-published, authoritative) from a phone number the model inferred from a page of marketing copy. 'Is this data RIGHT?' is the only question the customer actually judges the product on.",
+      "root_cause": "src/core/schemas.py:20-24 already models per-slot confidence and evidence (ExtractionSlot.confidence, .evidence) but only for inbound conversation extraction (LeadExtraction, src/core/schemas.py:26-39); no scraping path consumes it. The outbound lead shape, validator.LeadSchema (validator.py:4-11), has exactly 7 fields and none carries provenance or confidence.",
+      "evidence": [
+        "src/core/schemas.py:20-24 -- ExtractionSlot(value, confidence=1.0, evidence=''): the right idea, on the wrong side of the product",
+        "validator.py:4-11 -- LeadSchema fields are first_name, last_name, company, company_domain, title, phone_number, email; no source, no confidence, no verified_at",
+        "src/core/pipeline.py:189-208 is the only place model output is validated against a schema, and it merely sets needs_human_review on ValidationError rather than scoring confidence"
+      ],
+      "confidence": "high",
+      "impact": "Without it the product cannot price by quality, cannot refuse to ship guesses, and cannot answer a refund. Recommended design, cheap and with no extra model calls: (a) SOURCE TIER -- json_ld 1.0, microdata 0.9, regex tel:/mailto: 0.75, known directory site 0.7, llm_text 0.55; (b) FIELD VERIFICATION -- phone parses to a valid E.164 for the right country via phonenumbers, email passes email_validator and the domain has MX, domain resolves; (c) EVIDENCE -- for llm_text fields require the value, or its digit-normalised form, to appear as a substring of the rung-0 text, otherwise drop the field rather than ship a guess; (d) AGREEMENT -- two or more independent rungs yielding the same phone boosts it. Final lead confidence = the minimum over the fields the customer actually asked for. The CSV should carry `confidence` and `sources` columns unbidden."
+    },
+    {
+      "id": "S7-F6",
+      "title": "The cheap-model question is settled: deepseek-flash is right, and the 'free local model' option does not exist on this box",
+      "symptom": "The obvious cost play -- a small local model at $0/token -- is unavailable here, and the one cheaper OpenRouter slug maps to a retired model.",
+      "root_cause": "No local inference runtime and no capacity: no ollama/llama.cpp/llamafile binary, no .gguf file anywhere on disk, no GPU, 4.8Gi RAM available with swap effectively exhausted. Separately, OpenRouter lists deepseek/deepseek-v4-flash at $0.084/1M in and $0.168/1M out (about 44% below v4.1-flash), but DeepSeek's own docs state the legacy names deepseek-v4-flash and deepseek-v4-flash-vision-exp are retired and are served by DeepSeek-V4.1-Flash at the Flash price -- so the cheaper slug buys nothing real and adds a retired-model dependency.",
+      "evidence": [
+        "which ollama llama-cli llama-server -> not found; find / -name '*.gguf' -> nothing; find / -name 'llama-server' -o -name 'llama-cli' -o -name 'llamafile*' -> nothing",
+        "nvidia-smi -> command not found (no GPU); free -h -> Mem 15Gi total, 4.8Gi available, Swap 4.0Gi with 40Ki free (effectively exhausted)",
+        "~/.cache/huggingface/hub holds only refs/, .locks/ and .no_exist/ directories for DeepSeek-V4-Flash, deepseek-llm-7b-base, faster-whisper-base, ModernBERT-base and kompress-v2-base -- no blobs, no weights",
+        "https://api-docs.deepseek.com/quick_start/pricing -- deepseek-flash: input cache-miss $0.15/1M off-peak ($0.30 peak), input cache-HIT $0.003/1M off-peak, output $0.60/1M off-peak ($1.20 peak), 1M context, JSON Output supported, Tool Calls supported; the footnote confirms deepseek-v4-flash and deepseek-v4-flash-vision-exp are retired and billed at Flash price",
+        "GET https://openrouter.ai/api/v1/models (447 models live) -- deepseek/deepseek-v4.1-flash prompt 0.00000015, completion 0.0000006; deepseek/deepseek-v4-flash prompt 0.000000084, completion 0.000000168; deepseek/deepseek-v4-pro prompt 0.0000016, completion 0.0000032"
+      ],
+      "confidence": "high",
+      "impact": "Local inference was the only route to a literal $0 and it is ruled out by hardware, not preference. deepseek-flash at off-peak is $0.44 per 1,000 full-page extractions -- cheap enough that model substitution is not where the money is; the ladder is."
+    },
+    {
+      "id": "S7-F7",
+      "title": "Prompt caching is a free ~13% saving that only pays if the prompt prefix stays bit-stable",
+      "symptom": "Every extraction re-sends the same system prompt and schema, and the saving evaporates the moment anyone prepends a timestamp, lead id, batch counter or page index to the prompt head.",
+      "root_cause": "DeepSeek bills cached input at $0.003/1M against $0.15/1M for a miss -- a 50x difference. For a 1,948-token extraction prompt only the ~400-token fixed head is cacheable, so the realistic saving is (0.15-0.003)*400/1M = $0.0000588 per call, about 13% of the call and $0.029 per 1,000 leads.",
+      "evidence": [
+        "https://api-docs.deepseek.com/quick_start/pricing -- 1M INPUT TOKENS (CACHE HIT) $0.003 off-peak vs (CACHE MISS) $0.15 off-peak",
+        "Measured per-call input ~1,948 tok, of which ~400 is fixed prompt/schema and ~1,548 is page text",
+        "Matches the owner's existing token-efficiency invariant: dynamic state appends at the tail, never the head"
+      ],
+      "confidence": "high",
+      "impact": "Small in dollars at this scale ($0.03 per 1,000 leads) but free, and the discipline it enforces -- stable head, variable tail -- also keeps json_object behaviour stable across calls."
+    },
+    {
+      "id": "S7-F8",
+      "title": "Roughly 1 in 7 business pages is a JavaScript shell with no text to extract, so the AI layer silently has a ceiling",
+      "symptom": "Two of the fourteen sampled pages returned almost no text: nomadcoffee.co.uk served 114 chars of HTML with zero extractable text, thepizzacompany.co.uk 6,687 chars with 34 chars of text. A model reading that HTML has nothing to read.",
+      "root_cause": "Client-side rendering. The page's content is produced by JavaScript after load, so a plain HTTP GET returns a shell. This is a fetch-layer limitation (track S4), but it is worth stating in the AI track because it bounds what the LLM rung can ever achieve.",
+      "evidence": [
+        "Measured: nomadcoffee.co.uk -> html_chars 114, text_chars 0, ld_json_blocks 0",
+        "Measured: thepizzacompany.co.uk -> html_chars 6,687, text_chars 34, ld_json_blocks 0",
+        "Measured: owenscorning.com -> html_chars 64,554, text_chars 0 via the stdlib parser, yet it did carry a usable JSON-LD Organization/ContactPoint block -- so rung 1 rescued a page rung 0 could not text-ify"
+      ],
+      "confidence": "high",
+      "impact": "The 50% LLM-needed figure already includes pages the model cannot help. Spending a model call on a JS shell is pure waste, so the ladder must check 'did rung 0 produce text?' BEFORE spending the call. Owenscorning shows the right ordering: try JSON-LD first, because it survives even when text extraction fails."
+    }
+  ],
+  "options": [
+    {
+      "id": "S7-O1",
+      "name": "Deterministic ladder: JSON-LD + microdata + tel:/mailto: regex (no library)",
+      "url": "https://schema.org/LocalBusiness ; https://developers.google.com/search/docs/appearance/structured-data/local-business",
+      "license": "schema.org vocabulary is CC BY-SA 3.0; no code dependency, so no licence obligation on our code",
+      "maintained": "n/a -- a W3C/Google-backed vocabulary, not a package",
+      "what_it_gives": "telephone, email, address, name, url, openingHours, geo -- whatever a page publishes about itself in machine-readable form",
+      "coverage": "Industry-agnostic and country-agnostic by construction. Resolved 7 of 14 sampled pages (50.0%) with zero model calls; the limiting factor is the page's markup, not the target business.",
+      "cost": {
+        "free_tier": "unlimited",
+        "paid": "$0 per 1k leads",
+        "key_required": false
+      },
+      "install": "no install; stdlib json + re. phonenumbers 8.13.55 is already in .venv for E.164 normalization",
+      "rate_limits": "none",
+      "legal": "Reading a page's own published structured data is the least contentious form of web harvesting. Fetch-time obligations (ToS, robots.txt, PII/DPA posture) sit on the fetch layer and are a separate track.",
+      "verdict": "adopt -- rungs 1-3 of the ladder, written before any model is called",
+      "integration": "new module alongside lead_sourcing.py; output feeds validator.LeadSchema. The only change needed in existing files is the LeadSchema company-lead gap in finding S7-F3."
+    },
+    {
+      "id": "S7-O2",
+      "name": "DeepSeek deepseek-flash (DeepSeek-V4.1-Flash) with native JSON Output",
+      "url": "https://api-docs.deepseek.com/quick_start/pricing ; https://api-docs.deepseek.com/guides/json_mode",
+      "license": "commercial API, usage per DeepSeek terms; no code licence involved",
+      "maintained": "live and current -- the pricing page lists deepseek-flash as the current model; T2B is already pinned to it (config.py:62 t2b_model default 'deepseek-flash', ai_conversation.py:267)",
+      "what_it_gives": "arbitrary structured fields from page text as JSON, at response_format={'type':'json_object'}",
+      "coverage": "Any industry, any language the model reads. This is the only rung that generalises past markup.",
+      "cost": {
+        "free_tier": "none",
+        "paid": "$0.442 per 1,000 full-page extractions on text ($0.221 blended with the deterministic rungs); $0.15/1M input cache-miss off-peak, $0.003/1M input cache-hit, $0.60/1M output off-peak -- all double at peak",
+        "key_required": true
+      },
+      "install": "already wired: ai_conversation.py:267-278 builds exactly the right payload shape (model, messages, response_format json_object, temperature 0, max_tokens clamp); the extraction call should reuse it rather than invent a second client",
+      "rate_limits": "DeepSeek documents a concurrency limit of 2,500 for deepseek-flash; no per-minute request cap relevant at our volume",
+      "legal": "standard commercial API terms; page text is sent to a third-party processor, which the customer-facing DPA must disclose",
+      "verdict": "adopt -- the model for rung 4, and the existing ai_conversation.py payload is the template",
+      "integration": "extend ai_conversation.py's client/circuit-breaker plumbing (it already has per-loop pooling, key round-robin and a deepseek_breaker at ai_conversation.py:270) rather than adding a parallel HTTP client"
+    },
+    {
+      "id": "S7-O3",
+      "name": "json-repair (PyPI) -- and removing the local stub that shadows it",
+      "url": "https://github.com/mangiucugna/json_repair ; https://pypi.org/project/json-repair/",
+      "license": "MIT",
+      "maintained": "yes -- 5,096 stars, last push 2026-09-10, version 0.63.4 on PyPI, already present in .venv and already declared in requirements.txt",
+      "what_it_gives": "loads() that repairs truncated JSON, trailing commas, single quotes, markdown fences and missing brackets with structured error reporting -- exactly the max_tokens-truncation failure mode an extraction call produces",
+      "coverage": "n/a -- a parsing utility",
+      "cost": {
+        "free_tier": "unlimited, local",
+        "paid": "$0",
+        "key_required": false
+      },
+      "install": "already installed (json-repair>=0.30,<1.0 in requirements.txt). The work is deletion: rename or delete the local json_repair/ package so site-packages wins, then import json_repair in the extraction module",
+      "rate_limits": "none",
+      "legal": "MIT, no obligation beyond attribution in source",
+      "verdict": "adopt -- fixes S7-F1. Measured contrast: real loads('{\"a\": 1,}') -> {'a': 1} and loads('{\"company\": \"Acme\", \"phone\": \"305') -> {'company': 'Acme', 'phone': '305'}, where the stub returns {} for both",
+      "integration": "import json_repair in the new extractor and in src/core/pipeline.py:33 (replace the hand-rolled _repair_json). Delete/rename the shadowing directory -- it is the only reason the real library is unreachable"
+    },
+    {
+      "id": "S7-O4",
+      "name": "crawl4ai -- self-hosted crawler with deterministic and LLM extraction strategies",
+      "url": "https://github.com/unclecode/crawl4ai ; https://docs.crawl4ai.com/extraction/no-llm-strategies/",
+      "license": "Apache-2.0",
+      "maintained": "yes -- 83,468 stars, last push 2026-09-14, latest release v0.9.3 published 2026-08-31",
+      "what_it_gives": "JsonCssExtractionStrategy (LLM-free CSS/XPath schema extraction), RegexExtractionStrategy, an LLMExtractionStrategy over LiteLLM, and markdown generation with BM25 noise filtering. It also ships a schema generation utility that builds a reusable extraction schema from sample pages -- the exact primitive rung 5 needs.",
+      "coverage": "site-agnostic, but it pulls a Playwright browser stack and is aimed at crawling, not at our ladder",
+      "cost": {
+        "free_tier": "unlimited self-hosted",
+        "paid": "$0 plus infra (browser memory); Crawl4AI Cloud was in closed beta with no public pricing",
+        "key_required": false
+      },
+      "install": "verified installable without root: `uv venv /tmp/s7/v && uv pip install --python /tmp/s7/v/bin/python --dry-run crawl4ai` resolved cleanly and would add 95 transitive packages (numpy, pillow, tiktoken, tokenizers, unclecode-litellm, playwright and more)",
+      "rate_limits": "none self-hosted; the constraint is local CPU/RAM",
+      "legal": "Apache-2.0 is permissive for commercial use with no source-disclosure obligation",
+      "verdict": "adapt, do not adopt -- copy the JsonCssExtractionStrategy / schema-generation PATTERN into our own ~200-line extractor rather than adding 95 packages and a browser runtime to a box with 4.8Gi available and swap exhausted",
+      "integration": "no direct import. Rung 5's design (LLM writes {field: selector} once per domain, deterministic execution afterwards) comes from this project's approach"
+    },
+    {
+      "id": "S7-O5",
+      "name": "ScrapeGraphAI -- LLM graph pipelines, SmartScraperGraph / ScriptCreatorGraph",
+      "url": "https://github.com/ScrapeGraphAI/Scrapegraph-ai ; https://pypi.org/project/scrapegraphai/",
+      "license": "MIT",
+      "maintained": "yes -- 30,955 stars, last push 2026-09-07, latest release v2.2.4 published 2026-09-07",
+      "what_it_gives": "natural-language scraping graphs, and ScriptCreatorGraph which generates a reusable Python scraping script -- a heavier version of rung 5",
+      "coverage": "general-purpose, but LLM-per-page by default, which is exactly the cost we are trying to avoid",
+      "cost": {
+        "free_tier": "unlimited self-hosted",
+        "paid": "$0 self-hosted; vendor premium API quoted at $19-500/mo (not verified on an official page -- treat as low confidence)",
+        "key_required": false
+      },
+      "install": "verified installable without root: `uv pip install --dry-run scrapegraphai` resolved with 98 transitive packages, requires_python >=3.12,<4 (this box has 3.12.8), and pulls langchain-aws, langchain-classic, playwright and more",
+      "rate_limits": "none self-hosted",
+      "legal": "MIT -- permissive",
+      "verdict": "reject -- 98 transitive packages including two LangChain stacks, to run an LLM per page by default. It solves a problem we are solving with 200 lines and a ladder, and its graph abstraction is a maintenance liability for a dirt-cheap product.",
+      "integration": "none. Its ScriptCreatorGraph idea is already covered by rung 5 via crawl4ai's leaner primitive"
+    },
+    {
+      "id": "S7-O6",
+      "name": "Firecrawl -- hosted scrape/crawl/extract API (core is open source)",
+      "url": "https://www.firecrawl.dev/pricing ; https://github.com/firecrawl/firecrawl",
+      "license": "AGPL-3.0 for the core engine; the hosted API is commercial and closed",
+      "maintained": "yes -- 180,321 stars, last push 2026-09-14, latest release v2.11.0 published 2026-06-19",
+      "what_it_gives": "managed scraping plus a JSON-extraction mode, with proxy rotation and anti-bot handled for you",
+      "coverage": "broad, but the value is the managed fetch layer, not the extraction intelligence",
+      "cost": {
+        "free_tier": "1,000 credits/month (500 searches or 1,000 pages)",
+        "paid": "Hobby $16/mo for 5,000 credits; Standard $83/mo for 100,000 credits; Growth $333/mo for 500,000; Scale $599/mo for 1,000,000 (all billed yearly, read from firecrawl.dev/pricing). At 1 credit per page scrape, Standard is $0.83 per 1,000 pages -- and JSON/extract mode costs extra credits (reported +5), so ~6 credits per extracted page = ~$4.98 per 1,000 pages",
+        "key_required": true
+      },
+      "install": "hosted: an API key. Self-host: AGPL-3.0 core, Node/TypeScript, plus your own browser + proxy infra",
+      "rate_limits": "concurrency 2 on Free up to 100 on Scale",
+      "legal": "AGPL-3.0 on the core: if we self-host a modified version and offer it as a network service, we must offer the source to those users. For internal-only use the obligation is generally not triggered, but it is a licence to have counsel read before embedding.",
+      "verdict": "reject -- $4.98 per 1,000 pages for JSON extraction is roughly 23x the whole blended ladder cost ($0.29 per 1,000 leads including filtering), and it puts the entire metered cost of the product in a third party's hands, which contradicts the owner's 'dirt cheap, open source first' stance",
+      "integration": "none. Keep as a documented fallback only if the managed anti-bot layer ever becomes the blocker -- and note that another track owns fetching"
+    },
+    {
+      "id": "S7-O7",
+      "name": "Local small model via Ollama / llama.cpp for $0 per token",
+      "url": "https://github.com/ollama/ollama",
+      "license": "MIT (Ollama itself); individual model licences vary (Llama, Qwen, Gemma terms)",
+      "maintained": "yes -- 180,920 stars, last push 2026-09-14",
+      "what_it_gives": "zero marginal inference cost if the hardware can run it",
+      "coverage": "model-dependent; generally worse than deepseek-flash at messy real-world page extraction",
+      "cost": {
+        "free_tier": "unlimited",
+        "paid": "$0",
+        "key_required": false
+      },
+      "install": "not possible here without root or a large download; and there is no runtime present: which ollama/llama-cli/llama-server -> not found, no *.gguf anywhere on disk, no GPU (nvidia-smi absent), 4.8Gi RAM available and swap 4.0Gi/4.0Gi used",
+      "rate_limits": "CPU-bound; a 7B model on 8 CPU cores would be far slower than an API call at any realistic batch",
+      "legal": "runtime is MIT; model weights carry their own licences and must be checked per model",
+      "verdict": "reject for this box -- the only option that reaches literal $0 is excluded by hardware, not preference. Revisit only if a GPU box appears; on this machine it would contend with 5+ concurrent agents and a watchdog that kills at 85% RAM",
+      "integration": "none"
+    },
+    {
+      "id": "S7-O8",
+      "name": "Legacy cheaper slug deepseek/deepseek-v4-flash on OpenRouter",
+      "url": "https://openrouter.ai/api/v1/models ; https://api-docs.deepseek.com/quick_start/pricing",
+      "license": "commercial API",
+      "maintained": "the slug still answers on OpenRouter, but DeepSeek's own footnote says the model behind the name is retired",
+      "what_it_gives": "$0.084/1M input and $0.168/1M output -- about 44% cheaper than v4.1-flash on paper",
+      "coverage": "same as v4.1-flash in practice, because DeepSeek serves the retired name with the V4.1-Flash model at the Flash price (per the pricing-page footnote marked '(1)')",
+      "cost": {
+        "free_tier": "none",
+        "paid": "$0.084/1M in, $0.168/1M out on OpenRouter (verified in the live catalogue)",
+        "key_required": true
+      },
+      "install": "no install -- a model-id string change in ai_filter.py:128",
+      "rate_limits": "provider-dependent",
+      "legal": "n/a",
+      "verdict": "reject -- the saving is illusory on the vendor's own terms (the name is retired and served by V4.1-Flash), and it puts a deprecated model id on the critical path for a 44% discount we cannot actually collect. Also note DeepSeek's peak/off-peak clock (peak 01:00-04:00 and 06:00-10:00 UTC Mon-Fri) doubles the price during those windows, so scheduling large extraction batches off-peak is the real saving",
+      "integration": "none -- keep ai_filter.py:128 pinned to deepseek/deepseek-v4.1-flash and config.py:62 on deepseek-flash"
+    },
+    {
+      "id": "S7-O9",
+      "name": "Instructor / Outlines structured-output enforcement",
+      "url": "https://github.com/567-labs/instructor ; https://github.com/dottxt-ai/outlines",
+      "license": "Instructor MIT; Outlines Apache-2.0",
+      "maintained": "both yes -- Instructor 13,890 stars, last push 2026-09-11; Outlines 15,799 stars, last push 2026-09-09",
+      "what_it_gives": "Pydantic-validated retries around a model call (Instructor) and grammar-constrained generation (Outlines, needs local weights for the token-masking path)",
+      "coverage": "n/a -- validation utilities",
+      "cost": {
+        "free_tier": "libraries are free; Instructor costs extra model calls on retry",
+        "paid": "$0",
+        "key_required": false
+      },
+      "install": "pip-installable without root, but Instructor adds an OpenAI-SDK-shaped abstraction over a client we already have (ai_conversation.py) and Outlines' grammar path wants local weights we do not have",
+      "rate_limits": "n/a",
+      "legal": "MIT and Apache-2.0 -- both permissive",
+      "verdict": "adapt, do not adopt -- the useful idea is 'validate with Pydantic and retry once', which is ~30 lines over the existing payload. DeepSeek's native json_object plus json-repair covers the truncation case; a full retry framework is a dependency we do not need at this scale",
+      "integration": "none direct. Take the pattern: validate with LeadSchema, repair with json_repair, retry once with a shorter prompt, then drop the page rather than guess"
+    }
+  ],
+  "recommended": "RANKED SHORTLIST FOR THE AI LAYER.\n1. Build the deterministic ladder FIRST (S7-O1) -- rungs 1-3 cost $0 and resolve 50.0% of measured pages. Ship it before writing a single model call.\n2. deepseek-flash with native json_object for rung 4 (S7-O2): $0.221 per 1,000 leads blended, $0.442 if every page needed it. Reuse ai_conversation.py's payload and circuit-breaker shape; do not add a second HTTP client.\n3. Fix the json_repair shadowing (S7-O3) before any of the above goes live -- the stub at json_repair/__init__.py silently returns {} for exactly the truncated output an extraction call produces, and the real MIT library is already installed.\n4. Make the HTML-to-text step a hard precondition of the model call: it is a 12.7x cost saving on the ladder and it also stops us spending calls on JS shells that have no text.\n5. Adopt the crawl4ai PATTERN (S7-O4), not the package: one LLM call per domain to emit {field: css_selector}, then deterministic extraction. Add it only when a customer's volume makes per-page calls noticeable -- at current prices the ceiling is ~$0.44/1,000, so this is an optimisation, not a necessity.\n6. Batch the AI filter (S7-F4) at 20-25 leads per call. The dollar saving is small ($0.07 -> ~$0.06 per 1,000); the win is 1,000 HTTP round trips down to 40-50, which is where the latency and rate-limit risk actually lives. Also wire it up -- it currently has no production caller.\n7. Add the confidence/provenance signal (S7-F5) and a company-lead mode to LeadSchema (S7-F3) in the same change; a lead product that cannot say how sure it is cannot be sold on quality.\nREJECT as dependencies: ScrapeGraphAI (98 packages, LLM-per-page by default), Firecrawl (~$4.98/1,000 pages for JSON mode, AGPL core, puts all metered cost in a third party), a local model (no runtime, no GPU, no RAM on this box), and the retired deepseek-v4-flash slug.",
+  "verification_plan": "Every step is a command with a number that must change. Run from /home/roni/Roni_workspace/t2b/roofing-lead-bot.\n1. PROVE THE HTML-TO-TEXT SAVING (rung 0). `python3 /tmp/s7/ladder.py /tmp/s7/urls.txt /tmp/s7/ladder_out.json` -> the TOTALS block must print median HTML ~143,879 chars and median text ~6,191 chars, i.e. a ratio above 20x. If the ratio is under 10x the extractor is leaving markup in the text.\n2. PROVE THE LADDER SHARES (rungs 1-3). Same command -> r1_ld_full must be 3/14 = 21.4%, r3_either 5/14 = 35.7%, union-resolved 7/14 = 50.0%. Re-run against a fresh 50-page sample before quoting these to a customer; n=14 carries roughly +/-21pp at 95% confidence.\n3. PROVE THE json_repair FIX (S7-F1). With the stub removed, `.venv/bin/python -c \"import json_repair; print(json_repair.__file__); print(json_repair.loads('{\\\"a\\\": 1,}'))\"` must print a path under .venv/lib/python3.12/site-packages and {'a': 1}. Before the fix it prints the repo path and {}.\n4. PROVE THE PER-PAGE COST (rung 4). Feed 20 real pages through the extractor, sum usage.prompt_tokens and usage.completion_tokens from the API responses, and check the mean prompt_tokens lands near 1,948 (not 35,970 -- that means HTML leaked through). Then cost = prompt_tokens*0.15/1e6 + completion_tokens*0.60/1e6, which must come out near $0.00044 per page at off-peak.\n5. PROVE THE MODEL IDS ARE LIVE. `curl -s https://openrouter.ai/api/v1/models | python3 -c \"import sys,json; [print(m['id'],m['pricing']['prompt'],m['pricing']['completion']) for m in json.load(sys.stdin)['data'] if 'deepseek' in m['id']]\"` -> deepseek/deepseek-v4.1-flash must be present at 0.00000015 / 0.0000006. And read https://api-docs.deepseek.com/quick_start/pricing to confirm deepseek-flash is still $0.15/$0.60 off-peak (and that deepseek-v4-flash is still marked retired).\n6. PROVE THE SCHEMA GAP (S7-F3). `.venv/bin/python -c \"from validator import LeadSchema; LeadSchema(company='Acme',company_domain='acme.com',phone_number='+13055551234')\"` must raise ValidationError for the missing first_name/last_name. After the company-lead fix it must succeed, and LeadSchema(phone_number='(305) 555-1234') must return E.164 rather than raise.\n7. PROVE THE FILTER FIX (S7-F4). `.venv/bin/python -m pytest tests/test_ai_filter_report.py -q` must pass (this is the kept/rejected/failed test). Then confirm a production caller exists: `grep -rn 'filter_leads' --include=*.py . | grep -v tests` must return a call site, not just definitions.\n8. PROVE BATCHING. With the batched path, one call must carry 20 leads and the log line for 200 leads must show ~10 HTTP requests, not 200. Cross-check cost: 200 leads before vs after must differ by under 10%.\n9. PROVE THE CONFIDENCE SIGNAL (S7-F5). Every emitted lead must carry a `sources` list and a `confidence` in [0,1], and a phone taken from an llm_text source whose digits do not appear in the rung-0 text must be DROPPED, not emitted. Test with one page whose phone appears only inside an image filename.\n10. REGRESSION. `.venv/bin/python -m pytest tests/ -q` before and after; report the before/after counts as measured facts (the suite has known pre-existing reds -- do not claim a fix for them here).",
+  "external_research": [
+    {
+      "what": "Web Data Commons 2024 structured-data corpus (University of Mannheim) -- JSON-LD/microdata/RDFa incidence across 2.4bn pages",
+      "url": "https://webdatacommons.org/structureddata/2024-12/stats/schema_org_subsets.html",
+      "why": "the authoritative denominator for 'how many pages even have structured data' (51.25% of pages, ~11.5M JSON-LD hosts, 7.6M microdata hosts)",
+      "license": "research corpus, published for reuse with attribution",
+      "verdict": "adopt as the citation for the rung-1/rung-2 priors"
+    },
+    {
+      "what": "HTTP Archive / Web Almanac 2024 structured data chapter",
+      "url": "https://almanac.httparchive.org/",
+      "why": "pages-weighted JSON-LD incidence (41%) and the crucial LocalBusiness figure (3.97% of mobile pages) that stops us over-claiming rung 1",
+      "license": "CC BY 4.0",
+      "verdict": "adopt as the corrective to the 51% headline"
+    },
+    {
+      "what": "DeepSeek API pricing + JSON Output docs",
+      "url": "https://api-docs.deepseek.com/quick_start/pricing ; https://api-docs.deepseek.com/guides/json_mode",
+      "why": "the verified $0.15/$0.60 off-peak, $0.003 cache-hit, 1M context, and the documented requirements for json_object (response_format, the word 'json' in the prompt, a literal example, sane max_tokens)",
+      "license": "vendor docs",
+      "verdict": "adopt -- primary source for every cost number here"
+    },
+    {
+      "what": "OpenRouter live model catalogue",
+      "url": "https://openrouter.ai/api/v1/models",
+      "why": "confirms ai_filter.py:128's deepseek/deepseek-v4.1-flash slug is real and priced at $0.15/$0.60 per 1M, and exposes the cheaper but retired deepseek-v4-flash slug",
+      "license": "public API",
+      "verdict": "adopt -- it is the check that keeps the pinned slug honest"
+    },
+    {
+      "what": "json-repair (mangiucugna/json_repair)",
+      "url": "https://github.com/mangiucugna/json_repair",
+      "why": "MIT, 5,096 stars, last push 2026-09-10, already installed as 0.63.4 -- repairs exactly the truncated JSON an extraction call produces",
+      "license": "MIT",
+      "verdict": "adopt -- and delete the repo-local shadow that defeats it"
+    },
+    {
+      "what": "crawl4ai LLM-free extraction strategies",
+      "url": "https://docs.crawl4ai.com/extraction/no-llm-strategies/ ; https://github.com/unclecode/crawl4ai",
+      "why": "the working reference implementation of 'schema once, deterministic extraction after' (JsonCssExtractionStrategy, RegexExtractionStrategy, and a schema-generation utility built from sample pages)",
+      "license": "Apache-2.0",
+      "verdict": "adapt -- steal the pattern, not the 95-package dependency tree"
+    },
+    {
+      "what": "ScrapeGraphAI",
+      "url": "https://github.com/ScrapeGraphAI/Scrapegraph-ai",
+      "why": "MIT, 30,955 stars, active; evaluated as an alternative and found to be LLM-per-page by default with 98 transitive packages including two LangChain stacks",
+      "license": "MIT",
+      "verdict": "reject -- wrong cost profile for a dirt-cheap product"
+    },
+    {
+      "what": "Firecrawl (core + hosted pricing)",
+      "url": "https://github.com/firecrawl/firecrawl ; https://www.firecrawl.dev/pricing",
+      "why": "read the real credit pricing: $83/mo for 100,000 credits, 1 credit per page and JSON mode costing extra -- ~$4.98 per 1,000 pages extracted, versus $0.29 for the whole in-house ladder",
+      "license": "AGPL-3.0 core, commercial hosted API",
+      "verdict": "reject -- ~17-23x the in-house cost and it owns all our metered spend; the AGPL core is a licence question we do not need"
+    },
+    {
+      "what": "Generative Model-Assisted Generation of Structural Selectors for Web Data Extraction",
+      "url": "https://www.tdcommons.org/dpubs_series/9195",
+      "why": "names and formalises the rung-5 pattern: have the model emit the SELECTOR, not the value, decoupling structural recognition from extraction and dodging hallucination",
+      "license": "Technical Disclosure Commons (defensive publication)",
+      "verdict": "adopt as the design reference for rung 5"
+    },
+    {
+      "what": "Making Failure Safe: A Constrained, Verifiable Agent Framework for Open-Web Data Collection (arXiv 2607.00035)",
+      "url": "https://arxiv.org/abs/2607.00035",
+      "why": "reports zero execution-stage LLM tokens by constraining the model to typed JSON collector configs plus static execution and rule-based quality checks",
+      "license": "arXiv (author's licence)",
+      "verdict": "adopt as evidence that the deterministic-after-LLM design holds up at scale",
+      "confidence_note": "abstract and summaries read; the full paper body was not fetched"
+    },
+    {
+      "what": "Self-Repairing Data Scraping for Websites (IEEE, Nov 2024)",
+      "url": "https://ieeexplore.ieee.org/abstract/document/10796733",
+      "why": "confirms the cost-saving variant: only invoke the LLM when a parse error is detected",
+      "license": "IEEE (paywalled)",
+      "verdict": "adapt -- adopt the retry-on-error trigger, not the full architecture",
+      "confidence_note": "abstract only; paywalled"
+    },
+    {
+      "what": "Ollama",
+      "url": "https://github.com/ollama/ollama",
+      "why": "evaluated as the $0-per-token option; MIT, 180,920 stars, very actively maintained -- and unusable here because no runtime, no GPU, no weights and 4.8Gi RAM with swap exhausted",
+      "license": "MIT",
+      "verdict": "reject for this box on hardware grounds alone"
+    },
+    {
+      "what": "Instructor / Outlines",
+      "url": "https://github.com/567-labs/instructor ; https://github.com/dottxt-ai/outlines",
+      "why": "evaluated as structured-output enforcement; both permissive (MIT / Apache-2.0) and maintained",
+      "license": "MIT / Apache-2.0",
+      "verdict": "adapt the validate-and-retry-once idea; do not add the dependency -- DeepSeek's native json_object plus json_repair covers the failure modes we actually see"
+    }
+  ],
+  "open_questions": [
+    "The 50% deterministic-resolution figure rests on n=14 hand-picked pages (mostly roofing and a few UK services). It needs re-measuring on a real 200-500 page sample drawn from the actual lead funnel before it is quoted to a customer. A sample of that size would settle it to roughly +/-5pp.",
+    "No census statistic exists for tel:/mailto: adoption. Web Data Commons publishes JSON-LD and microdata incidence but not link-scheme incidence, and the only figures found were a single-vendor survey and one WordPress plugin's install base. Measuring tel: incidence across the Common Crawl or an HTTP Archive crawl would settle rung 3 properly.",
+    "It is not established whether DeepSeek charges for cached input on a prefix shorter than some minimum, or whether a ~400-token cacheable head is served from cache at all -- the $0.029 per 1,000 leads saving is derived from the published rate card, not observed. One month of usage data with the cache-hit counter would settle it.",
+    "The exact prompt design for rung 4 has not been A/B tested. The 1,948-token input and 250-token output are modelled from measured page text plus a target schema; real completion lengths for a LeadSchema-shaped object could be 150-400 tokens, which would move the per-page cost by up to 60%.",
+    "Whether an LLM can be trusted to emit a valid CSS selector for a page it has only seen as text (rung 5) was not tested end to end. The literature says yes and crawl4ai ships the primitive, but a same-day experiment on 5 domains would settle whether selectors survive the text-only view.",
+    "The legal posture of sending a third party's page text to DeepSeek on the customer's behalf (processor disclosure, data residency, whether scraped business contact data counts as personal data under GDPR) is a legal question, not an engineering one, and was not researched here. It needs counsel before launch in the EU/UK.",
+    "The batch-size sweet spot for the AI filter (20 vs 50 vs 100 leads per call) is unmeasured. Larger batches save more round trips but degrade classification quality and raise the blast radius of a malformed response; 20-25 is a reasoned starting point, not a tested one."
+  ],
+  "scripts": [
+    "/tmp/s7/measure.py -- fetches a URL and reports html_chars, text_chars, estimated tokens, and JSON-LD/tel/mailto counts",
+    "/tmp/s7/ladder.py -- the full ladder measurement over a URL list: JSON-LD type + contact-field detection, microdata regexes, tel:/mailto: regexes, and the TOTALS percentages",
+    "/tmp/s7/urls.txt -- the 14-page sample actually used",
+    "/tmp/s7/ladder_out.json -- raw per-page results behind every percentage in cost_ladder",
+    "/tmp/s7/cost.py -- the cost model; prints per-page and per-1000-page costs from the measured token counts and the published price card",
+    "/tmp/s7/or_models.json -- the live OpenRouter catalogue snapshot used to verify the pinned model slug and its price"
+  ]
+}

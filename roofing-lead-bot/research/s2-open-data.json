@@ -1,0 +1,498 @@
+{
+  "track": "S2",
+  "agent": "open-data",
+  "summary": "Government/open-data is the strongest free track, and Socrata is its keystone: one keyless SoQL GET returns building-permit and business-licence JSON for NYC, Chicago, Austin, Dallas, Seattle, SF and Calgary (all seven verified HTTP 200 this session), and the Socrata Discovery API indexes 1058 building-permit datasets. State contractor lists are free bulk files that already contain NAME+ADDRESS+PHONE: Florida DBPR CONSTRUCTIONLICENSE_1.csv (46,277,242 bytes, verified), Texas TDLR per-licence CSVs with explicit PHONE columns (verified 206), Washington L&I via Socrata (161,190 rows with phonenumber + primaryprincipalname). Business registries are free bulk data too (UK Companies House 492,551,925-byte monthly zip; Canada Federal Corporations CSV; CO/NY registry mirrors on Socrata) but registries are the weakest for contactability - they return a legal entity, not a phone. The honest gap: LeadSchema (validator.py:4) requires first_name, last_name, company_domain and phone_number; a permit row gives company+phone but no person and no domain, so every source needs a thin adapter and the registry-only sources need enrichment (S2-O16) before they can validate.",
+  "findings": [
+    {
+      "id": "S2-F1",
+      "title": "Acquisition layer is empty: lead_sourcing.py only reads a CSV you already have",
+      "symptom": "The product promises to 'go and find' leads, but the entire acquisition layer is lead_sourcing.py (71 lines) and none of it reaches the network.",
+      "root_cause": "No provider adapter exists. lead_sourcing.py:36 opens a local path only; nothing normalises an upstream record shape to LeadSchema (validator.py:4).",
+      "evidence": [
+        "lead_sourcing.py:36-47 read_csv_with_bom_handling() only opens a local file, returns [] on exception",
+        "lead_sourcing.py has no http/requests/httpx reference; lead_enrichment.py:192 is the only outbound call (Findymail search) and it needs a person already",
+        "api.us.socrata.com/api/catalog/v1?q=building%20permit -> HTTP 200, resultSetSize=1058 (measured 2026-09-14)"
+      ],
+      "confidence": "high",
+      "impact": "The core product value does not exist; the customer gets nothing until this is built."
+    },
+    {
+      "id": "S2-F2",
+      "title": "capabilities.md:77 claims county-GIS permit sourcing that does not exist; a better real route does",
+      "symptom": "No parcel/GIS code exists, and the advertised route (county GIS) would mean thousands of bespoke endpoints.",
+      "root_cause": "City-level Socrata was never considered: 1058 permit datasets behind one uniform API, versus thousands of county ArcGIS services.",
+      "evidence": [
+        "data.cityofnewyork.us/resource/ipu4-2q9a.json -> HTTP 200; $select=count(*) = 3,990,410",
+        "data.austintexas.gov/resource/3syk-w9eu.json -> HTTP 200; $select=count(*) = 2,375,418",
+        "hub.arcgis.com/api/v3/datasets?q=permit&filter[owner]=miamidade -> HTTP 200 totalCount=0 (Miami-Dade is ArcGIS, not Socrata)"
+      ],
+      "confidence": "high",
+      "impact": "The roadmap would have chased the wrong mechanism; Socrata should replace 'county GIS'."
+    },
+    {
+      "id": "S2-F3",
+      "title": "Contractor-licence rows carry a phone number; business registries do not",
+      "symptom": "Registries return name+address+registration, which is not contactable. Treating registry files and licence/permit files as the same kind of source over-promises lead quality.",
+      "root_cause": "Licence/permit datasets are operational records and include a contact phone; business-registry files are statutory filings and usually do not. The plan does not distinguish them.",
+      "evidence": [
+        "https://www.tdlr.texas.gov/dbproduction2/ltelectr.csv -> HTTP 206; the header row literally contains 'PHONE NUMBER' and 'BUSINESS PHONE'",
+        "data.wa.gov/resource/m8qx-ubtq.json -> HTTP 200; fields include phonenumber + primaryprincipalname; count=161,190",
+        "data.cityofnewyork.us/resource/ipu4-2q9a.json?$where=permittee_s_phone__ IS NOT NULL -> HTTP 200; sample {permittee_s_business_name:'CELTIC CONSTRUCTION II', permittee_s_phone__:'5166371771'}",
+        "data.ny.gov/resource/n9v6-gdp6.json (Active Corporations) -> HTTP 200; fields name/address/registered_agent only, NO phone",
+        "data.colorado.gov/resource/4ykn-tg5h.json (Business Entities) -> HTTP 200; entity + registered agent name/address, NO phone"
+      ],
+      "confidence": "high",
+      "impact": "Ranking registries as 'highest value' for contacting wastes the enrichment budget on records that can never validate."
+    },
+    {
+      "id": "S2-F4",
+      "title": "LeadSchema rejects a raw government record without an adapter",
+      "symptom": "A permit row is {company, phone, address}; LeadSchema (validator.py:4) demands first_name, last_name, company, company_domain and phone_number>=5, so validate_leads (lead_sourcing.py:62) drops it.",
+      "root_cause": "No normalisation layer between a provider record and LeadSchema. sanitize_lead (lead_sourcing.py:15) substitutes 'Unknown' for first/last/company/domain but never phone_number, so any registry row without a phone fails outright.",
+      "evidence": [
+        "validator.py:6-11 requires first_name, last_name, company, company_domain and phone_number (min_length=5)",
+        "lead_sourcing.py:21-24 defaults only first_name/last_name/company/company_domain to 'Unknown'; phone_number is not in that set",
+        "lead_sourcing.py:50 deduplicate_leads keys on (company_domain, phone_number) - both empty for registry rows, so unrelated companies collapse into one"
+      ],
+      "confidence": "high",
+      "impact": "Every source needs a ~20-line adapter, and dedup must add (company, address) or the first sources added silently merge/skip records."
+    },
+    {
+      "id": "S2-F5",
+      "title": "Several national portals block non-browser clients - do not build the plan on them",
+      "symptom": "India MCA, Illinois SoS, the EU e-Justice BRIS search and California DCA's licensee page all 403/404 a scripted client, so 'any country' cannot lean on national portals.",
+      "root_cause": "WAF/Akamai/CloudFront bot filtering on those government hosts. The fix is a different host (Socrata / CloudFront / open-data CKAN), not a different parser.",
+      "evidence": [
+        "https://www.mca.gov.in/content/mca/global/en/data-and-reports.html -> HTTP 403 '<TITLE>Access Denied'",
+        "https://e-justice.europa.eu/489/EN/business_registers__search_for_a_company_in_the_eu -> HTTP 403 'ERROR: The request could not be satisfied'",
+        "https://apps.ilsos.gov/corporatellc/ -> HTTP 403",
+        "https://www.dca.ca.gov/data/licensees/ -> HTTP 404 (link on dca.ca.gov/data/index.shtml is dead)",
+        "https://api.company-information.service.gov.uk/search/companies?q=roofing -> HTTP 401 {\"error\":\"Empty Authorization header\"} (real endpoint, free key required)"
+      ],
+      "confidence": "high",
+      "impact": "Avoids days lost scraping hosts that 403 datacenter IPs; shows where a headless browser is genuinely required."
+    }
+  ],
+  "options": [
+    {
+      "id": "S2-O1",
+      "name": "Socrata SoQL API (generic open-data engine)",
+      "url": "https://dev.socrata.com/docs/queries/",
+      "license": "Per-dataset, mostly public domain / open (e.g. NYC Open Data Terms of Use); no key",
+      "maintained": "Live and keyless; every endpoint below returned HTTP 200 on 2026-09-14",
+      "what_it_gives": "Any portal dataset as JSON: $select, $where, $order, $limit, $q, $group. Discover with GET https://api.us.socrata.com/api/catalog/v1?q=<term>. Fields e.g. permittee_s_business_name, permittee_s_phone__, issuance_date, borough, gis_latitude, gis_longitude.",
+      "coverage": "100s of city/state/county portals worldwide (US, Canada and others).",
+      "cost": {
+        "free_tier": "unlimited, no key",
+        "paid": "$0",
+        "key_required": false
+      },
+      "install": "No install; use the repo's existing httpx. No root, no pip.",
+      "rate_limits": "No key; undocumented per-IP throttling. Keep a few req/s and batch with $limit (max 50000) rather than per-row calls.",
+      "legal": "Clean: public open data published for reuse. It is an API, so no robots.txt issue. Attribute per dataset licence.",
+      "verdict": "adopt - the single most valuable free source in this track",
+      "integration": "New sources/socrata.py returning List[Dict] normalised to LeadSchema (validator.py:4), then lead_sourcing.validate_leads (lead_sourcing.py:62) and state_store's 'lead' table."
+    },
+    {
+      "id": "S2-O2",
+      "name": "Socrata Discovery API (dataset index)",
+      "url": "https://api.us.socrata.com/api/catalog/v1?q=building%20permit&limit=3",
+      "license": "Socrata platform API; results link to each portal's dataset licence",
+      "maintained": "Live; HTTP 200 with resultSetSize=1058 for q=building permit (2026-09-14)",
+      "what_it_gives": "resource.id (the SoQL slug), resource.name, metadata.domain, permalink - runtime dataset discovery instead of a hardcoded list.",
+      "coverage": "All Socrata portals worldwide; q=building permit returned 1058 datasets.",
+      "cost": {
+        "free_tier": "unlimited, no key",
+        "paid": "$0",
+        "key_required": false
+      },
+      "install": "No install; same HTTP client as S2-O1.",
+      "rate_limits": "No key; undocumented. Cache the result.",
+      "legal": "Clean public API.",
+      "verdict": "adopt - keeps the engine general-purpose without a hand-maintained list",
+      "integration": "sources/socrata.py resolves 'permits in <city>' into (domain, dataset_id, field_map) before querying."
+    },
+    {
+      "id": "S2-O3",
+      "name": "NYC DOB Permit Issuance (dataset ipu4-2q9a)",
+      "url": "https://data.cityofnewyork.us/resource/ipu4-2q9a.json?$limit=2",
+      "license": "NYC Open Data Terms of Use (public domain, attribution)",
+      "maintained": "Live; count=3,990,410 rows; verified HTTP 200 (2026-09-14)",
+      "what_it_gives": "Contractor NAME + PHONE in the row: permittee_s_business_name, permittee_s_phone__, permittee_s_license_type, permit_type, work_type, issuance_date, house__/street_name, borough, community_board, owner_s_business_name, gis_latitude/longitude. Sample {permittee_s_business_name:'CELTIC CONSTRUCTION II', permittee_s_phone__:'5166371771'}.",
+      "coverage": "New York City only; all permit types - a permit means work is about to start (high intent).",
+      "cost": {
+        "free_tier": "unlimited, no key",
+        "paid": "$0",
+        "key_required": false
+      },
+      "install": "No install; HTTP GET.",
+      "rate_limits": "No key; keep to a few req/s.",
+      "legal": "Clean public record.",
+      "verdict": "adopt - direct contactable trade leads, free",
+      "integration": "company=permittee_s_business_name, phone_number=permittee_s_phone__, first/last='Unknown', email='' (allowed by validator.py:11)."
+    },
+    {
+      "id": "S2-O4",
+      "name": "NYC Legally Operating Businesses (dataset w7w3-xahh)",
+      "url": "https://data.cityofnewyork.us/resource/w7w3-xahh.json?$limit=2",
+      "license": "NYC Open Data Terms of Use",
+      "maintained": "Live; verified HTTP 200 (2026-09-14)",
+      "what_it_gives": "business_name, contact_phone, business_category, license_type, license_status, address fields, community_board, bbl, latitude/longitude. business_category is the industry facet (e.g. 'Secondhand Dealer - General').",
+      "coverage": "NYC business licences across many categories - the any-industry NYC source.",
+      "cost": {
+        "free_tier": "unlimited, no key",
+        "paid": "$0",
+        "key_required": false
+      },
+      "install": "No install.",
+      "rate_limits": "No key.",
+      "legal": "Clean public record.",
+      "verdict": "adopt - the free any-industry NYC queryable source",
+      "integration": "Same adapter as S2-O3; business_category vs the customer's free-text criteria via ai_filter.filter_leads (ai_filter.py:154)."
+    },
+    {
+      "id": "S2-O5",
+      "name": "Chicago Building Permits (ydr8-5enu) + Business Licenses (uupf-x98q)",
+      "url": "https://data.cityofchicago.org/resource/ydr8-5enu.json?$limit=2 ; https://data.cityofchicago.org/resource/uupf-x98q.json?$limit=2",
+      "license": "Chicago Open Data (public domain)",
+      "maintained": "Live; both verified HTTP 200 (2026-09-14)",
+      "what_it_gives": "Permits: permit_, permit_type, contact_1_name (contractor), contact_1_city/state/zip, street_number/name, issue_date, work_description. Licences: legal_name, doing_business_as_name, license_description, business_activity, address/city/state/zip, ward, latitude/longitude.",
+      "coverage": "Chicago only; all permit types and all licensed business-activity categories.",
+      "cost": {
+        "free_tier": "unlimited, no key",
+        "paid": "$0",
+        "key_required": false
+      },
+      "install": "No install.",
+      "rate_limits": "No key.",
+      "legal": "Clean public record.",
+      "verdict": "adopt - second US city; licences give any-industry coverage",
+      "integration": "Same adapter; Chicago business licences have NO phone, so they need enrichment (S2-O16) to satisfy LeadSchema.phone_number."
+    },
+    {
+      "id": "S2-O6",
+      "name": "Austin / Dallas / Seattle / San Francisco permit APIs",
+      "url": "https://data.austintexas.gov/resource/3syk-w9eu.json?$limit=2 ; https://www.dallasopendata.com/resource/e7gq-4sah.json?$limit=2 ; https://data.seattle.gov/resource/76t5-zqzr.json?$limit=2 ; https://data.sf.gov/resource/i98e-djp9.json?$limit=2",
+      "license": "Each city's open-data terms (public domain)",
+      "maintained": "All four HTTP 200 on 2026-09-14 (SF replies 301 to data.sf.gov, then 200 - follow redirects)",
+      "what_it_gives": "Austin: permittype, permit_class, work_class, description, original_address1, issue_date (count=2,375,418). Dallas: 'contractor' string carries name + mailing address + phone, plus permit_type, work_description, value. Seattle: permitclass, permittypedesc, statuscurrent, originaladdress1. SF: permit_type_definition, description, status, filed_date, estimated_cost.",
+      "coverage": "Four more US metros.",
+      "cost": {
+        "free_tier": "unlimited, no key",
+        "paid": "$0",
+        "key_required": false
+      },
+      "install": "No install.",
+      "rate_limits": "No key.",
+      "legal": "Clean public record.",
+      "verdict": "adapt - per-portal field maps; Dallas needs a contractor-string regex parser",
+      "integration": "Shared adapter with field_map; Dallas parser extracts the embedded phone into phone_number."
+    },
+    {
+      "id": "S2-O7",
+      "name": "Washington L&I Contractor License Data (data.wa.gov m8qx-ubtq)",
+      "url": "https://data.wa.gov/resource/m8qx-ubtq.json?$limit=2",
+      "license": "Washington Open Data (public domain)",
+      "maintained": "Live; count=161,190 rows; verified HTTP 200 (2026-09-14)",
+      "what_it_gives": "businessname, contractorlicensenumber, contractorlicensetypecodedesc, address1/city/state/zip, phonenumber, primaryprincipalname (a real person), licenseexpirationdate, businesstypecodedesc, specialtycode1desc, contractorlicensestatus.",
+      "coverage": "Washington State contractors only, but the full licensed universe with trade specialty codes.",
+      "cost": {
+        "free_tier": "unlimited, no key",
+        "paid": "$0",
+        "key_required": false
+      },
+      "install": "No install.",
+      "rate_limits": "No key.",
+      "legal": "Clean public record.",
+      "verdict": "adopt - the best single free source yielding NAME + COMPANY + PHONE in one call",
+      "integration": "primaryprincipalname splits into first_name/last_name, so it satisfies LeadSchema natively. Companion datasets found via S2-O2: insurance ciwg-agsx, bond bzff-4fmt, principal 4xk5-x9j6."
+    },
+    {
+      "id": "S2-O8",
+      "name": "Florida DBPR Construction Industry extract (CONSTRUCTIONLICENSE_1.csv)",
+      "url": "https://www2.myfloridalicense.com/sto/file_download/extracts/CONSTRUCTIONLICENSE_1.csv",
+      "license": "Florida public record (Chapter 119 F.S.); free, no registration",
+      "maintained": "Regenerated weekly; the direct URL is live and linked from https://www2.myfloridalicense.com/construction-industry/public-records/ (verified 2026-09-14)",
+      "what_it_gives": "46,277,242-byte CSV (HTTP 200, text/csv), NO header row, 22 quoted columns. Real first row: \"06\",\"CBC\",\"ERGLE, GERALD K\",\"\",\"\",\"3631 SE 12TH PLACE\",\"\",\"\",\"OCALA\",\"FL\",\"34471\",\"52\",\"0006261\",\"C\",\"I\",\"\",\"08/11/2026\",\"08/31/2028\",\"\",\"\",\"CBC006261\",\"\". Boards/licence types incl CBC/CGC/CCC(roofing)/CPC/CAC; name, DBA, address, county code, status, full licence number.",
+      "coverage": "Florida only, all construction trades, 250k+ licensees (excludes NULL&VOID/delinquent/involuntarily-inactive).",
+      "cost": {
+        "free_tier": "unlimited weekly bulk",
+        "paid": "$0",
+        "key_required": false
+      },
+      "install": "No install; plain GET. The 22 unlabelled, coded columns need the code tables on the public-records page.",
+      "rate_limits": "None documented. A third-party write-up reports 403 to datacenter IPs; NOT reproduced here - see open_questions.",
+      "legal": "Clean; published for bulk reuse under Florida public-records law.",
+      "verdict": "adopt (priority source for Florida trades) - but no phone column, so enrichment is required",
+      "integration": "22-col parser -> dicts; county/status lookup tables; then validate_leads (lead_sourcing.py:62); phone from enrichment (S2-O16)."
+    },
+    {
+      "id": "S2-O9",
+      "name": "Texas TDLR licence file downloads (per-licence CSV)",
+      "url": "https://www.tdlr.texas.gov/LicenseSearch/licfile.asp (index) -> https://www.tdlr.texas.gov/dbproduction2/ltelectr.csv (also ltairref.csv, ltlicfile.csv and 100+ more)",
+      "license": "Texas public record; free",
+      "maintained": "Live; verified HTTP 206 with a real header row (2026-09-14)",
+      "what_it_gives": "CSV with a header row that INCLUDES 'PHONE NUMBER' and 'BUSINESS PHONE': LICENSE TYPE, LICENSE NUMBER, LICENSE EXPIRATION DATE, COUNTY, NAME, MAILING ADDRESS LINE1/2, CITY/STATE/ZIP, PHONE NUMBER, BUSINESS NAME, BUSINESS ADDRESS, BUSINESS PHONE, LICENSE SUBTYPE.",
+      "coverage": "Texas; the index lists 100+ licence types each as its own CSV (electrical, air conditioning, tow, cosmetology, mold, ...) - genuinely general-purpose across industries.",
+      "cost": {
+        "free_tier": "unlimited bulk",
+        "paid": "$0",
+        "key_required": false
+      },
+      "install": "No install; plain GET per licence type.",
+      "rate_limits": "None documented.",
+      "legal": "Clean Texas public record.",
+      "verdict": "adopt - free, phone included, and industry-broad via the per-type files",
+      "integration": "Header row makes column mapping trivial; NAME splits into first/last, BUSINESS PHONE -> phone_number, BUSINESS NAME -> company."
+    },
+    {
+      "id": "S2-O10",
+      "name": "California CSLB Public Data Portal (master contractor list)",
+      "url": "https://www.cslb.ca.gov/OnlineServices/DataPortal/ContractorList.aspx",
+      "license": "California public record; page states 'There is no charge for this service.'",
+      "maintained": "Page live (HTTP 200, 2026-09-14); offers License Master / Workers' Compensation / Personnel as .xls or CSV",
+      "what_it_gives": "Per the page: licence number, business name, address, telephone number, license status, issue/expiration dates, classification(s), bond and workers'-comp information; a separate PERSONNEL file has personnel names and titles. Email addresses are explicitly NOT provided (Bus. & Prof. Code 27).",
+      "coverage": "All California licensed contractors (~285k), 44+ classifications; plus per-county and per-classification extracts.",
+      "cost": {
+        "free_tier": "unlimited bulk",
+        "paid": "$0",
+        "key_required": false
+      },
+      "install": "No install, BUT the file link is produced by an ASP.NET postback (<select name=ctl00$MainContent$ddlStatus> with values M/W/P fills MainContent_uplinks). A plain GET returns the form, not the file.",
+      "rate_limits": "None documented.",
+      "legal": "Clean; CSLB states the service is free.",
+      "verdict": "adapt - reachable and free, but needs a POST/ASP.NET postback script or a headless browser; NOT a plain URL",
+      "integration": "Postback -> CSV/XLS -> LeadSchema; includes telephone, so no enrichment needed for phone.",
+      "confidence": "medium - only the page and form mechanism were captured, not the direct file URL"
+    },
+    {
+      "id": "S2-O11",
+      "name": "Colorado Business Entities (Secretary of State registry on Socrata, 4ykn-tg5h)",
+      "url": "https://data.colorado.gov/resource/4ykn-tg5h.json?$limit=2 ; bulk https://data.colorado.gov/api/views/4ykn-tg5h/rows.csv?accessType=DOWNLOAD",
+      "license": "Colorado open data (public record)",
+      "maintained": "Live; rowsUpdatedAt 2026-09-14 (epoch 1789385338)",
+      "what_it_gives": "entityid, entityname, principal/mailing address, entitystatus, entitytype, and REGISTERED AGENT first/middle/last name + address. The bulk CSV returned HTTP 200 text/csv and was still streaming 43,262,446 bytes at a 60s cutoff, i.e. >43MB.",
+      "coverage": "Every Colorado registered entity; no industry code in the record.",
+      "cost": {
+        "free_tier": "unlimited, no key",
+        "paid": "$0",
+        "key_required": false
+      },
+      "install": "No install; GET the JSON or the CSV export URL.",
+      "rate_limits": "No key.",
+      "legal": "Clean public record.",
+      "verdict": "adapt - free bulk registry but registry-only: no phone, no industry, so enrichment + a filter are mandatory",
+      "integration": "Filter server-side with SoQL $where; the registered-agent name can seed a person name; enrichment supplies phone/email."
+    },
+    {
+      "id": "S2-O12",
+      "name": "New York Active Corporations (registry on Socrata, n9v6-gdp6)",
+      "url": "https://data.ny.gov/resource/n9v6-gdp6.json?$limit=2",
+      "license": "NY open data (public record)",
+      "maintained": "Live; verified HTTP 200 (2026-09-14)",
+      "what_it_gives": "dos_id, current_entity_name, initial_dos_filing_date, county, entity_type, dos_process_name/address, chairman_name/address, registered_agent_name/address, location_name/address. Sample {current_entity_name:\"BUTCHY'S WINE & SPIRITS, INC.\", county:'Westchester'}.",
+      "coverage": "All NY-registered entities since 1800; no industry code.",
+      "cost": {
+        "free_tier": "unlimited, no key",
+        "paid": "$0",
+        "key_required": false
+      },
+      "install": "No install.",
+      "rate_limits": "No key.",
+      "legal": "Clean public record.",
+      "verdict": "adapt - bulk CSV via /api/views/n9v6-gdp6/rows.csv?accessType=DOWNLOAD; needs enrichment",
+      "integration": "SoQL $where on current_entity_name/entity_type; registered_agent_name seeds a person; enrichment supplies phone/email."
+    },
+    {
+      "id": "S2-O13",
+      "name": "UK Companies House - free bulk product + free API key",
+      "url": "https://download.companieshouse.gov.uk/en_output.html",
+      "license": "Open Government Licence v3.0 (bulk); API under Companies House terms",
+      "maintained": "Monthly refresh; the live index on 2026-09-14 offered BasicCompanyDataAsOneFile-2026-09-01.zip",
+      "what_it_gives": "Free bulk: BasicCompanyDataAsOneFile-2026-09-01.zip -> HTTP 200, content-type application/zip, content-length 492,551,925, plus 7 part-files; includes company name, number, status, address and SIC codes. API: https://api.company-information.service.gov.uk/search/companies?q=roofing -> HTTP 401 {\"error\":\"Empty Authorization header\"} - the endpoint is real and needs a free key sent as HTTP Basic (key as username, blank password).",
+      "coverage": "Every UK-registered company; SIC codes enable industry filtering.",
+      "cost": {
+        "free_tier": "bulk unlimited; API free with a registered key",
+        "paid": "$0",
+        "key_required": "true for the API, false for bulk"
+      },
+      "install": "No install; the bulk is a plain ~492MB GET, the API is a Basic-auth curl.",
+      "rate_limits": "API documented at 600 requests / 5 minutes on the free tier.",
+      "legal": "Clean and explicitly published for reuse (OGL).",
+      "verdict": "adopt - the best non-US registry: free bulk + free keyed API + SIC codes",
+      "integration": "Bulk ingest -> filter by SIC + location -> enrich; the API is for per-company lookup once a lead is targeted."
+    },
+    {
+      "id": "S2-O14",
+      "name": "Canada Federal Corporations (open.canada.ca, CKAN)",
+      "url": "https://open.canada.ca/data/en/dataset/0032ce54-c5dd-4b66-99a0-320a7b5e99f2 ; resource https://d4bf66bykfyaf.cloudfront.net/corporations-active-cbca-en.csv",
+      "license": "Open Government Licence - Canada (ca-ogl-lgo)",
+      "maintained": "Live; dataset metadata_modified 2026-09-14; CSV verified HTTP 206 text/csv (and a full GET reached 23,384,626 bytes at a 40s cutoff with a total content-length of ~103,453,215)",
+      "what_it_gives": "Corporation number, Business number (BN), corporate name form 1/2, governing legislation, status, anniversary/filing dates, street/city/province/postal code, min/max directors. Sample {8660115, 835752437, 'MINDANGLER CAPITAL INC.', Active, Ottawa, ON, K2K 3G4}. Note: the CloudFront host returned a transient AccessDenied once under rapid repeat requests - retry, it is a throttle not an auth failure.",
+      "coverage": "Federally incorporated Canadian corporations only (not provincial registries); no phone/email.",
+      "cost": {
+        "free_tier": "unlimited bulk CSV",
+        "paid": "$0",
+        "key_required": false
+      },
+      "install": "No install; GET the CloudFront CSV (active / inactive variants).",
+      "rate_limits": "None documented.",
+      "legal": "Clean OGL open data.",
+      "verdict": "adapt - free bulk registry, but entity-only; enrichment required",
+      "integration": "Ingest the active CSV, filter by province/city, enrich for phone/email; the BN is a stable dedup key."
+    },
+    {
+      "id": "S2-O15",
+      "name": "Australia ABN Lookup - bulk extract + free web service (GUID)",
+      "url": "https://data.gov.au/data/dataset/abn-bulk-extract (bulk) ; https://abr.business.gov.au/json/AbnDetails.aspx?abn=51824753556&callback=cb (web service)",
+      "license": "CC-BY 3.0 AU (bulk; license_id 'cc-by' verified); web service under ABN Lookup terms",
+      "maintained": "Live; both endpoints verified HTTP 200 on 2026-09-14",
+      "what_it_gives": "Bulk extract: the full ABN register (ABN, entity name, state, postcode, GST status) as a free download. Web service: JSON per ABN - called without a GUID it returned {\"Message\":\"The GUID entered is not recognised as a Registered Party\"}, confirming the endpoint is real and a free registered GUID is required.",
+      "coverage": "All Australian business entities; the web service is per-ABN only (no bulk search).",
+      "cost": {
+        "free_tier": "bulk unlimited; web service free with a free GUID registration",
+        "paid": "$0",
+        "key_required": "true (free GUID) for the web service, false for bulk"
+      },
+      "install": "No install; HTTP GET.",
+      "rate_limits": "ABN Lookup documents 1000 web-service queries/day per GUID (see open_questions).",
+      "legal": "Clean; CC-BY bulk data.",
+      "verdict": "adopt (bulk) / adapt (web service needs a GUID signup)",
+      "integration": "Bulk ingest for discovery; the GUID web service for verify-a-lead lookups."
+    },
+    {
+      "id": "S2-O16",
+      "name": "Enrichment to close the registry->lead gap (already in-repo, reuse)",
+      "url": "repo code: lead_enrichment.py:113 enrich_lead_oss ; lead_enrichment.py:192 Findymail",
+      "license": "Repo code + Findymail terms (paid)",
+      "maintained": "In-repo",
+      "what_it_gives": "enrich_lead_oss does a DNS MX probe and email-permutation scoring (lead_enrichment.py:69,92) and needs company_domain + first/last; Findymail is paid name+domain -> email.",
+      "coverage": "Whatever has a domain. It does not invent a phone number.",
+      "cost": {
+        "free_tier": "enrich_lead_oss is free but needs a domain",
+        "paid": "Findymail is per-lookup",
+        "key_required": "true for Findymail"
+      },
+      "install": "Already installed (httpx in .venv).",
+      "rate_limits": "n/a",
+      "legal": "Existing repo pipeline.",
+      "verdict": "adapt - the mandatory closing step for registry sources that lack a phone",
+      "integration": "Call after a source returns company+address; a phone/website lookup must be added (it does not exist today) to satisfy LeadSchema.phone_number."
+    },
+    {
+      "id": "S2-O17",
+      "name": "Census NAICS code list + County Business Patterns (industry mapping, general-purpose angle)",
+      "url": "https://www.census.gov/naics/2022NAICS/2-6%20digit_2022_Codes.xlsx ; https://www2.census.gov/programs-surveys/cbp/datasets/2022/cbp22co.zip",
+      "license": "US Government work / public domain",
+      "maintained": "Verified HTTP 200 on 2026-09-14 (NAICS xlsx 82,460 bytes; CBP county zip 13,723,814 bytes)",
+      "what_it_gives": "Official NAICS 2-6 digit code list (code + title) to map a customer's industry words to a code; CBP zip gives county-level establishment counts by NAICS, useful for estimating how many leads are reachable in a geography. Note: it does NOT map a named business to a NAICS code - see open_questions.",
+      "coverage": "US industry classification + US county business statistics.",
+      "cost": {
+        "free_tier": "unlimited",
+        "paid": "$0",
+        "key_required": false
+      },
+      "install": "No install; open the xlsx (stdlib zipfile + xml, or a reader) and unzip the CBP file.",
+      "rate_limits": "None.",
+      "legal": "Public domain.",
+      "verdict": "adapt - use for 'industry -> code' and coverage sizing; not a business->NAICS resolver",
+      "integration": "Pipeline: customer words -> ai_filter.filter_leads (ai_filter.py:154) -> NAICS/SIC/industry facet already present on licence datasets (WA specialtycode, UK SIC, NYC business_category) -> location filter -> output."
+    }
+  ],
+  "recommended": "Ranked shortlist for this track. 1) Socrata SoQL + Discovery (S2-O1/O2) - keyless, uniform, global; NYC, Chicago, Austin, Dallas, Seattle, SF and Calgary all verified 200. This alone delivers permit leads and is the general-purpose backbone. 2) Socrata datasets that already carry a phone (no enrichment needed): WA L&I m8qx-ubtq (161,190 rows, businessname+phonenumber+primaryprincipalname), NYC ipu4-2q9a (permittee_s_phone__), NYC w7w3-xahh (contact_phone). These validate against LeadSchema directly. 3) Texas TDLR per-licence CSVs (S2-O9) and Florida DBPR CONSTRUCTIONLICENSE_1.csv (S2-O8) - free bulk state licence lists; TDLR includes phone columns, DBPR does not. 4) International registries with real free bulk: UK Companies House (S2-O13, bulk + free keyed API + SIC), Canada Federal Corporations (S2-O14), Australia ABN bulk (S2-O15). 5) Registry mirrors on Socrata (CO 4ykn-tg5h, NY n9v6-gdp6; S2-O11/O12) - adopt as discovery lists, always paired with enrichment (S2-O16). 6) Census NAICS + CBP (S2-O17) for the industry-code mapping and coverage sizing. Reject for now: India MCA and EU BRIS (403 to scripted clients), Illinois SoS (403), CA DCA licensee page (404), and any paid Apify wrapper around data that is free from the source (S2-O8, S2-O9). Hard prerequisite for all of it: a normalisation adapter plus a dedup fix (S2-F4) and a phone/website enrichment step for the registry-only sources.",
+  "verification_plan": "Run these as-is with curl; no key, no setup, no root. Each must print a non-empty JSON/CSV body.\n\n# 1. Socrata keyless JSON works (expect HTTP 200 + JSON)\ncurl -sS -A 'T2B-research/1.0' 'https://data.cityofnewyork.us/resource/ipu4-2q9a.json?$limit=2' | head -c 300\n\n# 2. NYC permit rows carry a contractor phone (expect a phone in the output)\ncurl -sS -A 'T2B-research/1.0' 'https://data.cityofnewyork.us/resource/ipu4-2q9a.json?$select=permittee_s_business_name,permittee_s_phone__&$where=permittee_s_phone__%20IS%20NOT%20NULL&$limit=3'\n\n# 3. Row counts prove size (expect 3990410 and 2375418)\ncurl -sS -A 'T2B-research/1.0' 'https://data.cityofnewyork.us/resource/ipu4-2q9a.json?$select=count(*)'\ncurl -sS -A 'T2B-research/1.0' 'https://data.austintexas.gov/resource/3syk-w9eu.json?$select=count(*)'\n\n# 4. Socrata discovery index (expect resultSetSize 1058)\ncurl -sS -A 'T2B-research/1.0' 'https://api.us.socrata.com/api/catalog/v1?q=building%20permit&limit=3'\n\n# 5. WA contractor list with phone (expect HTTP 200, a phonenumber field; count 161190)\ncurl -sS -A 'T2B-research/1.0' 'https://data.wa.gov/resource/m8qx-ubtq.json?$limit=2'\ncurl -sS -A 'T2B-research/1.0' 'https://data.wa.gov/resource/m8qx-ubtq.json?$select=count(*)'\n\n# 6. Florida DBPR 46MB weekly CSV (expect HTTP 200 text/csv, size 46277242)\ncurl -sS -A 'T2B-research/1.0' -o /dev/null -w '%{http_code} %{size_download} %{content_type}\\n' -L 'https://www2.myfloridalicense.com/sto/file_download/extracts/CONSTRUCTIONLICENSE_1.csv'\ncurl -sS -A 'T2B-research/1.0' -r 0-300 -L 'https://www2.myfloridalicense.com/sto/file_download/extracts/CONSTRUCTIONLICENSE_1.csv'\n\n# 7. Texas TDLR licence CSV with PHONE columns (expect HTTP 206 + a header row)\ncurl -sS -A 'T2B-research/1.0' -r 0-300 'https://www.tdlr.texas.gov/dbproduction2/ltelectr.csv'\n\n# 8. UK Companies House bulk metadata without downloading 492MB (expect HTTP 200, content-length 492551925)\ncurl -sSI -A 'T2B-research/1.0' 'https://download.companieshouse.gov.uk/BasicCompanyDataAsOneFile-2026-09-01.zip' | grep -iE 'HTTP/|content-length|content-type'\n\n# 9. UK CH API requires a (free) key (expect HTTP 401 'Empty Authorization header')\ncurl -sS -A 'T2B-research/1.0' 'https://api.company-information.service.gov.uk/search/companies?q=roofing'\n\n# 10. Canada Federal Corporations CSV (expect HTTP 206 text/csv with a header row)\ncurl -sS -A 'T2B-research/1.0' -r 0-300 'https://d4bf66bykfyaf.cloudfront.net/corporations-active-cbca.csv'\n\n# 11. Australia ABN bulk dataset + web service (expect HTTP 200; the web service needs a free GUID)\ncurl -sS -A 'T2B-research/1.0' 'https://data.gov.au/data/api/3/action/package_search?q=ABN&rows=3'\ncurl -sS -A 'T2B-research/1.0' 'https://abr.business.gov.au/json/AbnDetails.aspx?abn=51824753556&callback=cb'\n\n# 12. Census NAICS code list + CBP county file exist (expect HTTP 200 for both)\ncurl -sS -A 'Mozilla/5.0' -o /dev/null -w '%{http_code} %{size_download}\\n' 'https://www.census.gov/naics/2022NAICS/2-6%20digit_2022_Codes.xlsx'\ncurl -sS -A 'Mozilla/5.0' -o /dev/null -w '%{http_code} %{size_download}\\n' 'https://www2.census.gov/programs-surveys/cbp/datasets/2022/cbp22co.zip'\n\nAcceptance: all 12 blocks return the stated code/size, and steps 2 and 7 print a parseable phone number. If step 2 or 7 fails, the 'no enrichment needed' ranking for S2-O3/O7/O9 is wrong and every source must be treated as registry-only.",
+  "external_research": [
+    {
+      "what": "Socrata SoQL query reference (dev.socrata.com)",
+      "url": "https://dev.socrata.com/docs/queries/",
+      "why": "Defines $select/$where/$order/$limit that S2-O1..O6 rely on. The API itself is proven by the 200s in the verification plan; the doc page was not fetched.",
+      "license": "Socrata docs, free to read",
+      "verdict": "adapt - API shape verified by real calls; consult the doc for advanced SoQL ($group, $q)"
+    },
+    {
+      "what": "Socrata Discovery/Catalog API",
+      "url": "https://api.us.socrata.com/api/catalog/v1?q=building%20permit&limit=3",
+      "why": "Verified HTTP 200 with resultSetSize=1058 - runtime discovery of permit/business datasets across all portals.",
+      "license": "Public API",
+      "verdict": "adopt"
+    },
+    {
+      "what": "UK Companies House bulk data products",
+      "url": "https://download.companieshouse.gov.uk/en_output.html",
+      "why": "Verified HTTP 200; offered BasicCompanyDataAsOneFile-2026-09-01.zip (content-length 492,551,925) plus 7 part files. Free, monthly, includes SIC codes.",
+      "license": "Open Government Licence v3.0",
+      "verdict": "adopt"
+    },
+    {
+      "what": "UK Companies House API (search endpoint)",
+      "url": "https://api.company-information.service.gov.uk/search/companies?q=roofing",
+      "why": "Verified HTTP 401 'Empty Authorization header' - endpoint is real and needs a free key as Basic auth username.",
+      "license": "Companies House terms; free key",
+      "verdict": "adapt - register for the free key before use"
+    },
+    {
+      "what": "Australia ABN Bulk Extract (data.gov.au)",
+      "url": "https://data.gov.au/data/api/3/action/package_search?q=ABN&rows=3",
+      "why": "Verified HTTP 200; the CKAN search returns 'ABN Bulk Extract' with license_id 'cc-by' - the free full-register download.",
+      "license": "CC-BY 3.0 AU",
+      "verdict": "adopt"
+    },
+    {
+      "what": "Australia ABN Lookup web service",
+      "url": "https://abr.business.gov.au/json/AbnDetails.aspx?abn=51824753556&callback=cb",
+      "why": "Verified HTTP 200; without a GUID it returns the 'GUID entered is not recognised' message, proving a free GUID registration is the gate.",
+      "license": "ABN Lookup terms",
+      "verdict": "adapt - needs free GUID signup; per-ABN lookups only"
+    },
+    {
+      "what": "Open Government Portal - Federal Corporations (Canada)",
+      "url": "https://open.canada.ca/data/en/dataset/0032ce54-c5dd-4b66-99a0-320a7b5e99f2",
+      "why": "CKAN package_show returned the CSV resources (CloudFront); the active-CBCA CSV verified HTTP 206 text/csv with a real header and a total size of ~103,453,215 bytes. Includes a link to an official Federal Corporation API.",
+      "license": "Open Government Licence - Canada",
+      "verdict": "adapt - free bulk registry, entity-only, enrichment required"
+    },
+    {
+      "what": "Federal Corporation API documentation (Canada)",
+      "url": "https://www.ic.gc.ca/eic/site/cd-dgc.nsf/eng/cs07265.html",
+      "why": "Listed as a resource on the same dataset - a per-corporation API for lookups once the bulk file has been ingested. Not fetched/verified in this session.",
+      "license": "Government of Canada terms",
+      "verdict": "adapt - secondary to the bulk CSV; verify the endpoint before relying on it"
+    },
+    {
+      "what": "Census NAICS 2022 2-6 digit code list",
+      "url": "https://www.census.gov/naics/2022NAICS/2-6%20digit_2022_Codes.xlsx",
+      "why": "Verified HTTP 200, 82,460 bytes - the official industry-code list for mapping a customer's words to a NAICS code.",
+      "license": "US public domain",
+      "verdict": "adapt - mapping reference, not a business->NAICS resolver"
+    },
+    {
+      "what": "Census County Business Patterns (county file)",
+      "url": "https://www2.census.gov/programs-surveys/cbp/datasets/2022/cbp22co.zip",
+      "why": "Verified HTTP 200, 13,723,814 bytes - county-level establishment counts by NAICS for sizing a geography before a sweep.",
+      "license": "US public domain",
+      "verdict": "adapt"
+    },
+    {
+      "what": "DEV Community article: 'Verify Florida contractor licenses in bulk - DBPR's 46 MB mystery CSV, decoded'",
+      "url": "https://dev.to/cblu2005/verify-florida-contractor-licenses-in-bulk-dbprs-46-mb-mystery-csv-decoded-3ebh",
+      "why": "Independent reverse-engineering of the DBPR 22-column layout and the county-code/status coding. Found via web search, NOT fetched independently; the URL/size/format were confirmed by our own direct call, the column semantics were not.",
+      "license": "Article, unlicensed blog content",
+      "verdict": "adapt - use as a hint for the DBPR column map, verify each column against DBPR's own public-records page before coding"
+    },
+    {
+      "what": "Paid Apify mirrors of these free sources (e.g. Florida License Leads Scraper, California CSLB scraper)",
+      "url": "https://apify.com/scrapesage/florida-license-leads-scraper",
+      "why": "Surfaced in search as wrappers that charge per record for data DBPR/TDLR/CSLB publish free.",
+      "license": "Commercial",
+      "verdict": "reject - the underlying data is free and directly reachable; a paid wrapper only adds cost"
+    }
+  ],
+  "open_questions": [
+    "FMCSA-style datacenter 403: a third-party write-up claims the Florida DBPR extracts 403 datacenter/AWS IPs. Our direct GET from this box returned 200 text/csv (46,277,242 bytes), so it is NOT reproduced here - but a scheduled cron on a cloud host may still be blocked. Settle it by running the verification-plan step 6 from the production host.",
+    "Does the California CSLB master file have a stable direct URL? The page and form were reached (HTTP 200) but the download is an ASP.NET postback into MainContent_uplinks; we did not capture the generated .xls/.csv URL. Settle it by replaying the postback (or a headless browser) once and recording the emitted href.",
+    "Exact free-tier rate limits: Socrata per-IP throttling, TDLR/DBPR fair-use, and ABN's per-GUID daily cap (documented as ~1000/day but not verified in a single call). Measure with a small burst and a 429 check before committing volume.",
+    "No free general 'business -> NAICS/SIC code' mapping exists for arbitrary named firms. Licence datasets already carry a code (WA specialtycode, UK SIC, TDLR licence type); business-registry files (CO, NY, Canada) do not. Settle the general-purpose design by deciding whether industry filtering happens on the source code where present, or via the customer's free-text criteria through ai_filter.filter_leads (ai_filter.py:154) where absent.",
+    "India MCA (403), EU BRIS (403) and Illinois SoS (403) were not reachable by script from this host; whether a headless browser clears them (or they block datacenter IPs entirely) is untested. Settle it with the available browser tooling for one country each before promising coverage.",
+    "LeadSchema cannot carry a phone-less registry record (validator.py:6-11). Whether the fix is to relax validation, add a website/phone enrichment source, or hold registry records in a staging table until enriched is a product decision, not a scraping one - it must be settled before S2-O11/O12/O14 ship."
+  ]
+}

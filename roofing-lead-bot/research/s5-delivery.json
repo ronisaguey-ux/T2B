@@ -1,0 +1,313 @@
+{
+  "track": "S5",
+  "agent": "delivery-storage-cx",
+  "summary": "Neither half of the paying-customer experience exists: there is no requirements intake and no export of any kind. A grep of every *.py outside .venv finds zero send_file, Content-Disposition or PDF code; the only 'export' affordance is api/leads.py:247-248, which returns {'action':'exported'} and produces nothing. The intake interface already exists in shape: ai_filter.filter_leads(leads, criteria: str) (ai_filter.py:154) takes a free-text criteria string and LLM-judges each lead, so the fix is a structured LeadRequest form that renders ONE deterministic criteria string into that function, not a new filter engine. Delivery should be a new api/exports.py blueprint using Flask send_file with an in-memory buffer; CSV/JSON/MD need stdlib only, and PDF should use reportlab 5.0.1 - pure-Python, BSD-style licence, verified importing on this box after `uv pip install --python .venv/bin/python reportlab` with no root. Metering must debit 1 credit per delivered lead using the same atomic CAS as api/leads.py:174-179, and must call TenantBudgetManager.check_and_consume_llm_tokens + check_and_consume_platform_budget (free_tier.py:134,153) before each LLM filter chunk, which the filter path currently ignores. Two corrections to the brief's own code map: frontend/ does not exist on this box (app.py:652-658 resolves T2B_FRONTEND_DIR) and LeadSchema is in validator.py:4, not src/core/schemas.py.",
+  "findings": [
+    {
+      "id": "S5-F1",
+      "title": "Zero export or delivery code exists; the one 'export' action is a silent no-op",
+      "symptom": "A customer who paid for leads has no way to obtain a file. Clicking export reports success and yields nothing.",
+      "root_cause": "api/leads.py:236 lists 'export' as a valid action; api/leads.py:247-248 returns {'success': True, 'action': 'exported', 'lead_id': lead_id} without generating, storing or returning a file. A grep of all *.py outside .venv for send_file / Content-Disposition / text/csv / pdf returns only CSV *reading* (lead_sourcing.py:36, lead_enrichment.py:45, main.py:103). Flask's send_file is not even imported: app.py:8 imports send_from_directory only.",
+      "evidence": [
+        "api/leads.py:247-248 - elif action == \"export\": return jsonify({\"success\": True, \"action\": \"exported\", \"lead_id\": lead_id}), 200",
+        "app.py:8 - from flask import Flask, request, jsonify, make_response, g, send_from_directory, abort  (no send_file)",
+        "grep -rni 'send_file|Content-Disposition|text/csv|pdf' --include=*.py . (minus .venv) -> only CSV readers"
+      ],
+      "confidence": "high",
+      "impact": "The product's final step is a no-op. Every credit spent ends at a dashboard row with no deliverable - the refund-and-churn path."
+    },
+    {
+      "id": "S5-F2",
+      "title": "No requirements intake; the filter criteria is hardcoded to roofing/Miami",
+      "symptom": "The customer cannot state what they want. No table, endpoint or form stores a lead request, and the only filter default is roofers in Miami.",
+      "root_cause": "ai_filter.py:154-160 defaults criteria to 'Must be a roofing company operating in Miami, Florida.' and no caller supplies a customer string. There is no lead_request/job table anywhere - every CREATE TABLE in state_store.py is listed at lines 453,459,478,734,821,832,846,861,876,888,927,939,995,1009,1022,1035,1047,1061,1073,1083,1092,1104. api/__init__.py declares 10 blueprints, none accepting requirements.",
+      "evidence": [
+        "ai_filter.py:154-160 - async def filter_leads(leads, criteria: str = \"Must be a roofing company operating in Miami, Florida.\", ...)",
+        "state_store.py:820-899 - table set is tenant/lead/subscription/referral/audit_log/contractor_account; no request or job table",
+        "api/__init__.py - auth_bp..consent_bp only"
+      ],
+      "confidence": "high",
+      "impact": "Without intake the product cannot be general purpose ('dentists in Berlin' is unreachable) and the scrape engine has no input contract."
+    },
+    {
+      "id": "S5-F3",
+      "title": "Brief code map is wrong: frontend/ absent and LeadSchema is in validator.py",
+      "symptom": "Any plan saying 'edit frontend/consumer.html:36' or 'read LeadSchema in src/core/schemas.py' points at nothing; the engineer follows it and stalls.",
+      "root_cause": "FRONTEND_DIR is resolved at app.py:652-658 from env T2B_FRONTEND_DIR or sibling candidates; `ls -d frontend` in the repo root fails. src/core/schemas.py (52 lines) defines Intent, ExtractionSlot, LeadExtraction, PipelineResult only. LeadSchema is validator.py:4.",
+      "evidence": [
+        "app.py:652-658 - FRONTEND_DIR = os.environ.get(\"T2B_FRONTEND_DIR\", next((p for p in _FRONTEND_CANDIDATES if os.path.isdir(p)), _FRONTEND_CANDIDATES[0]))",
+        "shell: cd repo && ls -d frontend -> \"ls: cannot access 'frontend': No such file or directory\"",
+        "grep -rn 'class LeadSchema' --include=*.py . -> ./validator.py:4",
+        "src/core/schemas.py:1-52 - no LeadSchema; last class is PipelineResult"
+      ],
+      "confidence": "high",
+      "impact": "The UI deliverable is unbuildable as written and export columns get derived from the wrong model."
+    },
+    {
+      "id": "S5-F4",
+      "title": "The LLM filter path ignores the per-tenant and platform daily budgets",
+      "symptom": "One customer can trigger unbounded paid LLM calls per day, while the same budget machinery is enforced for SMS/Telegram webhooks.",
+      "root_cause": "filter_leads issues one OpenRouter request per lead (ai_filter.py:139-142, model at ai_filter.py:128) and never calls TenantBudgetManager. The manager exists at free_tier.py:134 check_and_consume_llm_tokens and free_tier.py:153 check_and_consume_platform_budget. A 5,000-lead scrape is 5,000 calls. The only reuse defence is the in-process TTLCache at ai_filter.py:22 (1024 entries, 3600s) keyed on lead+criteria (ai_filter.py:47-56), which does not bound a first fresh scrape.",
+      "evidence": [
+        "ai_filter.py:139-142 - res = await client.post('https://openrouter.ai/api/v1/chat/completions', json=payload) with no budget check before it",
+        "free_tier.py:119 MAX_DAILY_LLM_TOKENS = 50_000; free_tier.py:125 MAX_DAILY_PLATFORM_LLM_TOKENS = 5_000_000",
+        "free_tier.py:134-150 check_and_consume_llm_tokens returns (allowed, retry_after_seconds)"
+      ],
+      "confidence": "high",
+      "impact": "Direct money: an uncapped scrape lane can burn the platform LLM ceiling in one request - the exact failure the platform check was added to prevent."
+    },
+    {
+      "id": "S5-F5",
+      "title": "Billing meters only single-lead unlocks; scrape work has no unit, job or ledger entry",
+      "symptom": "There is no way to charge for finding leads, and no scrape spend appears in the customer's billing transaction history.",
+      "root_cause": "The only debit path is api/leads.py:174-179 (UPDATE contractor_account SET credit_balance = credit_balance - ? WHERE contractor_id = ? AND credit_balance >= ?) plus audit_log action='credit_spend' at api/leads.py:201-205. api/billing.py:81 hardcodes the action whitelist ('credit_spend','lead_unlock','credit_grant','trial_started','payment_received','subscription_created','subscription_renewed','subscription_upgrade'), so any new scrape action is invisible in the transactions rendered at api/billing.py:79-108. No job table, no reservation, no partial-delivery concept exists.",
+      "evidence": [
+        "api/leads.py:174-179 - atomic CAS decrement with credit_balance >= ? guard and rowcount check",
+        "api/billing.py:80-84 - WHERE ... action IN (...) hardcoded list",
+        "state_store.py:613-648 - apply_payment_credit is the only credit-add helper",
+        "pricing.py:48-75 - plans grant 3/10/25 credits; no per-scrape SKU"
+      ],
+      "confidence": "high",
+      "impact": "Cannot monetize the core capability without a metering design; implemented ad hoc it will double-charge or leak free scrapes."
+    },
+    {
+      "id": "S5-F6",
+      "title": "LeadSchema cannot validate a scraped business lead, so export must not reuse it",
+      "symptom": "A scraped business (name, phone, website, address; no person, often no domain) silently fails validation and disappears before export.",
+      "root_cause": "validator.py:4-11 makes first_name, last_name, company and company_domain required Field(...) and phone_number min_length=5. lead_sourcing.validate_leads at lead_sourcing.py:62-71 feeds rows into LeadSchema and drops every ValidationError at lead_sourcing.py:69-70. A scraped OSM dentist or a German GmbH has no split person name and often no domain, so a general-purpose scrape filters to zero at the last mile.",
+      "evidence": [
+        "validator.py:4-11 - first_name: str = Field(..., min_length=1); last_name: str = Field(..., min_length=1); company_domain: str = Field(..., min_length=1)",
+        "lead_sourcing.py:67-70 - model = LeadSchema(**lead) / except ValidationError as e: logger.warning(...) -> row dropped",
+        "lead_sourcing.py:20-24 - sanitize_lead substitutes 'Unknown' precisely to survive these required fields"
+      ],
+      "confidence": "high",
+      "impact": "If export reuses LeadSchema, general-purpose requests return empty files and the customer concludes the engine does not work."
+    },
+    {
+      "id": "S5-F7",
+      "title": "CSV injection defence exists but is not wired to any writer",
+      "symptom": "Exported fields beginning with = + - @ become live formulas when the customer opens the file in Excel/Sheets (CSV/formula injection).",
+      "root_cause": "lead_sourcing.py:12 defines _CSV_INJECTION_RE and lead_sourcing.py:25-30 prefixes a single quote defensively, but sanitize_lead is only reachable on the import path; there are no writer callers because no exporter exists (S5-F1). Any new export function must call sanitize_lead() on every cell first.",
+      "evidence": [
+        "lead_sourcing.py:12 - _CSV_INJECTION_RE = re.compile(r'^\\s*[=+\\-@\\uFF1D]')",
+        "lead_sourcing.py:25-30 - if _CSV_INJECTION_RE.match(v_stripped): v_stripped = \"'\" + v_stripped",
+        "no writer exists - see S5-F1"
+      ],
+      "confidence": "high",
+      "impact": "Security defect inherited by the new export: a malicious scraped business name becomes executable content in the customer's spreadsheet."
+    }
+  ],
+  "requirements_schema": [
+    {"field": "request_name", "type": "string", "required": false, "default": "auto", "maps_to": "lead_request.name only", "why": "Human label so a tenant can tell two requests apart in a list."},
+    {"field": "lead_type", "type": "enum(business|person|either)", "required": true, "default": "business", "maps_to": "criteria ROLE block", "why": "The one field that makes it general: 'dentists in Berlin' is business, 'SaaS companies hiring SDRs' is business+signal, a named-prospect list is person."},
+    {"field": "industry", "type": "string", "required": true, "default": "", "maps_to": "criteria ROLE block", "why": "Free text vertical ('dentists', 'roofing contractors', 'SaaS'). Never an enum - it must express any industry."},
+    {"field": "keywords_include", "type": "string[]", "required": false, "default": [], "maps_to": "criteria SIGNALS block; also local substring post-filter", "why": "Positive qualifiers ('hiring SDR', 'emergency callout', 'family owned') the industry word cannot carry."},
+    {"field": "keywords_exclude", "type": "string[]", "required": false, "default": [], "maps_to": "criteria EXCLUSIONS block; also local substring post-filter", "why": "Explicit negations, kept in their own block because a binary keep/reject LLM loses buried negations."},
+    {"field": "country", "type": "string(ISO-3166 alpha-2)", "required": true, "default": "", "maps_to": "criteria LOCATION block", "why": "Global by default; ISO code is stable and drives the scraper region, not English text."},
+    {"field": "region", "type": "string", "required": false, "default": "", "maps_to": "criteria LOCATION block", "why": "State/province/Bundesland for sub-national targeting."},
+    {"field": "city", "type": "string", "required": false, "default": "", "maps_to": "criteria LOCATION block", "why": "'in Berlin', 'in Miami'."},
+    {"field": "postal_code", "type": "string", "required": false, "default": "", "maps_to": "criteria LOCATION block", "why": "Tighter than a city for dense territories."},
+    {"field": "radius_km", "type": "integer", "required": false, "default": 0, "maps_to": "criteria LOCATION block (0 = exact place)", "why": "Distance targeting; needs the centre geocoded."},
+    {"field": "center_lat", "type": "float", "required": false, "default": null, "maps_to": "scrape_job geocode param", "why": "Explicit centre for radius search when the customer pins a point."},
+    {"field": "center_lon", "type": "float", "required": false, "default": null, "maps_to": "scrape_job geocode param", "why": "Same as above."},
+    {"field": "company_size_min", "type": "integer", "required": false, "default": null, "maps_to": "criteria SIZE block; local filter when employee count is known", "why": "'10-50 employees' must be expressible; null means any size."},
+    {"field": "company_size_max", "type": "integer", "required": false, "default": null, "maps_to": "criteria SIZE block", "why": "Upper bound of the band."},
+    {"field": "job_titles", "type": "string[]", "required": false, "default": [], "maps_to": "criteria TITLES block", "why": "B2B contact requests ('SDR managers', 'practice owners'); empty for business-only requests."},
+    {"field": "seniority", "type": "string[]", "required": false, "default": [], "maps_to": "criteria TITLES block", "why": "owner|cxo|vp|director|manager|entry - filters people leads without guessing from title text."},
+    {"field": "must_have_fields", "type": "enum[](phone|email|website|linkedin_url|address)", "required": false, "default": ["phone"], "maps_to": "hard local filter BEFORE export; also stated in criteria CONTACTABILITY block", "why": "The customer's go/no-go, enforced in code as well as the LLM so the file never contains rows they said they do not want."},
+    {"field": "min_confidence", "type": "float 0..1", "required": false, "default": 0.5, "maps_to": "local drop threshold on the confidence column", "why": "Lets a buyer trade volume for precision."},
+    {"field": "max_leads", "type": "integer 1..10000", "required": true, "default": 100, "maps_to": "scrape_job.progress_total and the credit reservation", "why": "Hard cap and the reservation size, so cost is bounded up front."},
+    {"field": "output_format", "type": "enum(csv|json|md|pdf)", "required": true, "default": "csv", "maps_to": "lead_request.output_format -> exporter selection", "why": "Brief requires all four."},
+    {"field": "language", "type": "string(BCP-47)", "required": false, "default": "en", "maps_to": "criteria preamble and PDF/MD labels", "why": "Headers and criteria phrasing in the customer's language."},
+    {"field": "deliver_to_email", "type": "string(email)", "required": false, "default": "", "maps_to": "optional post-job email hook", "why": "Out-of-session delivery; email infra is out of S5 scope but the field must exist."},
+    {"field": "notes", "type": "string", "required": false, "default": "", "maps_to": "appended verbatim to the criteria NOTES block", "why": "Free-text escape hatch for anything the form cannot express."}
+  ],
+  "export_columns": [
+    {"position": 1, "column": "lead_id", "source": "lead.lead_id (state_store.py:833)", "why": "Stable key so the customer can re-import and de-duplicate."},
+    {"position": 2, "column": "first_name", "source": "lead_data.first_name", "why": "Industry-standard split name; every outreach tool needs it."},
+    {"position": 3, "column": "last_name", "source": "lead_data.last_name", "why": "Same."},
+    {"position": 4, "column": "full_name", "source": "computed first+last, else business contact name", "why": "Convenience; never the only name field."},
+    {"position": 5, "column": "title", "source": "lead_data.title", "why": "Matches LeadSchema.title (validator.py:9) and Salesforce 'Title'."},
+    {"position": 6, "column": "company", "source": "lead_data.company", "why": "Required by LeadSchema (validator.py:7) and by every CRM importer."},
+    {"position": 7, "column": "company_domain", "source": "derived from website, bare host", "why": "Highest-confidence company match key; LeadSchema.company_domain (validator.py:8)."},
+    {"position": 8, "column": "website", "source": "lead_data.website", "why": "The customer verifies the business for free."},
+    {"position": 9, "column": "email", "source": "lead_data.email", "why": "Requested must-have; LeadSchema.email (validator.py:11)."},
+    {"position": 10, "column": "email_status", "source": "lead_data.email_status", "why": "Lets the buyer skip unverified rows without a second tool."},
+    {"position": 11, "column": "phone", "source": "lead.phone_e164 (state_store.py:960) else lead_data.phone", "why": "Must-have; E.164 is the portable form and the DB already stores it."},
+    {"position": 12, "column": "phone_raw", "source": "lead_data.phone as scraped", "why": "Preserve the original when E.164 normalisation is lossy."},
+    {"position": 13, "column": "linkedin_url", "source": "lead_data.linkedin_url", "why": "Strongest person match key across every tool surveyed."},
+    {"position": 14, "column": "industry", "source": "lead.vertical else lead_data.industry", "why": "Confirms the request was honoured."},
+    {"position": 15, "column": "address", "source": "lead.normalized_address (state_store.py:961) else lead_data.address", "why": "Physical businesses need it and OSM gives it free."},
+    {"position": 16, "column": "city", "source": "lead_data.city", "why": "Split location for CRM import."},
+    {"position": 17, "column": "state", "source": "lead_data.state / region", "why": "Same."},
+    {"position": 18, "column": "postal_code", "source": "lead_data.postal_code", "why": "Same."},
+    {"position": 19, "column": "country", "source": "lead_data.country (ISO-2)", "why": "Same; required for any non-US request."},
+    {"position": 20, "column": "latitude", "source": "lead_data.latitude", "why": "Lets the buyer sort by distance or map the list."},
+    {"position": 21, "column": "longitude", "source": "lead_data.longitude", "why": "Same."},
+    {"position": 22, "column": "company_size", "source": "lead_data.employee_count / size_range", "why": "Requested size filter, echoed back."},
+    {"position": 23, "column": "source", "source": "lead_data.source (osm|google_maps|website|directory)", "why": "Provenance; the S1-S4 tracks need this recorded."},
+    {"position": 24, "column": "source_url", "source": "lead_data.source_url", "why": "Independent verification by the customer; recommended by every lead-list template surveyed."},
+    {"position": 25, "column": "confidence", "source": "computed 0..1: contact completeness + source trust + filter reason", "why": "Makes min_confidence enforceable and lets the buyer trust the file."},
+    {"position": 26, "column": "quality_score", "source": "lead.quality_score (state_store.py:837)", "why": "Existing engine score, already persisted."},
+    {"position": 27, "column": "scraped_at", "source": "lead.created_at (state_store.py:840)", "why": "Data-decay context; B2B contacts decay roughly 2%/month."},
+    {"position": 28, "column": "request_id", "source": "lead_request.request_id", "why": "Ties every row back to the requirements and the job that produced it."},
+    {"position": 29, "column": "filter_reason", "source": "ai_filter report kept-reason (ai_filter.py:211-214)", "why": "Auditability: the customer can see why this row qualified."}
+  ],
+  "options": [
+    {
+      "id": "S5-O1",
+      "name": "CSV / JSON / Markdown via the Python standard library",
+      "url": "https://docs.python.org/3/library/csv.html",
+      "license": "PSF (stdlib)",
+      "maintained": "stdlib, ships with CPython 3.12",
+      "what_it_gives": "csv.writer for CSV, json.dumps for JSON, plain string templating for Markdown; utf-8-sig BOM for Excel compatibility (the repo already does this on the read path, lead_sourcing.py:40).",
+      "coverage": "All formats except PDF. Handles any field set.",
+      "cost": {"free_tier": "unlimited", "paid": "$0", "key_required": false},
+      "install": "none - already available in .venv/bin/python",
+      "rate_limits": "none (local, in-process)",
+      "legal": "No issue.",
+      "verdict": "adopt - zero dependency, zero cost, and the repo already has the CSV-injection guard (lead_sourcing.py:12,25-30) to route every cell through",
+      "integration": "new src/exporters.py (csv/json/md writers); called by api/exports.py; cell values pass through lead_sourcing.sanitize_lead first"
+    },
+    {
+      "id": "S5-O2",
+      "name": "reportlab 5.0.1 (PDF)",
+      "url": "https://pypi.org/project/reportlab/",
+      "license": "BSD-style (ReportLab BSD-derived; OSS package is free, RML/PLUS is the paid sibling)",
+      "maintained": "actively maintained; 5.x line current on PyPI (Sep 2026)",
+      "what_it_gives": "Platypus flowables -> a real multi-page PDF table of leads with a header, page numbers and wrapped cells; no browser, no HTML.",
+      "coverage": "Any text/table layout; embeds images only if Pillow is present.",
+      "cost": {"free_tier": "unlimited", "paid": "$0", "key_required": false},
+      "install": "uv pip install --python /home/roni/Roni_workspace/t2b/roofing-lead-bot/.venv/bin/python reportlab   (uv at /home/roni-saguey/.local/bin/uv; NO root required)",
+      "rate_limits": "none",
+      "legal": "Permissive BSD-style; keep the copyright notice.",
+      "verdict": "adopt as the primary PDF engine - pure-Python wheels, no system packages, verified import + real PDF render on this box",
+      "integration": "src/exporters.py: render_pdf(leads, columns, meta) -> BytesIO; api/exports.py returns it via send_file"
+    },
+    {
+      "id": "S5-O3",
+      "name": "fpdf2 2.8.8 (PDF, alternative)",
+      "url": "https://pypi.org/project/fpdf2/",
+      "license": "LGPL-3.0-only",
+      "maintained": "very active, ~12M downloads/month",
+      "what_it_gives": "Procedural cell-based PDF tables; smaller and simpler than reportlab; simplest for a one-table lead sheet.",
+      "coverage": "Same as reportlab for text tables.",
+      "cost": {"free_tier": "unlimited", "paid": "$0", "key_required": false},
+      "install": "uv pip install --python .../.venv/bin/python fpdf2   (pure Python; verified import on this box)",
+      "rate_limits": "none",
+      "legal": "LGPL-3.0: fine for SaaS import, but a blanket no-GPL-family policy or a PyInstaller-style static bundle triggers obligations.",
+      "verdict": "adapt - technically equal to reportlab and lighter, but LGPL makes it the second choice; keep as fallback if reportlab's table layout is too rigid",
+      "integration": "same interface as S5-O2 - swap the renderer behind render_pdf()"
+    },
+    {
+      "id": "S5-O4",
+      "name": "WeasyPrint 70.0 (HTML/CSS -> PDF)",
+      "url": "https://pypi.org/project/weasyprint/",
+      "license": "BSD-3-Clause (but loads LGPL-licensed system libs: Pango, GLib/GObject, harfbuzz, fontconfig)",
+      "maintained": "active (70.0 current)",
+      "what_it_gives": "Branded PDF from an HTML template - the nicest-looking deliverable if a marketing-grade report is wanted.",
+      "coverage": "Anything CSS can express, including logos and custom fonts.",
+      "cost": {"free_tier": "unlimited", "paid": "$0", "key_required": false},
+      "install": "uv pip install --python .../.venv/bin/python weasyprint - BUT the docs require system packages (Pango, GdkPixbuf, GLib/GObject, cairo for older versions) that pip cannot install and there is NO sudo here",
+      "rate_limits": "none",
+      "legal": "BSD for the library; audit transitive system libs if bundling a runtime image.",
+      "verdict": "reject as primary, keep as optional - it imported AND rendered a real PDF on this box (Pango is present here), but it is not portable to a bare deploy host and the brief forbids system deps",
+      "integration": "optional template renderer behind the same render_pdf() seam if branding is later required"
+    },
+    {
+      "id": "S5-O5",
+      "name": "Generate HTML then print via headless browser (Playwright/Chromium)",
+      "url": "https://playwright.dev/python/",
+      "license": "Apache-2.0 (Playwright)",
+      "maintained": "active",
+      "what_it_gives": "Pixel-perfect PDF from the same HTML the SPA renders.",
+      "coverage": "Any web layout.",
+      "cost": {"free_tier": "unlimited", "paid": "$0", "key_required": false},
+      "install": "npx playwright install chromium (~150 MB download) - no root, but a browser binary and a running process per export",
+      "rate_limits": "CPU/browser-bound; not suitable for a synchronous request handler",
+      "legal": "No issue.",
+      "verdict": "reject - heaviest option, worst fit for a dirt-cheap synchronous export; only justified if PDF fidelity becomes a paid feature",
+      "integration": "would wrap the SPA route, not the API"
+    }
+  ],
+  "db_schema": [
+    {
+      "table": "lead_request",
+      "create_if_not_exists_sql": "CREATE TABLE IF NOT EXISTS lead_request (request_id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, name TEXT, status TEXT DEFAULT 'queued', requirements_json TEXT NOT NULL, criteria_text TEXT, output_format TEXT DEFAULT 'csv', max_leads INTEGER DEFAULT 100, created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')), FOREIGN KEY (tenant_id) REFERENCES tenant(tenant_id))",
+      "column_notes": "'requirements_json' stores the validated LeadRequest form verbatim; 'criteria_text' freezes the exact build_criteria() output at submit time so the filter decision is reproducible even if the renderer changes.",
+      "status_values": "queued|running|done|partial|failed|cancelled",
+      "where_to_add": "state_store.py, in _ensure_tenant_tables() beside the CREATE TABLE calls at state_store.py:820-899, so it is created on first connection at state_store.py:489"
+    },
+    {
+      "table": "scrape_job",
+      "create_if_not_exists_sql": "CREATE TABLE IF NOT EXISTS scrape_job (job_id TEXT PRIMARY KEY, request_id TEXT NOT NULL, tenant_id TEXT NOT NULL, status TEXT DEFAULT 'queued', progress_current INTEGER DEFAULT 0, progress_total INTEGER DEFAULT 0, leads_found INTEGER DEFAULT 0, leads_filtered_out INTEGER DEFAULT 0, credits_reserved INTEGER DEFAULT 0, credits_spent INTEGER DEFAULT 0, cursor_json TEXT, export_path TEXT, error_message TEXT, created_at TEXT DEFAULT (datetime('now')), started_at TEXT, finished_at TEXT, FOREIGN KEY (request_id) REFERENCES lead_request(request_id), FOREIGN KEY (tenant_id) REFERENCES tenant(tenant_id))",
+      "index_sql": "CREATE INDEX IF NOT EXISTS idx_scrape_job_queue ON scrape_job(status, created_at)",
+      "column_notes": "progress_total is capped at max_leads; cursor_json makes the job resumable after a restart or a stale-claim requeue; credits_reserved is a ceiling, credits_spent is truth.",
+      "status_values": "queued|running|done|partial|failed|insufficient_credits|cancelled",
+      "where_to_add": "state_store.py, same function; model the claim/requeue loop on the outbound_messages pattern in worker.py:190-217 (stale 'processing' rows requeue after 300s)"
+    },
+    {
+      "table": "audit_log (existing, new action values only)",
+      "create_if_not_exists_sql": "no schema change; insert action='scrape_charge' with delta_credits=-1 and notes='scrape:<job_id>:<lead_id>'",
+      "column_notes": "audit_log is created at state_store.py:876-885 with tenant_id/action/amount_cents/notes/created_at, and delta_credits is added by migration at state_store.py:1118-1119 and selected at api/billing.py:80.",
+      "status_values": "n/a",
+      "where_to_add": "write inside the per-lead transaction in the scrape worker, mirroring api/leads.py:201-205"
+    }
+  ],
+  "integration_points": [
+    {"file": "ai_filter.py", "lines": "154-160", "what": "Reuse filter_leads(leads, criteria=str, max_concurrency=10, chunk_size=50, report=dict) as the ONLY relevance judge. Change: pass criteria=build_criteria(request) and report=report so kept/rejected/failed are visible.", "why": "Do not build a second filter engine; this is the natural customer-requirements interface."},
+    {"file": "ai_filter.py", "lines": "211-214", "what": "read report['kept'|'rejected'|'failed']; populate scrape_job.leads_found / leads_filtered_out and retry failed leads instead of dropping them.", "why": "Failed leads are currently neither kept nor recorded (ai_filter.py:191-196) - a transient provider blip silently deletes prospects."},
+    {"file": "api/exports.py", "lines": "new file", "what": "New blueprint exports_bp with POST/GET /requests, GET /requests/<id>, GET /requests/<id>/export, POST /requests/<id>/cancel, GET /leads/export. Copy decorator stack from api/leads.py:89-91 (@auth_required) and api/leads.py:139-141 (@auth_required + @csrf_protect on writes).", "why": "Matches the existing blueprint conventions exactly; keeps export code out of leads.py."},
+    {"file": "app.py", "lines": "8", "what": "Add send_file to the flask import: from flask import ..., send_file. It is currently absent.", "why": "The export endpoint cannot stream a file without it."},
+    {"file": "app.py", "lines": "121-132", "what": "Add: from api.exports import exports_bp; app.register_blueprint(exports_bp, url_prefix=\"/api\") beside the existing registrations.", "why": "Blueprint is inert until registered; this is the exact registration block."},
+    {"file": "api/__init__.py", "lines": "1-26", "what": "Add `from .exports import exports_bp` and append \"exports_bp\" to __all__ (currently 10 blueprints).", "why": "All other blueprints are exported here; app.py imports from api."},
+    {"file": "api/leads.py", "lines": "247-248", "what": "Replace the fake export branch: return the download URL (e.g. {\"export_url\": f\"/api/leads/export?format=csv&lead_id={lead_id}\"}) or 501, never {\"action\": \"exported\"}.", "why": "A success response that produces no file is a lie the UI will render as done."},
+    {"file": "api/leads.py", "lines": "96-118", "what": "Factor the tenant-scoped SELECT (query built at 97-106) into a helper the ad-hoc exporter can call; do not duplicate the masking logic at 43-86 - exports must only include unlocked leads (is_unlocked=1) or explicitly flagged rows.", "why": "Reuse prevents a paywall bypass: masked leads must never be exportable."},
+    {"file": "api/billing.py", "lines": "79-95", "what": "Add 'scrape_charge' and 'scrape_refund' to the action IN (...) whitelist (79-84) and to action_label_map (86-95) with labels 'Scrape - lead delivered' / 'Scrape refund'.", "why": "Otherwise scrape spend is invisible in the customer's transaction history."},
+    {"file": "free_tier.py", "lines": "134-150 and 152-177", "what": "Call TenantBudgetManager.check_and_consume_llm_tokens(tenant_id, estimated_tokens) AND check_and_consume_platform_budget(estimated_tokens) before each filter chunk. On (False, retry_after): requeue the job (status='queued') rather than fail it; persist retry_after in error_message.", "why": "This is the existing, webhook-wired cap; the scrape lane must honour both the per-tenant and platform ceilings."},
+    {"file": "free_tier.py", "lines": "80-108", "what": "Call TrialManager.check_and_expire_trial(tenant_id) at request submit, as api/billing.py:49 already does for the status view.", "why": "A lapsed trial must not submit a paid scrape job with stale trial credits."},
+    {"file": "state_store.py", "lines": "815-899", "what": "Add the lead_request and scrape_job CREATE TABLE IF NOT EXISTS statements (see db_schema).", "why": "This function runs on every new connection via state_store.py:489, so tables exist without a migration step."},
+    {"file": "state_store.py", "lines": "613-648", "what": "Use apply_payment_credit(contractor_id, credits=1, ...) for any manual/ops refund of a scrape charge; keep the per-lead debit as a direct UPDATE (below).", "why": "It is the existing atomic credit-add helper and writes a matching audit row."},
+    {"file": "worker.py", "lines": "190-217", "what": "Copy the queue discipline for scrape_job: requeue rows stuck in 'running' past a timeout, then claim with an atomic CAS UPDATE ... WHERE status='queued'.", "why": "A crash mid-scrape currently would strand the job invisible forever; the pattern is already proven for outbound_messages."},
+    {"file": "lead_sourcing.py", "lines": "12-33", "what": "Call sanitize_lead(cell) on every cell before it is written to CSV/JSON/MD/PDF.", "why": "Reuses the existing formula-injection guard; without it a scraped company name starting with '=' executes in the customer's spreadsheet."},
+    {"file": "security/sessions.py", "lines": "73-106", "what": "Decorate every export route with @auth_required; scope all SELECTs by g.contractor_id as api/leads.py:98 does.", "why": "Prevents cross-tenant file download - the highest-severity risk in a multi-tenant exporter."},
+    {"file": "pricing.py", "lines": "48-75", "what": "Keep 1 credit = 1 delivered lead (matches per_lead_usd at pricing.py:52/63/73 and the unlock cost at api/leads.py:145). Do not add a separate scrape SKU.", "why": "One unit keeps the pricing page, the paywall and the scrape charge consistent."},
+    {"file": "requirements.txt / .venv", "lines": "line 1-32", "what": "Add reportlab to requirements.txt, but install with `uv pip install --python /home/roni/Roni_workspace/t2b/roofing-lead-bot/.venv/bin/python reportlab` - the venv has NO pip (`python -m pip` -> No module named pip), so a plain pip step in any deploy script will fail.", "why": "Verified: uv 0.12.7 dry-run resolves reportlab==5.0.1 + pillow==12.3.0 into the real venv with no root and no system packages."},
+    {"file": "src/exporters.py", "lines": "new file", "what": "Implement render_csv/render_json/render_md/render_pdf(leads, columns, meta) -> BytesIO, every cell passed through lead_sourcing.sanitize_lead. Reference implementation proven at /tmp/s5_verify_exports.py (all 13 checks pass, exit 0).", "why": "One seam for all four formats; api/exports.py only picks the renderer and streams the buffer."}
+  ],
+  "billing_metering": "Unit: 1 credit = 1 DELIVERED lead, the same unit the paywall already uses (api/leads.py:145 credit_cost = 1; plans price per_lead_usd at pricing.py:52/63/73). Charge on delivery, not on submit, and never charge for a lead that is filtered out. FLOW: (1) SUBMIT - POST /api/requests validates max_leads, computes reserved = min(max_leads, current credit_balance) by SELECT credit_balance FROM contractor_account (api/billing.py:54-58), writes scrape_job.credits_reserved and status='queued'. No debit yet; a queued or failed job therefore costs the customer nothing. (2) PER LEAD - inside the SAME BEGIN IMMEDIATE transaction that INSERTs the lead, run the exact CAS from api/leads.py:174-179: UPDATE contractor_account SET credit_balance = credit_balance - 1 WHERE contractor_id = ? AND credit_balance >= 1; if cur.rowcount == 0, ROLLBACK the lead insert, stop the job with status='insufficient_credits' and deliver what was already paid for (status='partial'). This makes overspend impossible and partial delivery honest. (3) LEDGER - in the same transaction INSERT INTO audit_log (log_id, tenant_id, action, amount_cents, delta_credits, notes, created_at) VALUES (?,?, 'scrape_charge', 0, -1, 'scrape:<job_id>:<lead_id>', datetime('now')), mirroring api/leads.py:201-205; add 'scrape_charge' to the whitelist and label map at api/billing.py:79-95 so it renders. (4) REFUND - a credited lead that is later disputed uses the existing refund path: audit action 'dispute_refund' with delta +1 (api/leads.py:296-300) or apply_payment_credit(contractor_id, credits=1) (state_store.py:613). No up-front hold needs unwinding because nothing was debited. (5) LLM COST - separate from credits, bounded by the daily budget: before each filter chunk call TenantBudgetManager.check_and_consume_llm_tokens(tenant_id, estimated_tokens) and check_and_consume_platform_budget(estimated_tokens) (free_tier.py:134 and 153). Estimated tokens per lead: the prompt is a small JSON lead plus criteria (ai_filter.py:116-122) capped by max_tokens=256 (ai_filter.py:135); budget 500 tokens/lead up front, 800 to be safe. If either check returns allowed=False, requeue the job with the returned retry_after instead of spending. (6) TRIAL - call TrialManager.check_and_expire_trial(tenant_id) at submit (free_tier.py:80) exactly as api/billing.py:49 does, so a lapsed 3-credit trial cannot start a job. Consequence: a 100-lead request on a 3-credit trial reserves 3, delivers 3, then stops as 'partial' with an explicit 'add credits to continue' state - the correct cheap-tier behaviour.",
+  "ui_surface": "THE UI HAS NO REPO HOME: `frontend/` does not exist (verified; app.py:652-658 resolves it from env T2B_FRONTEND_DIR), so the brief's 'assets/js/consumer.js:36' target is not on this box. The backend contract must therefore be complete enough that the separately-deployed SPA needs no server changes. Surface to build: (a) a 'New lead request' page in the deployed frontend (e.g. request.html + assets/js/request.js) with the requirements_schema fields - industry, country/city, radius, size band, titles, must-haves, exclusions, max_leads, output_format - submitting JSON to POST /api/requests; (b) a jobs list at GET /api/requests showing status and progress_current/progress_total, polled every 2-3s only while a row is queued|running (never poll a finished job); (c) on a done/partial row, a Download button that is a plain link to GET /api/requests/<id>/export?format=<fmt> so the browser handles Content-Disposition natively - no fetch-and-blob code, no memory spike; (d) an 'Export current list' control on the existing leads dashboard wired to GET /api/leads/export. Server side: use flask.send_file(BytesIO(...), mimetype='text/csv'|'application/json'|'text/markdown'|'application/pdf', as_attachment=True, download_name=f'leads-{request_id}.{ext}'). app.py:672-690 already serves any static file under T2B_FRONTEND_DIR, so no route work is needed for the pages themselves - only the /api/* endpoints. Because the SPA is deployed separately, also fix api/leads.py:247-248 now: the per-lead 'export' button must point at a real URL, not return a fake success."
+  ,"criteria_conversion": {
+    "function": "build_criteria(request: LeadRequest) -> str",
+    "where": "new module src/lead_request.py (pure function, unit-testable, no I/O)",
+    "principle": "The form is structured; ai_filter.filter_leads (ai_filter.py:154) takes free text and injects it verbatim at ai_filter.py:119 (`Criteria: {criteria}`). So render the structure into ONE deterministic, ordered string whose every line is a single checkable clause. Negations live in their own labelled block - the classifier is binary keep/reject (LeadFilterResult, ai_filter.py:15-18) and negations buried in prose get ignored.",
+    "template": "You are screening business/contact records for a paying customer. Keep a lead ONLY IF EVERY clause below holds; if any clause fails, reject it.\nROLE: {lead_type == person ? 'An individual person' : 'A business'} in the {industry} industry. Accepted synonyms/adjacent: {industry_synonyms}.\nLOCATION: located in {city}, {region}, {country} (ISO {country}); {radius_km>0 ? 'within {radius_km} km of {center_lat},{center_lon}' : 'in that exact place, not a neighbouring city'}.\nSIZE: {company_size_min|company_size_max ? 'between {min} and {max} employees' : 'any company size'}.\nTITLES: {job_titles|join(' OR ')}; seniority: {seniority|join(', ')}. {lead_type == business ? 'Ignore person titles.' : ''}\nSIGNALS: must show at least one of {keywords_include|join(', ')}. {keywords_include empty ? 'No extra signal required.' : ''}\nCONTACTABILITY: must have {must_have_fields|join(' and ')} present and plausible. A record missing any of these is NOT a lead.\nEXCLUSIONS: reject if it is any of, resembles, or mentions: {keywords_exclude|join(', ')}. Also reject franchises, aggregators, directories, job boards and lead resellers.\nNOTES FROM CUSTOMER: {notes}\nReturn {\"keep\": true|false, \"reason\": \"one short sentence naming the failing clause\"}.",
+    "examples": [
+      {"input": {"industry": "dentists", "country": "DE", "city": "Berlin", "must_have_fields": ["phone"], "max_leads": 200, "output_format": "csv"}, "rendered": "ROLE: A business in the dentists industry; LOCATION: located in Berlin, DE (ISO DE); SIZE: any company size; SIGNALS: no extra signal required; CONTACTABILITY: must have phone; EXCLUSIONS: reject franchises, aggregators, directories..."},
+      {"input": {"industry": "SaaS", "country": "US", "company_size_min": 10, "company_size_max": 200, "job_titles": ["SDR", "Sales Development Representative"], "keywords_include": ["hiring SDR", "we're hiring"], "must_have_fields": ["website"], "max_leads": 500, "output_format": "pdf"}, "rendered": "ROLE: A business in the SaaS industry; LOCATION: located in US (ISO US); SIZE: between 10 and 200 employees; TITLES: SDR OR Sales Development Representative; SIGNALS: must show at least one of hiring SDR, we're hiring; CONTACTABILITY: must have website..."}
+    ],
+    "notes": "criteria_text is persisted on lead_request at submit time so the exact decision string is reproducible. must_have_fields and keywords_exclude are ALSO enforced locally in code (a compact substring/field-presence pass) before export - the LLM is the relevance judge, not the only gate."
+  },
+  "recommended": "Ranked shortlist for the delivery + intake track. 1. ADOPT the ai_filter reuse (S5-O1-adjacent): build src/lead_request.py:build_criteria() and call the existing ai_filter.filter_leads(criteria=...) - one relevance engine, one prompt, the report dict already separates kept/rejected/failed. 2. ADOPT stdlib CSV/JSON/MD exporters (S5-O1) - zero cost, zero dependency, and lead_sourcing.sanitize_lead already exists to neutralize CSV injection. 3. ADOPT reportlab 5.0.1 for PDF (S5-O2): BSD, pure-Python, imports and renders on this box, installs with uv into the existing 3.12 venv with no root. 4. ADOPT lead_request + scrape_job tables plus a scrape worker modelled on worker.py:190-217, because a long scrape must be resumable and its progress visible. 5. ADAPT fpdf2 (S5-O3) as the PDF fallback behind one render_pdf() seam - same capability, LGPL licence is the only reason it is not first. 6. ADAPT the billing design of charge-per-delivered-lead with reserve-only-on-write: it reuses the proven CAS at api/leads.py:174-179 and makes 'insufficient credits' a partial, honest delivery. 7. REJECT weasyprint as primary (S5-O4) and the HTML-then-print browser route (S5-O5): they work here but need system libraries or a ~150 MB browser, against a hard no-sudo, dirt-cheap constraint.",
+  "verification_plan": "MEASURED (this session, no root): (1) `uv pip install --python /usr/bin/python3.12 --target /tmp/pdftest2 reportlab fpdf2` installed reportlab==5.0.1, fpdf2==2.8.8, pillow==12.3.0, and `PYTHONPATH=/tmp/pdftest2 python3.12 -c \"import reportlab, fpdf, PIL; print(reportlab.Version)\"` printed 5.0.1 - so the pure-Python route really installs and imports. (2) `uv pip install --python /home/roni/Roni_workspace/t2b/roofing-lead-bot/.venv/bin/python --dry-run reportlab` resolved 3 packages against the ACTUAL repo venv (3.12.3) and would install reportlab==5.0.1 + pillow==12.3.0 with no system packages; uv is 0.12.7 at /home/roni-saguey/.local/bin/uv. GOTCHA: that venv has no pip at all (`.../.venv/bin/python -m pip` -> 'No module named pip'), so the install command must be uv, not pip. (3) weasyprint 70.0 also imported and rendered here, but its docs require Pango/GdkPixbuf/GLib that pip cannot install - rejected for portability. (4) The proof harness /tmp/s5_verify_exports.py (run: `PYTHONPATH=/tmp/pdftest2 python3.12 /tmp/s5_verify_exports.py`) generated /tmp/s5_out/leads.csv (1405 B), leads.json (2858 B), leads.md (1795 B), leads.pdf (2760 B) from 3 sample leads and all 13 checks passed, exit 0: CSV headers equal the 29-column contract and 3 rows round-trip through csv.DictReader; the leading-'=' injection probe is neutralised; json.load returns 3 objects; the MD contains every lead_id; the PDF opens under the SYSTEM oracle `pdfinfo` (Pages: 1, Producer: ReportLab PDF Library - opensource) and `pdftotext -layout` extracts the known names Zahnarztpraxis / Anna Weber / Pipeline Cloud / Sam Okafor. TO RUN ONCE IMPLEMENTED: (5) endpoint smoke - start the app and `curl -s -D- -o /tmp/x.csv 'http://127.0.0.1:PORT/api/leads/export?format=csv'` with a session cookie; expect 200 + Content-Type text/csv + Content-Disposition attachment, and 401/403 without a cookie. (6) billing proof - on a 3-credit account submit a 10-lead request and assert credits_spent == 3 and job status == 'partial'; on 0 credits assert status == 'insufficient_credits' and 0 debits. (7) budget proof - run the scrape worker with TenantBudgetManager.MAX_DAILY_LLM_TOKENS monkeypatched to 0 and assert the job requeues instead of calling OpenRouter.",
+  "external_research": [
+    {"what": "Python csv module (stdlib)", "url": "https://docs.python.org/3/library/csv.html", "why": "CSV writer, no dependency; utf-8-sig BOM handling the repo already uses on read (lead_sourcing.py:40)", "license": "PSF", "verdict": "adopt - zero cost, zero install"},
+    {"what": "reportlab on PyPI", "url": "https://pypi.org/project/reportlab/", "why": "Pure-Python PDF with Platypus tables; BSD-style licence; verified install+import+render on this box", "license": "BSD-derived (ReportLab BSD)", "verdict": "adopt - primary PDF engine"},
+    {"what": "fpdf2 on PyPI", "url": "https://pypi.org/project/fpdf2/", "why": "Lightest pure-Python PDF, verified importable here", "license": "LGPL-3.0-only", "verdict": "adapt - technical fallback; LGPL is the only objection"},
+    {"what": "WeasyPrint installation docs", "url": "https://doc.courtbouillon.org/weasyprint/stable/first_steps.html", "why": "States Pango/GdkPixbuf/cairo cannot be pip-installed and need system packages - an outright blocker with no sudo", "license": "BSD-3-Clause", "verdict": "reject as primary - renders here by luck of preinstalled Pango, not portable"},
+    {"what": "Cleanlist guide: exporting enriched lead data", "url": "https://docs.cleanlist.ai/guides/exporting-data", "why": "Confirms the de-facto export field set (full/last/first name, title, company, company size, industry, linkedin_url, email, phone) that buyers expect to import", "license": "n/a (doc)", "verdict": "adopt - validates export_columns"},
+    {"what": "ProfileSpider free lead-list template", "url": "https://profilespider.com/resources/lead-list-template", "why": "An 18-column real-world template: split names, company domain, website, company LinkedIn, email + email status, phone, location, SOURCE URL, tags, notes", "license": "n/a (template)", "verdict": "adapt - source_url and email_status columns come from here"},
+    {"what": "lobstr Sales Navigator leads scraper field list", "url": "https://www.lobstr.io/store/sales-navigator-leads-scraper", "why": "Publishes the actual per-lead attribute labels used by a commercial exporter (First/Last Name, position, Company Name, Email, Email Status, Mobile Phone, location, profile URLs, industry, seniority, degree)", "license": "commercial service (docs only)", "verdict": "adapt - confirms title/company/email/phone/linkedin/industry ordering and naming"},
+    {"what": "Leadiq field mapping list", "url": "https://leadiqhelp.zendesk.com/hc/en-us/articles/12139811690523-Field-Mapping-List-for-All-Integrated-Platforms", "why": "Shows how the same concepts map across CRMs - evidence that snake_case headers with split names and E.164 phones are the highest-compatibility choice. NOTE: returned 403 to a scripted HEAD/GET (Zendesk bot block); content seen only via search snippets, so treat the field names as unconfirmed here.", "license": "n/a (doc)", "verdict": "adapt with caution - naming convention corroborated by the other sources, but this URL could not be fetched directly"},
+    {"what": "LinkedIn Admin Center CSV template fields", "url": "http://www.linkedin.cn/help/sales-navigator/answer/a7762565?lang=en-us", "why": "The only LinkedIn-published CSV vocabulary; uses snake_case (invited_email_address, preferred_first_name) - and importantly has NO native prospecting export with email", "license": "n/a (doc)", "verdict": "adapt - snake_case precedent; also proves a delivered list is the differentiator, not a commodity"}
+  ],
+  "url_verification": "Every external URL cited was fetched this session with curl -sL (Mozilla UA): pypi.org/project/reportlab/ 200, pypi.org/project/fpdf2/ 200, doc.courtbouillon.org/weasyprint/stable/first_steps.html 200, docs.python.org/3/library/csv.html 200, profilespider.com/resources/lead-list-template 200, lobstr.io/store/sales-navigator-leads-scraper 200, docs.cleanlist.ai/guides/exporting-data 200, linkedin.cn sales-navigator help 200, playwright.dev/python/ 200. The single exception is the Leadiq Zendesk article, which returned 403 to a scripted fetch and is flagged in its entry. Library facts (versions reportlab 5.0.1, fpdf2 2.8.8, weasyprint 70.0, uv 0.12.7) were measured locally, not read from a README.",
+  "open_questions": [
+    "Where is the frontend actually deployed? FRONTEND_DIR is resolved from T2B_FRONTEND_DIR at app.py:652-658 and no frontend/ exists in the repo. The request form and download page must be added to that external tree; I could not see it from this box.",
+    "Is a separate email/SMS delivery channel wanted, or is browser download sufficient for v1? deliver_to_email is specified in the schema but no mailer exists in the repo (grep found no smtplib/sendgrid/postmark).",
+    "What per-request output is expected for PDF when a request has 5,000 leads - one long table, or a paginated report with a cover? reportlab can do both; the choice affects the renderer (paginated vs simple flowables).",
+    "Is the openrouter model slug 'deepseek/deepseek-v4.1-flash' (ai_filter.py:128) the current sanctioned alias? The project brief pins T2B to deepseek-flash and flags retired aliases; I did not change it and could not verify the alias is live without spending a paid call.",
+    "Do we need per-request retention limits and deletion (GDPR storage-limitation) for stored scraped personal data? lead_request/scrape_job plus lead_data will accumulate; no retention or purge job exists today.",
+    "Exact credit price per lead for the scrape lane - 1 credit is assumed because api/leads.py:145 uses 1 and pricing.py prices per_lead_usd off the same unit. Confirm the owner wants identical pricing for found vs unlocked leads."
+  ]
+}

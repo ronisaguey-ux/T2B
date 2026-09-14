@@ -1,0 +1,711 @@
+{
+  "track": "S8-scale-queue",
+  "agent": "scale-queue",
+  "severity": "blocker",
+  "summary": "The engine that runs 10,000 pages does not exist. There is one serial daemon thread (worker.py:220-242) draining one per-message table, started in-process by cmd_serve (main.py:24-27), with no job row, no per-unit status, no lease, no cancel and no attempt cap - so a 3-hour scrape cannot survive a restart, and it shares the process with the revenue webhook path. The fix is a resumable job ledger (scrape_job + scrape_unit + scrape_result with lease/reaper - DDL below) in its OWN SQLite file, run by a SEPARATE systemd user unit capped at MemoryMax=1536M, with 8 in-process HTTP workers (1 browser max) and a single lease-reaper thread. This is proven by /tmp/s8_verify_resume.py: it hard-kills the worker between claim and complete, leaves an orphaned lease, restarts, and completes 60/60 units exactly once with zero duplicate effects. WAL is already on (state_store.py:446) but it is one-writer-at-a-time with busy_timeout=5000ms (state_store.py:451), and the bundled SQLite 3.45.1 sits inside the documented WAL-reset corruption window (fixed 3.51.3); a job's high-volume writes must therefore never share the webhook's write path. Separately, TenantBudgetManager's counters (free_tier.py:134-199) are a non-atomic read-modify-write that a concurrent scrape will under-count, so cost control needs a hold-then-settle ledger, not the existing daily counters.",
+  "findings": [
+    {
+      "id": "S8-F1",
+      "title": "No job model exists; the only queue is per-inbound-message",
+      "symptom": "A customer asks for 5,000 leads and there is nowhere to put that request. On any restart every unit of work done so far is gone with no record it ever happened.",
+      "root_cause": "The only persistence primitive is the outbound_messages row (state_store.py:729-764), one row per inbound SMS turn. worker.py has no job, unit, attempt or lease concept; grep -rn 'scrape|job' --include=*.py over the repo returns only two unrelated prose hits (supervisor_handoff.py:37, verticals/base.py:45). The worker is started only by cmd_serve (main.py:24-27) and dies with the Flask process.",
+      "evidence": [
+        "worker.py:190-217 drain_queue selects from outbound_messages only",
+        "state_store.py:729-764 _ensure_outbound_table is the only queue DDL",
+        "main.py:24-27 start_worker() + start_scheduler() are in-process daemon threads"
+      ],
+      "confidence": "high",
+      "impact": "A long scrape is unsellable: 5,000 leads at 1/sec is 83 minutes, and a deploy or crash loses all of it."
+    },
+    {
+      "id": "S8-F2",
+      "title": "The worker is a single serial thread; throughput is 1 unit at a time",
+      "symptom": "Even with jobs, the engine would process one unit at a time for the whole platform, so tenants queue behind each other.",
+      "root_cause": "_worker_loop (worker.py:220-231) calls drain_queue(limit=8) (worker.py:190-217) then for-loops the rows serially (worker.py:213-217). start_worker (worker.py:234-242) ever spawns exactly one consumer thread. Idle poll 0.2s (worker.py:227). No priority, no per-tenant fairness, no concurrency knob.",
+      "evidence": [
+        "worker.py:213-217 - for r in rows: if process_one_turn(r)",
+        "worker.py:240 - single T2B-OutboundWorker thread",
+        "main.py:32 - waitress 24 request threads, none drain the queue"
+      ],
+      "confidence": "high",
+      "impact": "10,000 pages at 300ms serial = 50 minutes of pure network wait with 8 cores idle."
+    },
+    {
+      "id": "S8-F3",
+      "title": "WAL is on, but one writer at a time and a 5s busy_timeout gates the webhook",
+      "symptom": "A scrape job writing leads while a customer texts the bot can make the webhook write fail with 'database is locked'.",
+      "root_cause": "state_store._get_conn sets journal_mode=WAL (state_store.py:446), synchronous=NORMAL (448), busy_timeout=5000ms (451), wal_autocheckpoint=4000 pages (450). WAL gives readers-vs-writers concurrency but the WAL file is single-writer, so concurrent writers serialise. check_and_record_event (state_store.py:587-610) deliberately fails closed and RAISES on a DB error, and it is the first write on the Twilio webhook (app.py:330-332). A scrape transaction holding the lock past 5s converts into a 500 on inbound SMS.",
+      "evidence": [
+        "measured this venv: journal_mode=('wal',), synchronous=(1,), busy_timeout=(5000,), wal_autocheckpoint=(4000,), cache_size=(-2000)",
+        "sqlite.org/wal.html section 2.2: 'since there is only one WAL file, there can only be one writer at a time'",
+        "state_store.py:590 'Fails closed / raises on database error'; app.py:330 check_and_record_event is the first webhook write"
+      ],
+      "confidence": "high",
+      "impact": "A failed webhook write is a lost inbound lead. The scrape ledger must not share the write path."
+    },
+    {
+      "id": "S8-F4",
+      "title": "Bundled SQLite 3.45.1 sits inside the documented WAL-reset corruption window",
+      "symptom": "Two connections writing/checkpointing the same WAL file at the same instant can corrupt it - silent loss of customer lead data.",
+      "root_cause": "The venv reports sqlite 3.45.1. SQLite documents the WAL-reset bug as present from 3.7.0 through 3.51.2, fixed in 3.51.3 (2026-03-13), with backports only in 3.44.6 and 3.50.7; 3.45.1 is affected and is not a backport. The repo is multi-connection by design: thread-local connections (state_store.py:14, 442-445) plus a 300s checkpoint thread on its own connection (state_store.py:422-439) are exactly the two-connection write+checkpoint shape the bug needs.",
+      "evidence": [
+        "measured: python3 -c 'import sqlite3; print(sqlite3.sqlite_version)' -> 3.45.1",
+        "sqlite.org/wal.html section 11: 'present in all version of SQLite from 3.7.0 through 3.51.2 ... fixed in 3.51.3 ... backports ... 3.44.6 and 3.50.7'",
+        "state_store.py:422-439 checkpoint thread + state_store.py:14 thread-local connections"
+      ],
+      "confidence": "high",
+      "impact": "Low probability, unrecoverable consequence. A separate scrape DB file and a single checkpoint thread remove the scrape engine from this exposure."
+    },
+    {
+      "id": "S8-F5",
+      "title": "Budget counters are a non-atomic read-modify-write; a scrape job will under-count them",
+      "symptom": "The daily LLM ceiling does not actually hold under concurrency, and a scrape job is the most concurrent thing on the box.",
+      "root_cause": "TenantBudgetManager.check_and_consume_llm_tokens (free_tier.py:134-150) does get_user_state(key) -> read used -> write used+n -> save_user_state(), with no lock and no transaction spanning the read. save_user_state's BEGIN IMMEDIATE (state_store.py:547) protects only the write. Two threads reading used=1000 both write 2000 instead of 3000. The same shape is in the platform check (free_tier.py:153-177) and the channel check (free_tier.py:180-199). The webhook was recently wired to these calls (app.py:362-396) and runs on 24 waitress threads (main.py:32), so the race is live today.",
+      "evidence": [
+        "free_tier.py:136 get_user_state, :139 used = usage.get(...), :147 usage['llm_tokens'] = used + estimated_tokens, :149 save_user_state",
+        "free_tier.py:159-176 identical pattern for the platform ceiling",
+        "main.py:32 threads=24; app.py:376-384 two consume calls per webhook"
+      ],
+      "confidence": "high",
+      "impact": "The $2/hr, $10/day, 4M-token breakers are optimistic. A scrape job batching tokens is the worst case - thousands of these calls."
+    },
+    {
+      "id": "S8-F6",
+      "title": "No progress, no cancel, no lease, no attempt cap for long work",
+      "symptom": "The customer watching a slow job sees nothing and cannot stop it. An operator cannot tell a hung job from a working one.",
+      "root_cause": "The only recovery is drain_queue's stale requeue (worker.py:199-205), one UPDATE with no retry_count predicate (the known bug) and no per-unit status. There is no heartbeat, lease or 'leased' state and no cancel flag anywhere in the schema. api/ contains auth, billing, consent, contact, leads, metrics, plans, settings, subscription, usage - no jobs module.",
+      "evidence": [
+        "worker.py:199-205 requeue UPDATE with no attempt cap and no owner",
+        "ls api/ -> no jobs/scrape module",
+        "grep -rn 'EventSource|text/event-stream|websocket' -> no hits outside .venv"
+      ],
+      "confidence": "high",
+      "impact": "Unmanageable at scale: the only lever is restarting the process, which today loses the work."
+    },
+    {
+      "id": "S8-F7",
+      "title": "Rate limiting exists but is outbound-channel only, in-memory, and has no source registry",
+      "symptom": "Nothing stops the engine hammering Overpass, Nominatim or 1,000 domains and getting the box's IP banned for every tenant.",
+      "root_cause": "The reusable primitive exists: TokenBucketRateLimiter (rate_limiter.py:5-56) with consume()/wait_and_consume() under one Condition. But get_outbound_limiter (src/channels/adapter.py:12-26) keys its registry tenant:channel and hardcodes two buckets (telegram 20/s; everything else burst 3, fill 1/s). There is no source-keyed limiter and the dict is process-local, so it cannot coordinate a multi-process engine. The registry + amortised eviction pattern in check_sliding_rate_limit / _cleanup_stale_sliding_limiters (rate_limiter.py:90-118) is what to copy.",
+      "evidence": [
+        "rate_limiter.py:5-56 TokenBucketRateLimiter, thread-safe, no I/O",
+        "src/channels/adapter.py:15-26 registry keyed tenant:channel with hardcoded caps",
+        "rate_limiter.py:90-118 global dict + stale eviction to reuse"
+      ],
+      "confidence": "high",
+      "impact": "Unlimited concurrency is not a feature, it is an outage. One banned IP takes down every tenant's job."
+    },
+    {
+      "id": "S8-F8",
+      "title": "No robots.txt, no per-domain delay, no scrape-source circuit breaker",
+      "symptom": "Politeness is left to the caller; one host can be hit thousands of times and 429/403 has no defined handling.",
+      "root_cause": "urllib.robotparser is stdlib and importable in the venv (verified) but nothing in the repo imports it. circuit_breaker.py gives a thread-safe CLOSED/OPEN/HALF_OPEN breaker (circuit_breaker.py:22-117) but only wires openrouter, findymail, deepseek and gemini (circuit_breaker.py:120-143); no source/site breaker exists. No per-domain delay, no 429/403 backoff, no robots cache.",
+      "evidence": [
+        "verified .venv/bin/python -c 'import urllib.robotparser' -> OK",
+        "circuit_breaker.py:120-143 four module-level breakers, none for a scrape source",
+        "grep -rn robotparser --include=*.py . -> 0 hits outside .venv"
+      ],
+      "confidence": "high",
+      "impact": "A single 429 storm or robots violation can ban the IP or breach a source's terms; there is no mechanism to stop it."
+    },
+    {
+      "id": "S8-F9",
+      "title": "T2B is undeployed, has no unit, and its default port is taken",
+      "symptom": "There is no way to start the engine today, and running the documented command would collide with another app.",
+      "root_cause": "systemctl list-units --all | grep -i t2b returns nothing, so no t2b service exists. Port 5000 is already held by an unrelated uvicorn (pid 2392946, verified with ss -ltnp) while cmd_serve defaults to 5000 (main.py:28). Precedent that user-level units work without sudo on this box: envy-scrape-sidecar.service is active (systemd --user, enabled, up 5 days).",
+      "evidence": [
+        "systemctl list-units --all | grep -i 't2b|roofing' -> none",
+        "ss -ltnp | grep :5000 -> uvicorn pid=2392946 listening",
+        "systemctl --user status envy-scrape-sidecar.service -> active (running) since 2026-09-08"
+      ],
+      "confidence": "high",
+      "impact": "The engine cannot be deployed as written. First-run port collision looks like a bug in T2B."
+    },
+    {
+      "id": "S8-F10",
+      "title": "This box is already near the watchdog line; the engine must be cgroup-capped",
+      "symptom": "Adding an engine to a box at 11.7GB/15.7GB used invites a SIGSTOP of whichever process is biggest - possibly the web app.",
+      "root_cause": "Measured this session: 15742MB total, 11678MB used, 315MB free, buff/cache 4677MB, swap 4095/4095 full, 8 cores; ten concurrent opencode worker sessions each ~500MB. The watchdog SIGSTOPs heavy processes at ~85% RAM (about 13.4GB here). A browser pool would be the largest single allocation on the box (Chromium context 150-400MB each).",
+      "evidence": [
+        "measured free -m: total 15742, used 11678, free 315, swap used 4095/4095",
+        "measured nproc=8",
+        "ps aux: 10 opencode worker sessions at ~460-530MB RSS each"
+      ],
+      "confidence": "high",
+      "impact": "Without a hard cgroup cap the engine can freeze the revenue path (SIGSTOP) or trip the OOM path; with MemoryMax it is contained and restartable."
+    }
+  ],
+  "options": [
+    {
+      "id": "S8-O1",
+      "name": "SQLite as the job queue (scrape_job + scrape_unit) - no broker",
+      "url": "https://sqlite.org/wal.html",
+      "license": "public domain (SQLite)",
+      "maintained": "active; 3.51.x 2026",
+      "what_it_gives": "A durable unit ledger with atomic claim via a conditional UPDATE, and crash recovery via a lease + reaper. The claim is a single UPDATE ... WHERE unit_id=? AND status='pending' whose rowcount decides the winner; no SELECT ... FOR UPDATE needed. sqlite 3.45.1 here supports UPDATE...RETURNING, UPDATE...IN(SELECT...LIMIT) and UPSERT (measured).",
+      "coverage": "Any unit count up to low millions of rows; WAL handles thousands of writes/sec if transactions stay short.",
+      "cost": {
+        "free_tier": "n/a",
+        "paid": "$0",
+        "key_required": false
+      },
+      "install": "already in stdlib (sqlite3 3.45.1)",
+      "rate_limits": "single writer at a time; busy_timeout 5000ms per connection",
+      "legal": "n/a",
+      "verdict": "adopt - matches the repo's existing decision ('no Redis; outbound table + threadpool as task queue', capabilities.md:103-104) and needs no new process.",
+      "integration": "new scrape_store.py mirroring state_store._get_conn (state_store.py:442-494) but against T2B_SCRAPE_DB_PATH"
+    },
+    {
+      "id": "S8-O2",
+      "name": "Separate SQLite file for the scrape ledger (scrape.db)",
+      "url": "https://sqlite.org/wal.html",
+      "license": "n/a (design choice)",
+      "maintained": "n/a",
+      "what_it_gives": "Write isolation from the webhook path, a second WAL with its own checkpoint cadence, and a smaller blast radius for the 3.45.1 WAL-reset bug.",
+      "coverage": "n/a",
+      "cost": {
+        "free_tier": "$0 (2MB page cache per connection, measured cache_size=-2000)",
+        "paid": "$0",
+        "key_required": false
+      },
+      "install": "T2B_SCRAPE_DB_PATH=scrape.db (new Settings field, config.py:31-72)",
+      "rate_limits": "n/a",
+      "legal": "n/a",
+      "verdict": "adopt - the single most important contention fix. Jobs write unit status at ~10-40 writes/sec; the webhook cannot be queued behind them.",
+      "integration": "set PRAGMA wal_autocheckpoint=0 on scrape connections and run checkpoints from ONE thread only (pattern: state_store.py:422-439), per the WAL-reset bug in S8-F4"
+    },
+    {
+      "id": "S8-O3",
+      "name": "APScheduler 3.11.3 as the job runner",
+      "url": "https://apscheduler.readthedocs.io/",
+      "license": "MIT",
+      "maintained": "3.11.3 (2025)",
+      "what_it_gives": "Interval/cron scheduling and a 'max_instances' guard. Already installed in the venv (apscheduler-3.11.3.dist-info).",
+      "coverage": "n/a",
+      "cost": {
+        "free_tier": "already installed",
+        "paid": "$0",
+        "key_required": false
+      },
+      "install": "present",
+      "rate_limits": "n/a",
+      "legal": "n/a",
+      "verdict": "reject for the core loop - it is unused today and its persistent job stores need SQLAlchemy, which is NOT in the venv. The DB is the source of truth and the engine only needs a 1s ticker; a daemon thread like worker._worker_loop (worker.py:220-231) is simpler and matches the repo. Keep for optional later use.",
+      "integration": "none required; do not add a scheduler dependency to the scrape path"
+    },
+    {
+      "id": "S8-O4",
+      "name": "httpx 0.28.1 as the fetch client",
+      "url": "https://www.python-httpx.org/",
+      "license": "BSD-3-Clause",
+      "maintained": "0.28.1 (2024/2025), active",
+      "what_it_gives": "Sync Client with connection pooling, per-host limits, timeouts, explicit headers and no redirect surprises - usable from the existing thread model. Thread-safe Client shared across the 8 workers.",
+      "coverage": "n/a",
+      "cost": {
+        "free_tier": "already installed (httpx-0.28.1.dist-info)",
+        "paid": "$0",
+        "key_required": false
+      },
+      "install": "present in .venv",
+      "rate_limits": "client-side: httpx.Limits(max_connections=32, max_keepalive_connections=16)",
+      "legal": "n/a",
+      "verdict": "adopt - the lazy path. The repo's thread-local DB design wants blocking I/O, and httpx is already a dependency.",
+      "integration": "scrape_engine.py fetch layer; one shared httpx.Client(limits=..., timeout=httpx.Timeout(30.0), headers={User-Agent})"
+    },
+    {
+      "id": "S8-O5",
+      "name": "aiohttp 3.14.3 as an async fetch layer",
+      "url": "https://docs.aiohttp.org/",
+      "license": "Apache-2.0",
+      "maintained": "3.14.3 (2026), active",
+      "what_it_gives": "Higher I/O concurrency per thread than sync httpx - but the bottleneck here is parse+GIL and the SQLite writer, not sockets.",
+      "coverage": "n/a",
+      "cost": {
+        "free_tier": "already installed",
+        "paid": "$0",
+        "key_required": false
+      },
+      "install": "present in .venv",
+      "rate_limits": "connector limit 100 default",
+      "legal": "n/a",
+      "verdict": "reject for v1 - mixing asyncio with thread-local sync SQLite and Flask/waitress adds an event-loop bridge for no measurable gain when the writes serialise anyway. Revisit only if fetch I/O becomes the measured bottleneck.",
+      "integration": "none"
+    },
+    {
+      "id": "S8-O6",
+      "name": "Redis + RQ / Celery as the queue",
+      "url": "https://python-rq.org/",
+      "license": "BSD-2 (RQ) / BSD-3 (Celery)",
+      "maintained": "active",
+      "what_it_gives": "A real broker with retries and workers - and a second always-on daemon to install, monitor and memory-cap on a 15.7GB laptop already at 11.7GB used.",
+      "coverage": "n/a",
+      "cost": {
+        "free_tier": "$0 software, but a resident redis-server process",
+        "paid": "$0",
+        "key_required": false
+      },
+      "install": "pip install rq + apt/snap redis-server (redis needs a system package on this box; no sudo)",
+      "rate_limits": "n/a",
+      "legal": "n/a",
+      "verdict": "reject - no Redis is installed, root is unavailable, and the repo explicitly chose the DB-as-queue path (capabilities.md:103-104). The lease table gives the same durability with zero new processes.",
+      "integration": "none"
+    },
+    {
+      "id": "S8-O7",
+      "name": "systemd --user unit for the scrape engine (separate process)",
+      "url": "https://www.freedesktop.org/software/systemd/man/systemd.resource-control.html",
+      "license": "n/a (OS feature)",
+      "maintained": "n/a",
+      "what_it_gives": "Restart=always, MemoryMax/MemoryHigh, CPUQuota, Nice and clean journal logs - per-service caps that a bare thread inside Flask cannot have. Precedent on this box: envy-scrape-sidecar.service is an enabled, active user unit (verified, up 5 days).",
+      "coverage": "n/a",
+      "cost": {
+        "free_tier": "$0, no sudo required (systemctl --user)",
+        "paid": "$0",
+        "key_required": false
+      },
+      "install": "write ~/.config/systemd/user/t2b-scrape.service (WantedBy=default.target); systemctl --user daemon-reload && systemctl --user enable --now t2b-scrape.service - no root required",
+      "rate_limits": "n/a",
+      "legal": "n/a",
+      "verdict": "adopt - the engine must not share a process with the webhook path (SIGSTOP at 85% would freeze the revenue path; a parser crash would take down the API; 24 waitress threads already contend for the GIL).",
+      "integration": "new ~/.config/systemd/user/t2b-scrape.service; keep cmd_serve's start_worker() for inbound turns untouched (main.py:26)"
+    },
+    {
+      "id": "S8-O8",
+      "name": "urllib.robotparser + a robots_cache table",
+      "url": "https://docs.python.org/3/library/urllib.robotparser.html",
+      "license": "PSF-2.0",
+      "maintained": "stdlib, current",
+      "what_it_gives": "can_fetch(user_agent, url) and Crawl-delay parsing with no dependency. Verified importable in the venv.",
+      "coverage": "RFC 9309 basics; no sitemap or rate-limit-header handling",
+      "cost": {
+        "free_tier": "stdlib",
+        "paid": "$0",
+        "key_required": false
+      },
+      "install": "present",
+      "rate_limits": "one robots.txt fetch per domain per 24h, cached in robots_cache",
+      "legal": "Choosing to honour robots.txt is the defensible default for a commercial product; the S9 track owns the final legal posture.",
+      "verdict": "adapt - use it, and cache the parsed result (not the raw body) for 24h.",
+      "integration": "scrape_engine.py politeness layer; robots_cache DDL in scrape.db"
+    },
+    {
+      "id": "S8-O9",
+      "name": "Reuse TokenBucketRateLimiter (rate_limiter.py:5-56)",
+      "url": "https://pypi.org/project/ratelimit/",
+      "license": "n/a (in-repo)",
+      "maintained": "in-repo",
+      "what_it_gives": "A thread-safe single-Condition token bucket with blocking wait_and_consume(tokens, timeout) - already the shape a per-source limiter needs.",
+      "coverage": "n/a",
+      "cost": {
+        "free_tier": "in-repo",
+        "paid": "$0",
+        "key_required": false
+      },
+      "install": "present",
+      "rate_limits": "per-source configurable",
+      "legal": "n/a",
+      "verdict": "adopt and extend - add get_source_limiter(source) mirroring get_outbound_limiter (src/channels/adapter.py:15-26) plus the amortised-registry eviction from check_sliding_rate_limit (rate_limiter.py:90-118). Do not invent a second limiter class.",
+      "integration": "scrape_engine.py: wait_and_consume before every outbound request, keyed by source then by registrable domain"
+    },
+    {
+      "id": "S8-O10",
+      "name": "Progress by polling, not SSE/websocket",
+      "url": "https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events",
+      "license": "n/a",
+      "maintained": "n/a",
+      "what_it_gives": "A GET /api/scrape/jobs/<id> poll every 2s, consumed by the existing api() fetch wrapper (frontend/assets/api.js:123-141).",
+      "coverage": "n/a",
+      "cost": {
+        "free_tier": "$0",
+        "paid": "$0",
+        "key_required": false
+      },
+      "install": "no new dependency",
+      "rate_limits": "n/a",
+      "legal": "n/a",
+      "verdict": "adopt polling, reject SSE for v1 - there is no SSE/websocket code anywhere in the repo (grep found none), and waitress has 24 threads (main.py:32): each open SSE stream would hold one thread and a handful of watchers could starve the API.",
+      "integration": "new api/scrape.py blueprint registered at app.py:120-132; the SPA polls via api('/api/scrape/jobs/'+id) - ../frontend/assets/api.js:123-141"
+    }
+  ],
+  "scrape_job_ddl": "-- scrape.db: the durable job ledger. Own file, own WAL, one checkpoint thread.\n-- Owner: scrape_store.py. PRAGMA on every scrape connection: journal_mode=WAL,\n-- synchronous=NORMAL, busy_timeout=30000, wal_autocheckpoint=0 (checkpoints run\n-- from ONE thread only, per the 3.45.1 WAL-reset bug in S8-F4).\n\nCREATE TABLE IF NOT EXISTS scrape_job (\n  job_id            TEXT PRIMARY KEY,            -- 'job_' + secrets.token_hex(8)\n  tenant_id         TEXT NOT NULL,               -- contractor_account.contractor_id\n  requirements_json TEXT NOT NULL,               -- verbatim customer brief\n  plan_json         TEXT,                        -- resolved: queries[], sources[], target_leads\n  status            TEXT NOT NULL DEFAULT 'queued',  -- queued|planning|running|paused|cancelling|cancelled|done|failed\n  phase             TEXT NOT NULL DEFAULT 'plan',-- plan|discover|fetch|extract|score|store|settle\n  target_leads      INTEGER NOT NULL DEFAULT 0,\n  units_total       INTEGER NOT NULL DEFAULT 0,\n  units_done        INTEGER NOT NULL DEFAULT 0,\n  units_failed      INTEGER NOT NULL DEFAULT 0,\n  lead_count        INTEGER NOT NULL DEFAULT 0, -- leads persisted in the main DB\n  credits_held      INTEGER NOT NULL DEFAULT 0, -- reserved at create, settled at end\n  credits_spent     INTEGER NOT NULL DEFAULT 0,\n  est_tokens        INTEGER NOT NULL DEFAULT 0,\n  cost_tokens       INTEGER NOT NULL DEFAULT 0,\n  cursor_json       TEXT,                        -- progressive-discovery watermark\n  cancel_requested  INTEGER NOT NULL DEFAULT 0,\n  worker_id         TEXT,                        -- 'host:pid:uuid' lease owner\n  heartbeat_at      REAL,                        -- liveness; reaper settles a dead owner\n  error             TEXT,\n  created_at        TEXT NOT NULL DEFAULT (datetime('now')),\n  started_at        TEXT, finished_at TEXT,\n  updated_at        TEXT NOT NULL DEFAULT (datetime('now'))\n);\nCREATE INDEX IF NOT EXISTS idx_scrape_job_status ON scrape_job(status, created_at);\nCREATE INDEX IF NOT EXISTS idx_scrape_job_tenant ON scrape_job(tenant_id, created_at);\n\nCREATE TABLE IF NOT EXISTS scrape_unit (\n  unit_id          INTEGER PRIMARY KEY AUTOINCREMENT,\n  job_id           TEXT NOT NULL,\n  seq              INTEGER NOT NULL,             -- stable order => deterministic resume\n  kind             TEXT NOT NULL,                -- query|domain|page\n  source           TEXT NOT NULL,                -- osm_overpass|nominatim|socrata|searxng|http|csv\n  target           TEXT NOT NULL,                -- query text | registrable domain | URL\n  payload_json     TEXT,                         -- bbox, endpoint, selector, referrer, headers\n  status           TEXT NOT NULL DEFAULT 'pending', -- pending|leased|done|failed|skipped\n  attempts         INTEGER NOT NULL DEFAULT 0,\n  max_attempts     INTEGER NOT NULL DEFAULT 3,   -- the cap worker.py's stale requeue lacks\n  leased_by        TEXT,\n  lease_expires_at REAL,\n  next_attempt_at  REAL NOT NULL DEFAULT 0,      -- resumable backoff, survives a crash\n  result_count     INTEGER NOT NULL DEFAULT 0,\n  error            TEXT,\n  started_at       REAL, finished_at REAL,\n  created_at       TEXT NOT NULL DEFAULT (datetime('now')),\n  UNIQUE(job_id, seq)\n);\nCREATE INDEX IF NOT EXISTS idx_scrape_unit_claim ON scrape_unit(job_id, status, seq);\nCREATE INDEX IF NOT EXISTS idx_scrape_unit_lease ON scrape_unit(status, lease_expires_at);\nCREATE INDEX IF NOT EXISTS idx_scrape_unit_domain ON scrape_unit(job_id, target);\n\nCREATE TABLE IF NOT EXISTS scrape_result (\n  result_id  TEXT PRIMARY KEY,        -- sha1(job_id|unit_id|dedupe_key)\n  job_id     TEXT NOT NULL,\n  unit_id    INTEGER NOT NULL,\n  lead_id    TEXT,                    -- lead.lead_id once written to the main DB\n  status     TEXT NOT NULL DEFAULT 'stored', -- staged|stored|rejected\n  created_at TEXT NOT NULL DEFAULT (datetime('now')),\n  UNIQUE(job_id, unit_id, lead_id)\n);\nCREATE INDEX IF NOT EXISTS idx_scrape_result_job ON scrape_result(job_id);\n\nCREATE TABLE IF NOT EXISTS domain_state (\n  domain          TEXT PRIMARY KEY,\n  next_allowed_at REAL NOT NULL DEFAULT 0,   -- per-domain delay gate\n  delay_seconds   REAL NOT NULL DEFAULT 1.0,\n  consecutive_429 INTEGER NOT NULL DEFAULT 0,\n  blocked_until   REAL,                      -- set by 429/403 backoff\n  last_status     INTEGER,\n  updated_at      TEXT NOT NULL DEFAULT (datetime('now'))\n);\n\nCREATE TABLE IF NOT EXISTS robots_cache (\n  domain     TEXT PRIMARY KEY,\n  body       TEXT,\n  allow_all  INTEGER NOT NULL DEFAULT 0,\n  deny_all   INTEGER NOT NULL DEFAULT 0,\n  user_agent TEXT,\n  fetched_at REAL NOT NULL,\n  expires_at REAL NOT NULL\n);\n\nCREATE TABLE IF NOT EXISTS source_state (\n  source               TEXT PRIMARY KEY,\n  capacity             INTEGER NOT NULL,\n  fill_rate            REAL NOT NULL,        -- tokens/sec\n  concurrency          INTEGER NOT NULL DEFAULT 1,\n  next_allowed_at      REAL NOT NULL DEFAULT 0,  -- DB-backed bucket: safe multi-process\n  consecutive_failures INTEGER NOT NULL DEFAULT 0,\n  breaker_open_until   REAL,\n  updated_at           TEXT NOT NULL DEFAULT (datetime('now'))\n);\n\nCREATE TABLE IF NOT EXISTS job_budget (\n  job_id      TEXT PRIMARY KEY,\n  tenant_id   TEXT NOT NULL,\n  tokens_used INTEGER NOT NULL DEFAULT 0,\n  tokens_cap  INTEGER NOT NULL,          -- the ESTIMATE checked at create time\n  requests    INTEGER NOT NULL DEFAULT 0,\n  updated_at  TEXT NOT NULL DEFAULT (datetime('now'))\n);",
+  "worker_architecture": {
+    "shape": "One separate OS process (scrape_engine.py), started as a systemd --user unit, sharing nothing with the web process but the filesystem. The SQLite ledger IS the queue; there is no broker and no IPC. Inside the process: 1 lease-reaper thread + N=8 fetch/parse worker threads (ThreadPoolExecutor) + 1 checkpoint thread. The shared unit table is the coordination point, and every claim is an atomic conditional UPDATE.",
+    "files": [
+      {
+        "new": "scrape_store.py",
+        "owns": "DDL from scrape_job_ddl, _get_scrape_conn() (mirrors state_store.py:442-494 but against T2B_SCRAPE_DB_PATH), claim_unit(), complete_unit(), fail_unit(), reap_expired_leases(), job_counts(), settle_if_terminal()"
+      },
+      {
+        "new": "scrape_job.py",
+        "owns": "create_job(), estimate_job(requirements)->(units,tokens,leads), hold_credits(), settle_job(), cancel_job(), job_progress()"
+      },
+      {
+        "new": "scrape_engine.py",
+        "owns": "run_engine(), the worker loop, per-source limiter registry, robots cache, domain delay/backoff, the fetch ladder, __main__ entry point"
+      },
+      {
+        "new": "api/scrape.py",
+        "owns": "scrape_bp: POST/GET job, GET list, POST cancel"
+      },
+      {
+        "reuse": "rate_limiter.py:5-56",
+        "for": "TokenBucketRateLimiter per source and per domain"
+      },
+      {
+        "reuse": "circuit_breaker.py:22-117",
+        "for": "one CircuitBreaker per scrape source (openrouter/findymail/deepseek/gemini only exist today, circuit_breaker.py:120-143)"
+      },
+      {
+        "reuse": "state_store.py:613-639 apply_payment_credit",
+        "for": "the BEGIN IMMEDIATE credit hold/settle transaction shape"
+      },
+      {
+        "reuse": "state_store.py:442-494 _get_conn",
+        "for": "connection + PRAGMA setup, changed for the scrape DB"
+      }
+    ],
+    "loop": "run_engine(): register a SIGTERM/SIGINT handler that sets _stop; start the reaper thread; ThreadPoolExecutor(max_workers=SCRAPE_WORKERS=8). Loop: (1) reap_expired_leases(now); (2) check job.cancel_requested and stop claiming for cancelled jobs; (3) pick the oldest runnable job by (created_at) for fairness, with a round-robin cursor so one tenant cannot starve others; (4) claim_unit(job_id, worker_id) -> the atomic UPDATE; (5) submit to the pool; (6) wait 0.25s when nothing was claimable. A worker that dies mid-unit leaves the row 'leased' and the lease reaper returns it to 'pending' after lease_expires_at, or marks it 'failed' once attempts >= max_attempts.",
+    "claim_sql": "SELECT unit_id FROM scrape_unit WHERE job_id=? AND status='pending' AND next_attempt_at<=? ORDER BY seq LIMIT 1; then UPDATE scrape_unit SET status='leased', leased_by=?, lease_expires_at=?, attempts=attempts+1 WHERE unit_id=? AND status='pending'; if rowcount==1 you own it, else retry. The conditional UPDATE is the whole concurrency control.",
+    "reap_sql": "UPDATE scrape_unit SET status=CASE WHEN attempts>=max_attempts THEN 'failed' ELSE 'pending' END, leased_by=NULL, lease_expires_at=NULL, next_attempt_at=0, error=CASE WHEN attempts>=max_attempts THEN 'lease_expired_max_attempts' ELSE error END WHERE status='leased' AND lease_expires_at<?; then reconcile job counters by recount (idempotent).",
+    "exactly_once": "The unit's effect commits in ONE transaction: INSERT into a guarded result row (PK on job_id+unit_id+dedupe_key), write the lead, UPDATE scrape_unit status='done', UPDATE scrape_job units_done=units_done+1. A crash before COMMIT rolls the whole thing back and the lease reaper reprocesses; a crash after COMMIT leaves status='done' and the unit is never claimed again. The main-DB lead dedupe index idx_lead_phone_e164 (state_store.py:978) is the second line of defence if the same lead is seen twice.",
+    "phases": "plan (requirements -> queries+sources, materialise scrape_unit rows) -> discover (source-specific listing, may append more units and advance cursor_json) -> fetch (HTTP ladder per unit) -> extract (deterministic parse, LLM only as the last rung per S3/S7) -> score (reuse filter_leads_sync, ai_filter.py:230; async filter_leads lives at ai_filter.py:154) -> store (batch-insert leads into the main DB, <=50 rows/txn) -> settle (refund held credits, status terminal).",
+    "failure_isolation": "A missing/broken source never takes the process down: the fetch is wrapped by a per-source CircuitBreaker (circuit_breaker.py:22) and each unit owns its exception. The engine survives any single unit raising; it logs, marks the unit, and moves on."
+  },
+  "concurrency": {
+    "recommendation": {
+      "http_workers": 8,
+      "browser_workers": 1,
+      "reaper_threads": 1,
+      "checkpoint_threads": 1,
+      "engine_processes": 1,
+      "reason": "8 = one per core. Fetch is I/O-bound (sockets release the GIL) but parse/normalise/dedupe is CPU+GIL-bound, so throughput stops improving past #cores and starts adding latency. The box must also serve 24 waitress threads and currently 10 research agents, so the engine gets CPUQuota=300% and MemoryMax=1536M: it can never become the biggest process, which is what the watchdog SIGSTOPs at ~85% RAM."
+    },
+    "measured_this_session": {
+      "box": "8 cores, 15742MB total, 11678MB used, 315MB free, buff/cache 4677MB, swap 4095/4095 full",
+      "watchdog_line": "~85% of 15.7GB = ~13.4GB used, above which heavy processes are SIGSTOPped",
+      "rss_empty_python": "9.9MB",
+      "rss_plus_state_store": "34.4MB (one thread-local WAL connection, PRAGMAs, schema)",
+      "rss_plus_flask_app": "131.1MB (import app -> 131.1MB; Flask + 10 blueprints + LLM/channel clients)",
+      "sqlite_pragmas": "journal_mode=wal, synchronous=1 (NORMAL), busy_timeout=5000, wal_autocheckpoint=4000, cache_size=-2000 (2MB page cache per connection)"
+    },
+    "memory_math": {
+      "engine_process_baseline": "~130MB budgeted (upper bound). Measured 131.1MB for the FULL Flask app import; the engine imports less (no Flask/waitress request machinery) but still state_store, httpx and the scoring client, so budgeting 130MB is deliberately conservative.",
+      "per_http_worker": "~6MB budgeted: 1MB capped response body + parsed tree + buffers; sockets and thread stack are cheap when touched pages are small",
+      "http_workers_total": "8 x 6MB = ~48MB",
+      "browser_worker": "1 browser context = ~300MB budget (the real hazard; keep it out of the default path)",
+      "sqlite_page_caches": "8 connections x 2MB = 16MB on the scrape DB",
+      "worst_case_with_browser": "~500MB (130 baseline + 48 workers + 300 browser + 16 caches)",
+      "typical_without_browser": "~200MB",
+      "headroom": "MemoryMax=1536M leaves the engine at under 10% of the box, far below the 13.4GB watchdog line, and cgroups contain it if a parser leaks."
+    },
+    "why_not_more": [
+      "GIL: Python-level parsing and normalisation hold it; more threads add context-switch cost, not work.",
+      "The SQLite writer is single-threaded by design (one WAL writer): more workers only queue on the write lock.",
+      "Per-source rate limits dominate anyway - 8 workers spread over >=8 distinct domains each get their own bucket.",
+      "The box is shared: 24 waitress threads (main.py:32) and 10 running research agents were measured consuming ~5GB and several cores."
+    ],
+    "sqlite_write_contention": {
+      "wal_on": true,
+      "evidence": "state_store.py:446 PRAGMA journal_mode=WAL; measured ('wal',)",
+      "single_writer": "sqlite.org/wal.html section 2.2: 'since there is only one WAL file, there can only be one writer at a time'",
+      "webhook_exposure": "busy_timeout is 5000ms (state_store.py:451). check_and_record_event (state_store.py:587-610) fails closed and RAISES, and it is the first write on the Twilio webhook (app.py:330-332). So a scrape transaction holding the write lock >5s turns into a 500 on inbound SMS.",
+      "verdict": "A job MUST NOT write its high-volume ledger to user_state.db. Put scrape_job/scrape_unit/scrape_result/domain_state/robots_cache/source_state/job_budget in T2B_SCRAPE_DB_PATH (scrape.db); only final leads cross into user_state.db, batched <=50 rows in one transaction kept under 200ms.",
+      "cross_db_caveat": "SQLite makes transactions atomic per database file, not across ATTACHed files (sqlite.org/wal.html overview). The engine therefore writes the lead batch to user_state.db first, then marks the unit done in scrape.db; a crash between them replays the unit, and idx_lead_phone_e164 (state_store.py:978) plus INSERT OR IGNORE makes the replay harmless.",
+      "checkpoint_rule": "Set wal_autocheckpoint=0 on scrape connections and checkpoint from exactly one thread (pattern: state_store.py:422-439). Two connections checkpointing/writing the same WAL at the same instant is the trigger for the WAL-reset bug that 3.45.1 is exposed to (S8-F4)."
+    },
+    "throughput_estimate": "8 workers, ~250ms median per unit including the per-source wait => ~32 units/sec ceiling, ~2,000 units/minute. Real jobs are rate-limited far below that: at Nominatim's 4 req/min bulk rule, one thread, a geocode-heavy job is 240 units/hour and that is the correct speed, not a bug.",
+    "queue_depth_rule": "Never materialise more than ~200k units for one job; page the unit creation with cursor_json so a 5,000-lead ask does not write 200k rows before the first lead."
+  },
+  "rate_limiting": {
+    "existing_infrastructure": {
+      "primitive": "TokenBucketRateLimiter(rate_limiter.py:5-56): capacity + fill_rate, thread-safe under one Condition; consume() is non-blocking, wait_and_consume(tokens, timeout) blocks with a 1s safety recheck (rate_limiter.py:55-56).",
+      "registry_pattern_to_copy": "get_outbound_limiter(src/channels/adapter.py:15-26): module dict + double-checked lock + a key. Rate limiting today is keyed tenant:channel and only covers outbound SMS/Telegram.",
+      "global_lifecycle_to_copy": "check_sliding_rate_limit / _cleanup_stale_sliding_limiters (rate_limiter.py:90-118): a global dict with amortised eviction (sweep at most once per 60s, or when >5000 keys) so limiters cannot leak memory.",
+      "gap": "No source-keyed limiter exists, and every limiter is in-process memory, so it cannot bound a multi-process engine."
+    },
+    "design": {
+      "function_signatures": [
+        "def get_source_limiter(source: str) -> TokenBucketRateLimiter  # in scrape_engine.py, mirroring adapter.py:15-26",
+        "def source_acquire(source: str, timeout: float = 5.0) -> bool  # wait_and_consume(1, timeout) + DB next_allowed_at floor",
+        "def domain_acquire(domain: str, timeout: float = 30.0) -> tuple[bool, float]  # per-domain delay, returns (ok, retry_after)"
+      ],
+      "per_source_table": "SOURCE_LIMITS = {source: {\"capacity\": int, \"fill_rate\": float (tokens/sec), \"concurrency\": int}} seeded into source_state on first use so a second process reads the same bucket from the DB.",
+      "two_levels": "Level 1 is the source bucket (e.g. Overpass 1 req/s, Nominatim 4 req/min, Socrata 1000 req/hour unauthenticated). Level 2 is the per-domain gate in domain_state.next_allowed_at, because one source call may target thousands of different hosts (search+fetch), and it is the host that bans you.",
+      "multi_process_rule": "The in-memory TokenBucketRateLimiter is authoritative while there is exactly ONE engine process (recommended). If a second engine is ever started, the DB floor in source_state.next_allowed_at becomes the real limit: UPDATE source_state SET next_allowed_at=MAX(next_allowed_at, ?) WHERE source=? inside the claim. Do not run two engines on one source without it.",
+      "concurrency_cap": "SOURCE_LIMITS[source]['concurrency'] is enforced with a semaphore, not just the bucket - Nominatim's policy requires single-threaded bulk access, so its bucket is useless without a concurrency=1 semaphore."
+    },
+    "verified_source_limits": [
+      {
+        "source": "nominatim",
+        "limit": "absolute maximum of 1 request per second; bulk geocoding: single thread, 1 machine, and scripts running longer than a day or at regular intervals are restricted to 4 requests per minute",
+        "url": "https://operations.osmfoundation.org/policies/nominatim/",
+        "policy_status": "verified 2026-09-14 from the OSMF page",
+        "engine_setting": "capacity=1, fill_rate=4/60=0.0667, concurrency=1; results cached in scrape_result/lead rows, never re-queried",
+        "legal": "ODbL + attribution required; policy explicitly says complete sets must come from the planet/extract, not the API, and applications whose primary function is geocoding must run their own service"
+      }
+    ],
+    "limits_to_take_from_other_tracks": "Overpass slots/maxsize (S1), Socrata/CKAN/ArcGIS quotas (S2), DuckDuckGo/SearXNG behaviour (S3), per-site bot defences (S4/S6). Do NOT hardcode a number S8 did not verify: seed source_state from the S-track value and mark unverified ones low-confidence in code.",
+    "default_unknown_source": {
+      "capacity": 2,
+      "fill_rate": 0.5,
+      "concurrency": 2,
+      "note": "conservative default for any source without a verified limit"
+    }
+  },
+  "politeness_and_bans": {
+    "user_agent": "One shared httpx.Client with an honest UA identifying the product and a contact URL, e.g. 'T2B-LeadEngine/0.1 (+https://<domain>/bot)'. Nominatim's policy explicitly rejects stock library User-Agents, so the UA is a rate-limit prerequisite, not a nicety.",
+    "per_domain_delay": "domain_state.next_allowed_at is the earliest epoch second the domain may be hit again; delay_seconds defaults to 1.0 and is raised to the max Crawl-delay seen in robots.txt. A worker does not sleep while holding a claimed unit longer than one lease; it checks the gate before claiming, so a delayed domain does not block the pool.",
+    "robots": "Fetch /robots.txt once per domain per 24h with urllib.robotparser (stdlib, verified importable), store the parsed body + allow_all/deny_all + expiry in robots_cache, honour Disallow and Crawl-delay. A disallowed target is set status='skipped', error='robots_disallowed' - it is never retried.",
+    "backoff_429_403": "On 429 or 403: increment domain_state.consecutive_429 and set blocked_until = now + min(3600, 30 * 2**consecutive_429) with jitter; the unit goes back to 'pending' with next_attempt_at = blocked_until (resumable, so a crash during backoff does not lose it). At consecutive_429 >= 3 the domain is left blocked for 1 hour and the job's remaining units for that domain are marked 'skipped', error='domain_blocked'. The job continues.",
+    "ip_rotation": "Do NOT assume automatic rotation. The global notes describe a Surfshark control script at /home/roni/ss_ctrl.py, but that file does not exist on this box (verified: neither /home/roni/ss_ctrl.py nor /home/roni-saguey/ss_ctrl.py exists) and `which surfshark` is empty. So v1 treats IP reputation as an operator concern: if domain_state shows consecutive_429>=3 on >=3 distinct domains simultaneously, the engine pauses new claims, raises a job event, and notifies (Telegram/alert path already exists). Rotation stays a manual action.",
+    "failure_policy": [
+      {
+        "class": "transient (timeout, DNS, 5xx, 429)",
+        "action": "retry",
+        "detail": "unit stays pending, next_attempt_at set by exponential backoff, attempts++ ; failed at max_attempts=3"
+      },
+      {
+        "class": "permanent for the target (404, 410, robots disallow, malformed URL)",
+        "action": "skip",
+        "detail": "status='skipped' with a reason; never retried, never counted as a job failure"
+      },
+      {
+        "class": "source-wide (5 consecutive failures across domains)",
+        "action": "circuit-break the source",
+        "detail": "CircuitBreaker (circuit_breaker.py:22) opens for 300s; that source's units are deferred (next_attempt_at pushed), the job keeps working other sources"
+      },
+      {
+        "class": "all sources open AND zero leads yet",
+        "action": "fail the job after one recovery cycle",
+        "detail": "status='failed', error names the sources; held credits settled back"
+      },
+      {
+        "class": "credits exhausted mid-job",
+        "action": "stop cleanly",
+        "detail": "status='paused', settle what was spent, tell the tenant the shortfall - never continue spending"
+      },
+      {
+        "class": "cancel_requested",
+        "action": "stop cleanly",
+        "detail": "in-flight unit finishes, pending units set 'skipped'/'job_cancelled', settle, status='cancelled'"
+      },
+      {
+        "class": "notify",
+        "action": "on terminal state or >50% units failed",
+        "detail": "one job event; never one message per failed unit"
+      }
+    ],
+    "ban_guard": "Track a rolling failure ratio per source; if >30% of a source's units fail in a 10-minute window, auto-open its breaker before the source bans the IP. This is cheaper than discovering the ban when every tenant's job fails."
+  },
+  "progress_and_cancel": {
+    "progress_endpoint": "GET /api/scrape/jobs/<job_id>, @auth_required (security/sessions.py:73), tenant-scoped exactly like api/metrics.py:11-16 (g.contractor_id, is_admin from security/sessions.py:105-106). Read from scrape.db only; it must never touch user_state.db.",
+    "progress_payload": {
+      "job_id": "job_x",
+      "status": "running",
+      "phase": "fetch",
+      "units_total": 1200,
+      "units_done": 431,
+      "units_failed": 7,
+      "pct": 36.5,
+      "lead_count": 88,
+      "target_leads": 500,
+      "rate_per_min": 42.0,
+      "eta_seconds": 1096,
+      "started_at": "...",
+      "elapsed_s": 611,
+      "credits_held": 5,
+      "credits_spent": 1,
+      "cancel_requested": 0,
+      "error": null,
+      "updated_at": "..."
+    },
+    "eta_math": "rate = units_done / max(1, elapsed_s) * 60; eta = (units_total - units_done) / max(rate, 0.01) * 60. Recompute on read; do not store a volatile ETA. Return null until units_done >= 5 so the first second cannot produce a nonsense number.",
+    "update_cost": "The engine updates scrape_job counters once per completed unit (units_done = units_done + 1, heartbeat_at = now) and reconciles counts on a 30s timer. One small UPDATE per unit is a few hundred microseconds; at 32 units/sec that is ~0.03% of the write-lock budget.",
+    "why_not_sse": "No SSE or websocket exists anywhere in the repo (grep -rn 'EventSource|text/event-stream|websocket' -> no hits outside .venv). Waitress runs 24 threads (main.py:32) and an SSE stream holds one for its whole life, so a handful of watchers would starve the API. The frontend already has an api(path) fetch wrapper (../frontend/assets/api.js:123-141 (resolved by app.py:653-662 FRONTEND_DIR)); poll it every 2s while a job is open and stop polling on a terminal status.",
+    "cancel": {
+      "endpoint": "POST /api/scrape/jobs/<job_id>/cancel -> UPDATE scrape_job SET status='cancelling', cancel_requested=1",
+      "engine_behaviour": "Checked (a) before every claim and (b) after every completed unit. In-flight HTTP is bounded by httpx.Timeout(30.0) and is never interrupted mid-socket; no thread is killed, so nothing is left half-written.",
+      "terminal": "pending units -> status='skipped', error='job_cancelled'; leased units are left for the reaper; settle_job() refunds unspent held credits; status='cancelled', finished_at set.",
+      "bounded_latency": "worst case one unit + one HTTP timeout (~30s) between the click and the job stopping.",
+      "restart_safe": "If the engine is down when cancel lands, the flag is already in the row: on next start the engine sees cancel_requested=1 and settles without claiming.",
+      "idempotent": "Calling cancel twice is a no-op; calling it on a terminal job returns 200 with the current status."
+    }
+  },
+  "cost_control": {
+    "principle": "Estimate, HOLD the tenant's credits up front, run, then SETTLE against what was actually delivered. A job must never spend a tenant's budget and then fail at 80% with nothing delivered and no refund path.",
+    "why_not_the_daily_counters": "TenantBudgetManager (free_tier.py:111-199) tracks per-day LLM tokens/ sends in user_state, and its read-modify-write is not atomic (S8-F5). It is the right shape (check -> consume -> refuse with retry_after) and the wrong mechanism for a multi-hour job: a job can straddle midnight, and a lost update under-counts. Keep it as the platform backstop, add a job ledger.",
+    "model": {
+      "create": [
+        "estimate_job(requirements) -> (est_units, est_tokens, target_leads). Credits to hold = min(target_leads, plan_credits) using pricing.py:37-75 tiers; per-lead price is per_lead_usd there, so credits are the unit of hold, not dollars.",
+        "AT CREATE, one BEGIN IMMEDIATE against user_state.db: UPDATE contractor_account SET credit_balance = credit_balance - :est WHERE contractor_id=:t AND credit_balance >= :est; rowcount 0 -> HTTP 402 with the shortfall and NO job row (never create a job you cannot fund).",
+        "In the SAME transaction INSERT scrape_job(credits_held=:est, est_tokens=:t, target_leads=:l) and INSERT job_budget(tokens_cap=:t).",
+        "Also check TenantBudgetManager.check_and_consume_platform_budget(est_tokens) once (free_tier.py:153) and refuse if already over - the platform ceiling is not optional."
+      ],
+      "during": [
+        "The engine charges job_budget.tokens_used in scrape.db with one atomic UPDATE (UPDATE job_budget SET tokens_used=tokens_used+?, requests=requests+1 WHERE job_id=?) - no read-modify-write, so concurrency cannot lose an increment.",
+        "Before each LLM batch (never per page - batch per S7), call TenantBudgetManager.check_and_consume_llm_tokens(tenant, batch_tokens) AND check_and_consume_platform_budget(batch_tokens). If either returns False, stop the job at a clean boundary: status='paused', settle, notify with retry_after.",
+        "Hard stop if job_budget.tokens_used + next_batch > job_budget.tokens_cap: the estimate that was checked at create is the budget the job is allowed to spend. Exceeding it needs a new estimate, not silent overrun."
+      ],
+      "settle": [
+        "settle_job(job_id) is IDEMPOTENT and crash-safe: BEGIN IMMEDIATE; spent = min(credits_held, lead_count); if lead_count < target_leads refund the difference; UPDATE contractor_account SET credit_balance = credit_balance + (credits_held - spent) WHERE contractor_id=:t; UPDATE scrape_job SET credits_spent=spent, credits_held=0, status=:terminal, finished_at=datetime('now') WHERE job_id=:j AND credits_held > 0; COMMIT.",
+        "The `AND credits_held > 0` guard is the idempotency: a second settle (reaper racing the engine) refunds exactly once. Copy the transaction shape from apply_payment_credit (state_store.py:613-639).",
+        "A reaper runs settle_if_terminal() for any job in done|failed|cancelled with credits_held>0, so a crash after the work but before settlement still refunds."
+      ]
+    },
+    "reconciliation": "One query: SUM(credits_held) over non-terminal jobs must equal what has been debited from credit_balance; drift means a missed settle. Expose it on the existing admin metrics endpoint (api/metrics.py:11 pattern) or add it to whichever ops script actually exists - scripts/ currently holds smoke.sh, t2b_metrics_alert.sh and t2b_purge.sh, so do not build on a filename the crontab names but disk lacks.",
+    "fractional_jobs": "If a job is cancelled at 40%, charge for lead_count at the time of settle (min(credits_held, lead_count)) and refund the rest. The customer keeps the leads already delivered; we keep nothing for work not delivered."
+  },
+  "deployment": {
+    "current_reality": "T2B is not deployed: `systemctl list-units --all | grep -i t2b` returns nothing, and there is no t2b unit in /etc/systemd/system or ~/.config/systemd/user. Port 5000 is held by an unrelated uvicorn (pid 2392946, verified with ss -ltnp) even though cmd_serve defaults to it (main.py:28), so the first documented run would collide.",
+    "verdict": "Separate process, separate systemd --user unit. Not in-process with Flask.",
+    "why_not_in_process": [
+      "The watchdog SIGSTOPs the biggest process at ~85% RAM; if the engine shares the web process, a memory spike freezes the webhook path mid-response (inbound SMS stops being acked).",
+      "A scrape crash (OOM, parser segfault, a bad dependency) would take down the revenue API.",
+      "24 waitress threads (main.py:32) already compete for the GIL; parse-bound scrape work would directly inflate webhook latency against the <250ms fast-ack target.",
+      "MemoryMax/CPUQuota only work per cgroup, i.e. per process/unit. In-process there is no cap to set.",
+      "Restart isolation: with Restart=always the engine self-heals without a user-visible blip."
+    ],
+    "why_not_a_separate_worker_module_in_the_web_process": "The existing start_worker()-in-cmd_serve pattern (main.py:24-27) is right for the low-volume inbound-turn queue - keep it exactly as is for worker.py. It is wrong for scrape jobs because those are long-running, memory-spiky and failure-prone. Two different workloads, two different processes.",
+    "unit_files": {
+      "t2b-web.service": "[Service] ExecStart=.venv/bin/python -m main serve --host 127.0.0.1 --port 5001 ; Restart=always ; MemoryMax=1G ; WorkingDirectory=/home/roni/Roni_workspace/t2b/roofing-lead-bot . Note the port change: 5000 is taken (main.py:28 default). Put a reverse proxy in front if a public port is needed.",
+      "t2b-scrape.service": "[Service] Type=simple ; ExecStart=.venv/bin/python -m scrape_engine ; Restart=always ; RestartSec=5 ; MemoryHigh=1G ; MemoryMax=1536M ; CPUQuota=300% ; Nice=5 ; Environment=T2B_SCRAPE_DB_PATH=/home/roni/Roni_workspace/t2b/roofing-lead-bot/scrape.db ; WantedBy=default.target . WorkingDirectory= the repo root.",
+      "precedent": "envy-scrape-sidecar.service (systemd --user, enabled, active 5 days, verified) proves user units work here with no sudo."
+    },
+    "startup": "python -m scrape_engine (__main__ in scrape_engine.py) is the entry point; add a `scrape` subcommand to main.py (parser at main.py:149-158) so the documented CLI stays the single front door. The engine must NOT be started from cmd_serve.",
+    "no_systemd_fallback": "setsid nohup .venv/bin/python -m scrape_engine >> /tmp/t2b_scrape.log 2>&1 < /dev/null &  then verify with `pgrep -f scrape_engine` and a health line in the log. This is the dev path only; it has no memory cap, so it must not be used on the 15.7GB box while other agents run.",
+    "health": "The unit writes one log line per 30s heartbeat (job_id, claimed, done, failed) so `systemctl --user status t2b-scrape` shows liveness; the reaper's requeue means a `Restart=always` replacement picks up the same job with no manual step.",
+    "upgrade_path": "If one engine cannot keep up, the lease/claim design already supports a second `t2b-scrape@.service` instance; the only requirement is that source_state.next_allowed_at becomes the authoritative rate limit (it is in the DDL) because the in-memory token buckets are per-process."
+  },
+  "integration_points": [
+    {
+      "file": "state_store.py",
+      "lines": "442-494 (_get_conn) and 729-764 (_ensure_outbound_table)",
+      "change": "DO NOT MODIFY for the scrape path. Copy the connection/PRAGMA shape into scrape_store._get_scrape_conn() but point at T2B_SCRAPE_DB_PATH with wal_autocheckpoint=0. The scrape/job DDL is created by scrape_store, not added to _ensure_tenant_tables (state_store.py:815).",
+      "why": "Keeps the 3.45.1 WAL exposure and the 5000ms busy_timeout contention away from the webhook (S8-F3, S8-F4)."
+    },
+    {
+      "file": "main.py",
+      "lines": "20-32 (cmd_serve), 149-158 (subparsers)",
+      "change": "Leave cmd_serve exactly as is (it starts worker.py + scheduler at main.py:26-27). Add a `scrape` subparser at main.py:149-158 wired to a new cmd_scrape() next to cmd_dry_run (main.py:130) that imports and runs scrape_engine.run_engine().",
+      "why": "The documented CLI stays the single front door; the engine stays out of the web process."
+    },
+    {
+      "file": "app.py",
+      "lines": "25-35 (blueprint imports), 120-132 (register_blueprint)",
+      "change": "Import scrape_bp in the block at app.py:25-35 and register it: app.register_blueprint(scrape_bp, url_prefix='/api') alongside metrics_bp at app.py:132.",
+      "why": "Progress/cancel must be reachable by the authed SPA; api/metrics.py:11-16 is the tenant-scoping pattern to copy."
+    },
+    {
+      "file": "config.py",
+      "lines": "31-72 (Settings)",
+      "change": "Add scrape_db_path (alias T2B_SCRAPE_DB_PATH, default 'scrape.db'), scrape_workers (default 8), scrape_browser_workers (default 1), scrape_lease_seconds (default 300), scrape_max_attempts (default 3).",
+      "why": "Every concurrency and placement number in this report is then tunable without a code change."
+    },
+    {
+      "file": "free_tier.py",
+      "lines": "111-199 (TenantBudgetManager)",
+      "change": "Keep the class as the platform backstop. Add atomic helpers that read and write inside ONE BEGIN IMMEDIATE: reserve_job_budget(job_id, tenant_id, est_tokens) and settle_job_budget(job_id, actual_tokens). Alternatively put those two on a new JobBudgetManager writing to job_budget in scrape.db; either way the counter increment must be UPDATE ... SET used=used+?, never read-modify-write (S8-F5).",
+      "why": "The existing daily counters are non-atomic; a scrape job makes thousands of consume calls."
+    },
+    {
+      "file": "state_store.py",
+      "lines": "613-639 (apply_payment_credit)",
+      "change": "Reuse this transaction shape verbatim for the credit HOLD at job create and the REFUND at settle (BEGIN IMMEDIATE, rowcount decides, commit once).",
+      "why": "It is already the repo's atomic-credit idiom; do not invent a second one."
+    },
+    {
+      "file": "worker.py",
+      "lines": "234-249 (start_worker/stop_worker), 190-217 (drain_queue)",
+      "change": "No change. The scrape engine is a sibling process with its own tables; worker.py keeps handling inbound turns. Optional dev convenience: an env-gated start_engine() call beside start_worker() for local testing only.",
+      "why": "Mixing the two queues is how the webhook and the scrape job end up sharing a process - the thing this report says not to do."
+    },
+    {
+      "file": "rate_limiter.py",
+      "lines": "5-56 (TokenBucketRateLimiter), 90-118 (registry + eviction)",
+      "change": "Reuse unchanged. Add get_source_limiter()/source_acquire()/domain_acquire() in scrape_engine.py using the same dict + double-checked lock as src/channels/adapter.py:15-26, with the amortised eviction from rate_limiter.py:95-104.",
+      "why": "The primitives exist; only the key and the persistence are missing."
+    },
+    {
+      "file": "circuit_breaker.py",
+      "lines": "120-143 (module-level breakers)",
+      "change": "Add one CircuitBreaker per scrape source alongside the existing four, e.g. CircuitBreaker(name='source:osm_overpass', failure_threshold=5, recovery_timeout=300.0).",
+      "why": "A refusing source must trip a breaker, not fail units one by one (S8-F8)."
+    },
+    {
+      "file": "../frontend/assets/api.js",
+      "lines": "123-141 (api() fetch wrapper)",
+      "change": "Add a 2s poll of api('/api/scrape/jobs/'+jobId) while status is non-terminal; render pct/lead_count/eta. No SSE client needed.",
+      "why": "Reuses the existing wrapper and its mock/fallback behaviour; waitress cannot spare threads for SSE (S8-O10)."
+    },
+    {
+      "file": "systemd user units (new)",
+      "lines": "~/.config/systemd/user/t2b-scrape.service, t2b-web.service",
+      "change": "Create both units per the deployment.unit_files block; systemctl --user daemon-reload && systemctl --user enable --now t2b-scrape t2b-web. No root.",
+      "why": "MemoryMax=1536M + CPUQuota=300% is what keeps the engine under the 85% watchdog line, and Restart=always is what makes a crash a non-event."
+    }
+  ],
+  "recommended": "Ranked: (1) Build the resumable job ledger (scrape_job + scrape_unit + scrape_result) in its own SQLite file, in a separate process, as a systemd --user unit with MemoryMax=1536M and CPUQuota=300%, running 8 HTTP workers and 1 browser worker with a single lease-reaper and a single checkpoint thread. This is the whole answer to 'runs 10,000 pages without dying': the DB is the queue, the claim is an atomic conditional UPDATE, and the reaper is the recovery. (2) Reuse the repo's own primitives rather than adding dependencies: TokenBucketRateLimiter (rate_limiter.py:5-56) for per-source and per-domain limits, CircuitBreaker (circuit_breaker.py:22) per source, apply_payment_credit's BEGIN IMMEDIATE shape (state_store.py:613-639) for the credit hold/settle, httpx 0.28.1 (already installed) as the client, urllib.robotparser (stdlib) for robots, and the ai_filter.filter_leads_sync shape (ai_filter.py:230) for scoring. (3) Progress by polling GET /api/scrape/jobs/<id> every 2s through the existing frontend api() wrapper (frontend/assets/api.js:123) - do not add SSE or a broker. (4) Fix cost control by making the budget increment atomic and adding a job budget ledger, because a job that spends and then fails at 80% is the failure mode the owner explicitly called out. (5) Deploy on 127.0.0.1:5001, not 5000 - the default is taken by an unrelated uvicorn. Rejected: Redis/RQ/Celery (new daemon, no root), aiohttp (no measured gain while writes serialise), APScheduler (already unused, needs SQLAlchemy for a persistent store), SSE (would hold waitress threads).",
+  "verification_plan": "ALREADY RUN AND PASSING (evidence in this report): python3 /tmp/s8_verify_resume.py -> phase 0 enqueues 60 units; phase 1 forks a worker that claims units then os._exit(42)s between claim and complete, leaving 1 orphaned lease (units_done=25, leased=1, pending=34); phase 2 restarts after the lease expires, reaps 1 expired lease, processes the 35 remaining units; final units_done=60, scrape_result rows=60, duplicate units=[]; phase 3 crashes on a poison unit 3 times and the reaper marks it failed at attempts=3 with job.units_failed=1; exit code 0. The full script is embedded in verification_script. To rerun: mkdir -p /tmp/s8_proof && python3 /tmp/s8_verify_resume.py. WHAT A REVIEWER MUST ALSO DO (in order): (1) Apply the DDL from scrape_job_ddl to a scratch DB and run the same crash test against the real scrape_store.claim_unit/reap_expired_leases - the embedded script is the reference implementation and the test for it. (2) Contention test: with the web app running, insert 1000 units and confirm the Twilio webhook POST still returns 200 under load (`for i in $(seq 50); do curl -s -o /dev/null -w '%{http_code} %{time_total}\\n' -X POST localhost:5001/webhooks/twilio-sms -d '...'; done`), because the whole point of the separate DB is that this never regresses. (3) Memory test: run the engine with SCRAPE_WORKERS=8 against 1000 real fetches and read `systemctl --user show t2b-scrape -p MemoryCurrent`; it must stay under 1536M while `free -m` shows MemAvailable above 1GB. (4) Rate-limit test: point the engine at Nominatim and assert the observed request rate is <=4/min with concurrency 1 by counting timestamps in the log; not by trusting the config. (5) Cancel test: start a job, POST cancel, assert the engine stops within one unit timeout and credits_held returns to 0 with the refund visible in credit_balance. (6) Crash the engine with `kill <pid>` (never pkill) mid-job and confirm Restart=always brings it back and the job completes; that is the actual product promise.",
+  "verification_script": "#!/usr/bin/env python3\n\"\"\"S8 verification: enqueue N fake work units, crash the worker mid-run, restart,\nand prove the job resumes without processing any unit twice.\n\nRun: python3 /tmp/s8_verify_resume.py\nExit 0 = all assertions passed. Exit 1 = a proof failed.\n\nDDL here is the scrape_job/scrape_unit/scrape_result DDL proposed in\nresearch/s8-scale-queue.json. Crash is os._exit(): no finally, no atexit, no\nflush, which is exactly what a SIGKILL/OOM leaves behind - a unit stuck in\n'leased' with a dead owner.\n\"\"\"\nimport os\nimport sqlite3\nimport time\n\nDB = \"/tmp/s8_proof/scrape.db\"\nN_UNITS = 60\nCRASH_AFTER = 25\nLEASE_SECS = 1.0\n\nDDL = \"\"\"\nCREATE TABLE IF NOT EXISTS scrape_job (\n    job_id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL,\n    status TEXT NOT NULL DEFAULT 'queued',\n    units_total INTEGER NOT NULL DEFAULT 0,\n    units_done INTEGER NOT NULL DEFAULT 0,\n    units_failed INTEGER NOT NULL DEFAULT 0,\n    updated_at REAL\n);\nCREATE TABLE IF NOT EXISTS scrape_unit (\n    unit_id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT NOT NULL,\n    seq INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending',\n    attempts INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL DEFAULT 3,\n    leased_by TEXT, lease_expires_at REAL,\n    next_attempt_at REAL NOT NULL DEFAULT 0,\n    started_at REAL, finished_at REAL,\n    result_count INTEGER NOT NULL DEFAULT 0, error TEXT,\n    UNIQUE(job_id, seq)\n);\nCREATE INDEX IF NOT EXISTS idx_unit_claim ON scrape_unit(job_id, status, seq);\nCREATE TABLE IF NOT EXISTS processed_units (\n    unit_id INTEGER PRIMARY KEY,\n    processed_at REAL NOT NULL\n);\nCREATE TABLE IF NOT EXISTS scrape_result (\n    result_id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT NOT NULL,\n    unit_id INTEGER NOT NULL REFERENCES processed_units(unit_id),\n    payload TEXT, UNIQUE(job_id, unit_id)\n);\n\"\"\"\n\n\ndef conn():\n    c = sqlite3.connect(DB, timeout=30.0, isolation_level=None)\n    c.execute(\"PRAGMA journal_mode=WAL\")\n    c.execute(\"PRAGMA busy_timeout=30000\")\n    return c\n\n\ndef setup():\n    os.makedirs(os.path.dirname(DB), exist_ok=True)\n    for suffix in (\"\", \"-wal\", \"-shm\"):\n        try:\n            os.remove(DB + suffix)\n        except OSError:\n            pass\n    c = conn()\n    c.executescript(DDL)\n    c.execute(\n        \"INSERT INTO scrape_job(job_id,tenant_id,status,units_total,updated_at) \"\n        \"VALUES('job_demo','tenant_a','queued',?,0)\", (N_UNITS,))\n    for seq in range(N_UNITS):\n        c.execute(\"INSERT INTO scrape_unit(job_id,seq,status) VALUES('job_demo',?,'pending')\", (seq,))\n    c.execute(\"UPDATE scrape_job SET status='running' WHERE job_id='job_demo'\")\n    c.close()\n\n\ndef claim(c, job_id, worker_id):\n    \"\"\"Atomic claim: SELECT then conditional UPDATE. The UPDATE's\n    `AND status='pending'` is the serialisation point under SQLite's write\n    lock; rowcount==1 means this worker won the unit.\"\"\"\n    now = time.time()\n    row = c.execute(\n        \"SELECT unit_id FROM scrape_unit WHERE job_id=? AND status='pending' \"\n        \"AND next_attempt_at<=? ORDER BY seq LIMIT 1\", (job_id, now)).fetchone()\n    if not row:\n        return None\n    uid = row[0]\n    cur = c.execute(\n        \"UPDATE scrape_unit SET status='leased', leased_by=?, lease_expires_at=?, \"\n        \"attempts=attempts+1 WHERE unit_id=? AND status='pending'\",\n        (worker_id, now + LEASE_SECS, uid))\n    return uid if cur.rowcount == 1 else claim(c, job_id, worker_id)\n\n\ndef reap(c, now):\n    \"\"\"Lease reaper - the crash-recovery mechanism. Expired leases return to\n    pending, or go to 'failed' once attempts reach max_attempts (the retry cap\n    that worker.py's stale-requeue does not have). Counters are reconciled by\n    recount, so a reaper that runs twice changes nothing.\"\"\"\n    cur = c.execute(\n        \"UPDATE scrape_unit SET status=CASE WHEN attempts>=max_attempts \"\n        \"THEN 'failed' ELSE 'pending' END, leased_by=NULL, lease_expires_at=NULL, \"\n        \"next_attempt_at=0, error=CASE WHEN attempts>=max_attempts \"\n        \"THEN 'lease_expired_max_attempts' ELSE error END \"\n        \"WHERE status='leased' AND lease_expires_at < ?\", (now,))\n    reaped = cur.rowcount\n    for job_id in [r[0] for r in c.execute(\"SELECT DISTINCT job_id FROM scrape_unit WHERE job_id LIKE 'job_%'\")]:\n        c.execute(\"UPDATE scrape_job SET units_failed=(SELECT COUNT(*) FROM scrape_unit \"\n                  \"WHERE job_id=? AND status='failed'), units_done=(SELECT COUNT(*) FROM scrape_unit \"\n                  \"WHERE job_id=? AND status='done') WHERE job_id=?\", (job_id, job_id, job_id))\n    return reaped\n\n\ndef complete(c, job_id, uid):\n    \"\"\"Exactly-once effect. The processed_units PK insert is the guard: a second\n    processing of the same unit raises IntegrityError and the whole transaction\n    rolls back, so the lead row is never written twice.\"\"\"\n    c.execute(\"BEGIN IMMEDIATE\")\n    try:\n        c.execute(\"INSERT INTO processed_units(unit_id,processed_at) VALUES(?,?)\",\n                  (uid, time.time()))\n        c.execute(\"INSERT INTO scrape_result(job_id,unit_id,payload) VALUES(?,?,?)\",\n                  (job_id, uid, '{\"lead\":\"fake-%d\"}' % uid))\n        c.execute(\"UPDATE scrape_unit SET status='done', finished_at=? WHERE unit_id=?\",\n                  (time.time(), uid))\n        c.execute(\"UPDATE scrape_job SET units_done=units_done+1, updated_at=? WHERE job_id=?\",\n                  (time.time(), job_id))\n        c.execute(\"COMMIT\")\n        return True\n    except Exception as e:\n        c.execute(\"ROLLBACK\")\n        c.execute(\"UPDATE scrape_unit SET status='failed', error=? WHERE unit_id=?\",\n                  (str(e), uid))\n        return False\n\n\ndef run_worker(worker_id, crash_after=None):\n    \"\"\"One worker process. Processes until no claimable unit remains, or hard-exits\n    after `crash_after` units to simulate a crash mid-run.\"\"\"\n    c = conn()\n    reaped = reap(c, time.time())          # recover any lease orphaned by a prior crash\n    processed = 0\n    idle = 0\n    while True:\n        uid = claim(c, \"job_demo\", worker_id)\n        if uid is None:\n            idle += 1\n            if idle > 3:\n                break\n            time.sleep(0.05)\n            continue\n        idle = 0\n        if crash_after is not None and processed >= crash_after:\n            os._exit(42)                   # SIGKILL-equivalent: THIS unit is left leased\n        time.sleep(0.004)                  # stand-in for fetch+extract\n        complete(c, \"job_demo\", uid)\n        processed += 1\n    c.close()\n    return processed, reaped\n\n\ndef counts():\n    c = conn()\n    row = c.execute(\"SELECT units_done,units_failed,status FROM scrape_job WHERE job_id='job_demo'\").fetchone()\n    unit_rows = c.execute(\"SELECT status,COUNT(*) FROM scrape_unit WHERE job_id='job_demo' GROUP BY status\").fetchall()\n    results = c.execute(\"SELECT COUNT(*) FROM scrape_result WHERE job_id='job_demo'\").fetchone()[0]\n    dupes = c.execute(\"SELECT unit_id,COUNT(*) c FROM scrape_result WHERE job_id='job_demo' \"\n                      \"GROUP BY unit_id HAVING c>1\").fetchall()\n    c.close()\n    return {\"units_done\": row[0], \"units_failed\": row[1], \"status\": row[2],\n            \"units_by_status\": dict(unit_rows), \"results\": results, \"duplicate_units\": dupes}\n\n\ndef test_retry_cap():\n    \"\"\"A unit that kills its worker on every attempt must end 'failed' after\n    max_attempts, not cycle forever. worker.py's stale requeue has no cap.\"\"\"\n    c = conn()\n    c.execute(\"INSERT INTO scrape_job(job_id,tenant_id,status,units_total,updated_at) \"\n              \"VALUES('job_poison','tenant_a','running',1,0)\")\n    c.execute(\"INSERT INTO scrape_unit(job_id,seq,status) VALUES('job_poison',0,'pending')\")\n    c.close()\n    for i in range(3):\n        cc = conn()\n        claim(cc, \"job_poison\", \"poison-w%d\" % i)\n        cc.close()                         # worker dies right after the claim\n        time.sleep(LEASE_SECS + 0.2)\n        cc = conn(); reap(cc, time.time()); cc.close()\n    c = conn()\n    st = c.execute(\"SELECT status,attempts,error FROM scrape_unit WHERE job_id='job_poison'\").fetchone()\n    jf = c.execute(\"SELECT units_failed FROM scrape_job WHERE job_id='job_poison'\").fetchone()[0]\n    c.close()\n    return st, jf\n\n\ndef main():\n    fail = []\n\n    print(\"=== phase 0: enqueue %d units ===\" % N_UNITS)\n    setup()\n    print(\"after setup:\", counts())\n\n    print(\"=== phase 1: worker runs and CRASHES after %d units ===\" % CRASH_AFTER)\n    rc = os.fork()\n    if rc == 0:\n        run_worker(\"w1\", crash_after=CRASH_AFTER)\n        os._exit(0)\n    _, status = os.waitpid(rc, 0)\n    print(\"child exit status:\", status >> 8)\n    after_crash = counts()\n    print(\"after crash:\", after_crash)\n    if after_crash[\"units_done\"] != CRASH_AFTER:\n        fail.append(\"crash phase: expected %d done, got %d\" % (CRASH_AFTER, after_crash[\"units_done\"]))\n    leased = after_crash[\"units_by_status\"].get(\"leased\", 0)\n    print(\"orphaned leases left by the crash:\", leased)\n    if leased > 1:\n        fail.append(\"crash phase: more than one orphaned lease (%d)\" % leased)\n\n    print(\"=== phase 2: restart worker; reaper must recover the orphaned lease ===\")\n    time.sleep(LEASE_SECS + 0.2)           # let the lease expire\n    processed, reaped = run_worker(\"w2\")\n    print(\"restart processed %d units, reaped %d expired lease(s)\" % (processed, reaped))\n    time.sleep(0.1)\n    final = counts()\n    print(\"final:\", final)\n\n    expected_remaining = N_UNITS - after_crash[\"units_done\"]\n    if final[\"units_done\"] != N_UNITS:\n        fail.append(\"final units_done=%d, expected %d\" % (final[\"units_done\"], N_UNITS))\n    if final[\"results\"] != N_UNITS:\n        fail.append(\"scrape_result rows=%d, expected %d (duplication or loss)\" % (final[\"results\"], N_UNITS))\n    if final[\"duplicate_units\"]:\n        fail.append(\"units processed more than once: %s\" % final[\"duplicate_units\"])\n    if processed != expected_remaining:\n        fail.append(\"restart processed %d, expected the %d remaining units\" % (processed, expected_remaining))\n    if final[\"status\"] != \"running\":\n        fail.append(\"unexpected job status %s\" % final[\"status\"])\n\n    print()\n    print(\"=== phase 3: a unit that kills the worker on every attempt ===\")\n    st, jf = test_retry_cap()\n    print(\"poison unit after 3 crashed attempts: status=%s attempts=%s error=%s job.units_failed=%s\" % (st + (jf,)))\n    if st[0] != \"failed\" or st[1] != 3:\n        fail.append(\"retry cap: expected failed/3, got %s/%s\" % (st[0], st[1]))\n    if jf != 1:\n        fail.append(\"retry cap: job.units_failed=%s, expected 1\" % jf)\n\n    print()\n    if fail:\n        print(\"FAILED:\")\n        for f in fail:\n            print(\"  -\", f)\n        return 1\n    print(\"PASS: %d/%d units completed exactly once across a hard crash and a restart.\" % (N_UNITS, N_UNITS))\n    print(\"      orphaned lease reaped by the restarted worker: %d\" % reaped)\n    print(\"      processed_units PK held the exactly-once line: %d distinct unit_ids.\" % final[\"results\"])\n    return 0\n\n\nif __name__ == \"__main__\":\n    raise SystemExit(main())\n",
+  "external_research": [
+    {
+      "what": "SQLite Write-Ahead Logging documentation",
+      "url": "https://www.sqlite.org/wal.html",
+      "why": "The authoritative statement of the one-writer rule the whole design hangs on ('there can only be one writer at a time', section 2.2), the SQLITE_BUSY cases in WAL mode (section 9), and the WAL-reset corruption bug window (section 11: affected 3.7.0-3.51.2, fixed 3.51.3, backports 3.44.6/3.50.7). This box has 3.45.1, so the bug is a live design constraint.",
+      "license": "public domain",
+      "verdict": "adopt as the binding constraint; the scrape ledger gets its own DB file and a single checkpoint thread"
+    },
+    {
+      "what": "OSM Nominatim Usage Policy",
+      "url": "https://operations.osmfoundation.org/policies/nominatim/",
+      "why": "The only rate limit S8 verified first-hand: 'an absolute maximum of 1 request per second', a non-stock User-Agent is mandatory, bulk geocoding must be single-threaded and is 'restricted to 4 requests per minute' for long or repeating scripts, results must be cached, and complete data sets must come from the OSM planet/extract instead of the API. It also forbids reselling geocoding results and says geocoding-primary services must self-host.",
+      "license": "ODbL (attribution required)",
+      "verdict": "adopt as a hard per-source limiter (capacity 1, fill_rate 0.0667, concurrency 1) and a robots-cache-style URL cache; do not treat Nominatim as a bulk lead source"
+    },
+    {
+      "what": "systemd resource control / user units",
+      "url": "https://www.freedesktop.org/software/systemd/man/systemd.resource-control.html",
+      "why": "MemoryHigh/MemoryMax/CPUQuota/Nice are the only way to cap the engine below the 85% watchdog line, and systemctl --user needs no root. Precedent on this box: envy-scrape-sidecar.service runs this way.",
+      "license": "LGPL-2.1+ (systemd)",
+      "verdict": "adopt"
+    },
+    {
+      "what": "httpx",
+      "url": "https://www.python-httpx.org/",
+      "why": "Already installed (0.28.1); a shared sync Client gives connection pooling, per-host limits, explicit timeouts and a custom User-Agent with no new dependency - which is what every limit/politeness requirement needs.",
+      "license": "BSD-3-Clause",
+      "verdict": "adopt (already in .venv)"
+    },
+    {
+      "what": "Python urllib.robotparser",
+      "url": "https://docs.python.org/3/library/urllib.robotparser.html",
+      "why": "RFC 9309 basics, zero dependencies, importable in this venv (verified). Gives can_fetch() and crawl_delay() to populate domain_state.",
+      "license": "PSF-2.0",
+      "verdict": "adopt"
+    },
+    {
+      "what": "APScheduler 3.11.3",
+      "url": "https://apscheduler.readthedocs.io/",
+      "why": "Installed in the venv but unused; its persistent job stores require SQLAlchemy, which is NOT installed. The DB already is the schedule.",
+      "license": "MIT",
+      "verdict": "reject for the scrape loop (keep for possible later ops timers)"
+    },
+    {
+      "what": "Redis Queue (RQ) / Celery",
+      "url": "https://python-rq.org/",
+      "why": "The default industry answer to 'background jobs', but it needs a resident redis-server (a system package, no sudo here) plus a worker daemon to memory-cap. The repo already decided against it (capabilities.md:103-104).",
+      "license": "BSD-2-Clause",
+      "verdict": "reject - a second daemon on a 15.7GB box that is already at 11.7GB used is a liability, not a feature"
+    },
+    {
+      "what": "Overpass API wiki (query shape, timeout/maxsize semantics)",
+      "url": "https://wiki.openstreetmap.org/wiki/Overpass_API/Overpass_API_by_Example",
+      "why": "Confirms [timeout:N] (default 180s server-side) and the bbox-over-area-lookup habit that avoids the 504s the owner hit. S8 did not measure Overpass quota/slots - S1 owns that.",
+      "license": "CC BY-SA (wiki text)",
+      "verdict": "adapt - the engine's per-source limiter is the mechanism; the numbers must come from S1's verified findings, not from S8"
+    }
+  ],
+  "open_questions": [
+    "1. Can the bundled SQLite 3.45.1 be replaced without root? pysqlite3-binary in the venv would ship a newer library, but it does not guarantee the fix and adds a wheel; the low-risk answer chosen here is separate DB files + a single checkpoint thread. Settle this with a decision on whether to vendor a patched sqlite3. 2. What is the real per-source limit for Overpass (slots, maxsize, daily quota) and for each S2/S3/S6 source? S8 verified only Nominatim; S1/S2/S3 own the rest, and source_state must be seeded from their measured values. 3. How many distinct tenants will run jobs concurrently? The 8-worker budget assumes roughly one heavy job at a time; per-tenant fairness is designed (round-robin cursor) but the memory ceiling needs a real load test at 2 tenants x 1000 units. 4. Is IP rotation needed at all given the free sources? If Overpass/Nominatim/Socrata cover the product, no; if search+fetch becomes primary, yes, and the Surfshark path described in the owner notes is not currently on disk, so proxy cost becomes a real line item (S4 owns the pricing). 5. Does the UI want a 'pause' in addition to 'cancel'? The schema supports it (status='paused') but nothing consumes it yet. 6. How should recurring jobs work (a saved search that re-runs)? That is a schedule on top of the same ledger; the DDL supports it via requirements_json + plan_json, but no scheduler policy is designed here. 7. The 300s lease vs HTTP timeout: a single unit that legitimately takes >300s (large Overpass response) would be reaped and duplicated. The mitigation is per-unit lease_seconds extrapolated from payload size, but the maximum safe unit runtime needs measuring against the slowest real source."
+  ]
+}

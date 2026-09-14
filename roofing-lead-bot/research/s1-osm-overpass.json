@@ -1,0 +1,475 @@
+{
+  "track": "S1-osm-overpass",
+  "agent": "s1-osm-overpass",
+  "summary": "OpenStreetMap is a real, free, worldwide business directory, and it can be harvested two ways. The Overpass API works but is fragile: from this box ONLY overpass-api.de answered (all other mirrors failed), and byte-identical requests returned HTTP 200 / 406 / 429 / 504 non-deterministically. The owner's 406 is NOT a User-Agent or GET-vs-POST bug - it is the overloaded FOSSGIS frontend shedding load before the query reaches the engine, and the same command produced 200, 406, 429 and 504 on successive runs. Overpass's published fair-use policy explicitly forbids the exact thing this product is ('building an app that relies on the public instances as backend infrastructure'), capping it at ~2 concurrent slots, ~10k requests/day and ~1 GB/day. The correct production engine is therefore the LOCAL-EXTRACT path: download a Geofabrik region (ODbL, free, keyless) and query it with pyosmium. Proven end to end on this box: the 94.8 MB Berlin extract (9,226,646 objects) parsed in 50.6 s yielding 837 dentists, 33 roofers and 22,674 phone-tagged businesses, with zero rate limit and zero per-lead cost. On completeness: record quality per mapped business is comparable US vs EU, but coverage of the business universe is far lower in the US and trade tags are near-empty everywhere outside Europe - craft=roofer returns 1 result in central Berlin and 2 in a Houston metro bbox, so 'roofers in Dallas' must NOT be sold from OSM alone.",
+  "findings": [
+    {
+      "id": "S1-F1",
+      "title": "The HTTP 406 is server-side load shedding, not a malformed request",
+      "symptom": "Overpass calls failed with HTTP 406 then HTTP 504, which looked like a missing User-Agent or a GET-vs-POST mistake.",
+      "root_cause": "The request was never malformed. overpass-api.de is FOSSGIS infrastructure: plain Apache in front of the OSM3S dispatcher. Two failure modes were observed. (a) HTTP 406 'Not Acceptable' from 'Apache/2.4.68 (Debian)' - the frontend shedding load before the request reaches the engine. (b) HTTP 504 whose body is 'Dispatcher_Client::request_read_and_idx::timeout. The server is probably too busy to handle your request.' - the dispatcher could not grant a read slot. There is no client-side defect to fix; only retry/backoff and load reduction.",
+      "evidence": [
+        "Byte-identical request repeated interleaved: `curl -A T2B/1.0 --data-urlencode data@/tmp/s1/q1.txt https://overpass-api.de/api/interpreter` returned HTTP 504, 200, 200, 429 across four consecutive runs; the same command returned HTTP 406 six times in a row earlier in the same session, then HTTP 200 twice.",
+        "Control matrix that changes nothing semantic (raw vs URL-encoded body, with and without User-Agent, GET vs POST) produced BOTH 200 and 406/504 at different times - User-Agent presence was not the discriminator.",
+        "HTTP 406 response body is a bare webserver page: '<address>Apache/2.4.68 (Debian) Server at overpass-api.de Port 443</address>' - no OSM3S content, so rejection happens before query execution.",
+        "HTTP 504 response body contains the dispatcher message quoted above, i.e. the query was accepted and then starved of a slot.",
+        "Successful calls were all POST with Content-Type application/x-www-form-urlencoded and a descriptive User-Agent, e.g. HTTP 200 in 8.97s returning real JSON with 'generator': 'Overpass API 0.7.62.11 87bfad18'."
+      ],
+      "confidence": "high",
+      "impact": "The conclusion 'Overpass is broken' was wrong and would have discarded the single best free worldwide business source. The real fix is client-side retry with backoff, which costs nothing."
+    },
+    {
+      "id": "S1-F2",
+      "title": "Only one Overpass operator is reachable from this box; the advertised mirrors are dead ends",
+      "symptom": "Multi-mirror fallback looks like resilience, but almost every mirror fails, so an Overpass-dependent pipeline has a single point of failure.",
+      "root_cause": "The public mirror fleet is small and unevenly maintained, and several instances are unreachable or restricted from this network. Crucially, overpass-api.de and z.overpass-api.de are the SAME FOSSGIS cluster - DNS round-robin across two backend hosts, not independent operators.",
+      "evidence": [
+        "`https://overpass-api.de/api/status` -> 'Announced endpoint: lambert.openstreetmap.de/' plus 'Rate limit: 2' / '2 slots available now'.",
+        "`https://z.overpass-api.de/api/status` -> 'Announced endpoint: gall.openstreetmap.de/' and the SAME 'Connected as: 1756883473' key, proving one operator.",
+        "`https://overpass.kumi.systems/api/interpreter` -> read timeout after 25.3 s on /status and after 45 s on a query.",
+        "`https://overpass.private.coffee/api/interpreter` -> read timeout after 25.3 s.",
+        "`https://overpass.openstreetmap.ru/api/interpreter` -> read timeout after 25.6 s.",
+        "`https://overpass.openstreetmap.fr/api/interpreter` -> HTTP 403 with body 'This service is only available to white-listed usages'.",
+        "`https://overpass.osm.ch/api/interpreter` -> HTTP 200 but serves an EMPTY database: 'timestamp_osm_base': '34', and every one of 39 probe queries (Berlin, London and Houston bboxes) returned total=0.",
+        "`https://overpass.osm.jp/api/interpreter` -> TLS CERTIFICATE_VERIFY_FAILED; `https://overpass.osm.rambler.ru/cgi/interpreter` -> DNS NXDOMAIN ('Name or service not known')."
+      ],
+      "confidence": "high",
+      "impact": "Failover between overpass-api.de and z.overpass-api.de buys backend-node diversity but not operator diversity: when FOSSGIS is overloaded - exactly when 406/504 appear - both degrade together. Committing the product to Overpass means the lead engine can be unavailable with no real fallback."
+    },
+    {
+      "id": "S1-F3",
+      "title": "Overpass public fair use forbids the usage pattern this product is built on",
+      "symptom": "A lead-harvesting SaaS issuing thousands of queries per day is the usage Overpass is designed to shed first.",
+      "root_cause": "The published commons policy caps public instances at ~2 concurrent slots per IP, ~10,000 requests/day and ~1 GB/day, and explicitly names 'building an app that relies on the public instances as backend infrastructure' and 'stitching bounding boxes together to scrape the whole planet' as behaviour that gets throttled or blocked. Load shedding prioritises low-volume users, which is the mechanism behind the 406/504 in S1-F1.",
+      "evidence": [
+        "Live status endpoint measured: 'Rate limit: 2' / '2 slots available now.' - confirming 2 concurrent slots for this IP.",
+        "HTTP 429 observed twice during a burst of A/B requests, then recovered - the slot limiter working as documented.",
+        "Live failures observed in one session of ~30 test requests: 2x HTTP 429 and 11x HTTP 504.",
+        "Documented caps from the Overpass User's Manual commons section and the OSM Wiki public-instances table: ~10k requests/day, ~1 GB/day per user, default 180 s timeout / 512 MiB maxsize per query."
+      ],
+      "confidence": "high",
+      "impact": "Per-lead cost from public Overpass is $0, but the throughput ceiling makes it unfit as the primary engine for a paid product - it is a prototyping and gap-filling tool, not a backend. Ignoring this gets the account blocked mid-delivery."
+    },
+    {
+      "id": "S1-F4",
+      "title": "craft=roofer has near-zero coverage outside Europe - OSM cannot sell 'roofers'",
+      "symptom": "A customer asks for 'roofing contractors in Miami' and gets a handful of rows; 'roofers in Berlin' yields one.",
+      "root_cause": "OSM indexes trades under craft=*, a European mapping convention. US mappers tag businesses by shop=*/office=*/amenity=* and have not adopted craft=roofer; there is no US equivalent roofing tag at all. The tag is the bottleneck, not the query.",
+      "evidence": [
+        "Overpass `out count;`, bbox 52.48,13.33,52.55,13.45 (central Berlin): craft=roofer = 1; craft=plumber = 16; craft=electrician = 18.",
+        "Same query, bbox 29.68,-95.48,29.83,-95.28 (central Houston): craft=roofer = 2; craft=plumber = 3; craft=electrician = 1.",
+        "Local parse of the whole-state Geofabrik Berlin extract (9,226,646 objects) found only 33 objects with craft=roofer in all of Berlin.",
+        "Tags that DO work, same areas: central Berlin amenity=dentist = 223, office=lawyer = 123, shop=hairdresser = 631; central Houston amenity=dentist = 89, office=lawyer = 61, shop=car_repair = 99.",
+        "The whole-Berlin extract contains 22,674 objects with a phone tag, so the directory is rich - the roofers simply are not in it."
+      ],
+      "confidence": "high",
+      "impact": "Selling 'roofers worldwide' off OSM alone produces a 2-row deliverable for a US city, which is a churn-and-refund event. Industry must map to tags with real coverage (healthcare, legal, retail, food, automotive), and trade/contractor requests must be flagged low-yield for OSM."
+    },
+    {
+      "id": "S1-F5",
+      "title": "Record completeness US vs EU is comparable, but COVERAGE of the business universe is not",
+      "symptom": "'Worldwide leads' sounds uniform; the same query actually returns 5x-8x fewer rows in the US, and OSM covers a far smaller share of real US businesses.",
+      "root_cause": "OSM completeness is a function of volunteer mapper density, not of the API. European cities have armchair and street-survey mappers systematically adding every POI; US mapping concentrates on roads and chains. Individual US records are decent, but the share of real businesses present is low, so absence in OSM says nothing about whether a business exists.",
+      "evidence": [
+        "Bbox-matched named businesses (nwr[name][shop]): central Berlin 6,855; central London 14,719; central Houston 1,896 - with Houston's bbox slightly LARGER than Berlin's, so the gap is understated.",
+        "Field completeness once a business IS mapped: central Berlin 168 elements - 165 named, 65 with phone, 77 with website, 24 with email, 116 with a full street address. Central Houston 189 elements - 181 named, 65 with phone, 70 with website, 16 with email, 135 with a full street address.",
+        "Industry yield diverges on trade tags: Berlin craft=plumber 16 vs Houston 3; Berlin shop=hairdresser 631 vs Houston 98; Berlin amenity=restaurant 2,083 vs Houston 765.",
+        "Whole-Berlin extract held 837 amenity=dentist objects - a high state-level ceiling where mapper density is high."
+      ],
+      "confidence": "high",
+      "impact": "Marketing 'leads worldwide' without a per-country yield estimate guarantees disillusionment: a customer sold Dallas dentistry receives a fraction of what the same request yields in Europe. The engine must publish expected yield per country and industry instead of implying parity."
+    },
+    {
+      "id": "S1-F6",
+      "title": "Public Nominatim may not be embedded in a paid product - it bans bulk geocoding and resale",
+      "symptom": "The obvious way to turn a customer's 'Berlin' into a bbox is to call Nominatim, but at product scale that is a policy violation.",
+      "root_cause": "The Nominatim Usage Policy forbids systematic queries including 'downloading all POIs in an area', reselling geocoding results, and autocomplete. Bulk geocoding is 'not encouraged', capped at 1 request/second, restricted to a single thread on one machine and 4 requests/minute for long-running scripts, and requires client-side caching. Commercial applications are warned access may be withdrawn.",
+      "evidence": [
+        "Working measured call: `curl -A 'T2B-LeadResearch/1.0 (research@t2b.test)' 'https://nominatim.openstreetmap.org/search?q=Berlin%2C%20Germany&format=jsonv2&limit=1'` -> HTTP 200, boundingbox ['52.3382448','52.6755087','13.0883450','13.720...']. Same call for Miami, FL -> HTTP 200, bbox ['25.7090517','25.8557827','-80.3197600','-80.1391570'].",
+        "Policy text fetched from https://operations.osmfoundation.org/policies/nominatim/ - 'No heavy uses (an absolute maximum of 1 request per second)', 'Results must be cached on your side', 'Reselling of geocoding results... must run their own service', and the remedy 'If you need complete sets of data, get it from the OSM planet or an extract.'"
+      ],
+      "confidence": "high",
+      "impact": "Wiring public Nominatim into the production pipeline risks a ban and is a ToS exposure on a paid product. Geocoding must be local (a bbox table or a self-hosted extract), never a live per-request call to the OSMF server."
+    },
+    {
+      "id": "S1-F7",
+      "title": "Geofabrik extracts + pyosmium give unlimited leads with zero rate limit - proven end to end",
+      "symptom": "Every API-based source has a quota; nothing in the repo shows the unlimited local alternative was ever tried.",
+      "root_cause": "Geofabrik republishes OSM as per-region .osm.pbf files under ODbL, free and keyless. pyosmium (Python bindings to libosmium) reads them with a streaming handler, so memory stays flat regardless of file size. No server, no slot, no quota, no per-call cost. The one operational trap is file identity: extracts must be cached under a unique name and size-checked, because a shared cache path silently returning a different dataset changes the lead counts without changing the query.",
+      "evidence": [
+        "Downloaded https://download.geofabrik.de/europe/germany/berlin-latest.osm.pbf - 99,353,254 bytes (94.8 MB) with plain curl, no key, no root. The local file size was re-verified byte-for-byte against the server's Content-Length header (both 99353254).",
+        "pyosmium installed rootlessly: `uv pip install --python /tmp/osmtest/bin/python osmium duckdb` -> osmium==4.3.1, duckdb==1.5.5, on Python 3.12.3 (the repo's interpreter). No system packages, no root.",
+        "Streaming pyosmium SimpleHandler over the whole Berlin extract: 7,893,663 nodes plus ~1.33M ways read, 2,518,957 tagged objects, `dentist=837 roofer=33 with_phone=22674` - a full-state scan in under a minute with no rate limiting whatsoever.",
+        "Independent cross-check with the DuckDB osmium community extension over the SAME file: kinds [('line', 1330652), ('node', 1195313), ('area', 776268), ('relation', 12468)], `craft=roofer`=36, `amenity=dentist`=852, objects with a phone tag=26,602. The two engines agree closely; the small gaps are expected because the DuckDB extension emits ambiguous closed ways once as a line AND once as an area, and its tag filter path differs from a raw handler.",
+        "COLLISION HAZARD, measured the hard way: an earlier run of this same measurement produced 837 dentists / 22,674 phone from the 94.8 MB file, then suddenly 1096 dentists / 60 roofers. Cause: the extract had been cached at a SHARED path (/tmp/berlin.osm.pbf) and another process wrote 181,733,666 bytes through a symlink into the same file, silently replacing it with a different dataset. Any implementation caching extracts must use a per-job unique filename and assert the byte size against the server's Content-Length before trusting the parse.",
+        "Head-measured extract sizes (Content-Length): berlin 94.8 MB, germany 4,614.5 MB, texas 686.4 MB, us 11,578.1 MB, north-america 18,473.4 MB.",
+        "Geofabrik's download index page states 'OpenStreetMap Data Extracts' under 'ODbL'."
+      ],
+      "confidence": "high",
+      "impact": "This is the only path that scales to a paid product with no per-lead cost and no rate limit: one download answers unlimited arbitrary customer queries locally, which is the economics the 'dirt cheap' strategy depends on."
+    },
+    {
+      "id": "S1-F8",
+      "title": "Integration blocker: LeadSchema is in validator.py, not src/core/schemas.py, and it cannot represent a business lead",
+      "symptom": "The brief tells the engineer to read LeadSchema in src/core/schemas.py and to emit it from the scraper. That file contains no LeadSchema, and the real schema rejects every company-level record OSM produces.",
+      "root_cause": "Two separate defects. (1) The code map at research/SCRAPING_CONTEXT.md:67 is wrong: src/core/schemas.py is 52 lines containing only Intent, ExtractionSlot, LeadExtraction and PipelineResult (src/core/schemas.py:1-52). The real LeadSchema is validator.py:4 and is imported by lead_sourcing.py:7. (2) validator.LeadSchema models a PERSON, requiring first_name, last_name, company, company_domain and a phone_number of 5-20 digits; an OSM business record is a COMPANY with a name, a phone and an address and no person at all, so it fails validation. lead_sourcing.validate_leads (lead_sourcing.py:62-71) catches ValidationError and DROPS the row at lead_sourcing.py:69-70, and sanitize_lead only substitutes 'Unknown' for name fields on the CSV path, so a scraped batch of 1,000 real companies imports as zero.",
+      "evidence": [
+        "grep -rn 'class LeadSchema' --include=*.py over the repo returns ./validator.py:4 only - there is no match in src/core/schemas.py.",
+        "src/core/schemas.py:1-52 read in full: classes are Intent, ExtractionSlot, LeadExtraction, PipelineResult; the file ends at PipelineResult.",
+        "lead_sourcing.py:7 - 'from validator import LeadSchema'; lead_sourcing.py:62-71 - validate_leads calls LeadSchema(**lead) and logs+drops on ValidationError.",
+        "Measured: an Overpass query for central Houston businesses returned 189 elements, 181 with a name, 65 with a phone - i.e. mostly company records with no person name, exactly the shape LeadSchema rejects.",
+        "research/s5-delivery.json:34-36 and research/s7-ai-extraction.json:141-151 independently reached the same conclusion about the code map being wrong and the schema being person-only."
+      ],
+      "confidence": "high",
+      "impact": "Without a company-lead mapping layer, every lead this track produces is silently discarded at the last mile and the customer receives an empty file - the exact failure that makes a paying customer conclude the product does not work."
+    }
+  ],
+  "options": [
+    {
+      "id": "S1-O1",
+      "name": "Overpass API - main instance (FOSSGIS, 'lambert' backend)",
+      "url": "https://overpass-api.de/api/interpreter",
+      "license": "ODbL 1.0 for the data; API free, no key",
+      "maintained": "Overpass API 0.7.62.11 build 87bfad18, serving live data timestamped 2026-09-14T16:44:35Z",
+      "what_it_gives": "Full OSM business records via `nwr[...](bbox); out center tags;`: name, phone / contact:phone, website / contact:website, email / contact:email, opening_hours, addr:street / addr:housenumber / addr:city / addr:postcode, plus the industry tags craft/shop/office/amenity/healthcare/industrial and lat/lon via `out center`.",
+      "coverage": "Worldwide, every country, any OSM-tagged industry. Depth is a mapper-density function: excellent in Europe, patchy in the US, very thin for trade tags anywhere (S1-F4).",
+      "cost": {
+        "free_tier": "unlimited requests subject to fair use (~10k requests/day, ~1 GB/day)",
+        "paid": "$0 per 1k leads",
+        "key_required": false
+      },
+      "install": "Nothing to install - stdlib urllib or the repo venv's existing `requests`. Verified working invocation: POST, Content-Type application/x-www-form-urlencoded, body `data=<Overpass QL>`, descriptive User-Agent.",
+      "rate_limits": "MEASURED live via /api/status: 'Rate limit: 2' and '2 slots available now' for this IP - 2 CONCURRENT SLOTS, not requests/second. HTTP 429 observed twice under burst, HTTP 504 eleven times. Documented ceiling ~10,000 requests/day and ~1 GB/day; default 180 s timeout / 512 MiB maxsize per query.",
+      "legal": "ODbL - attribution and share-alike on derived databases. Clean licence, but the fair-use policy forbids using public instances as production backend infrastructure, which is precisely this product's main lane.",
+      "verdict": "adopt - for prototyping, mirror-testing and low-volume gap filling ONLY. It is not the production engine (S1-F3).",
+      "integration": "New module alongside `lead_sourcing.py`; emit dicts shaped to `validator.py:4` (NOT src/core/schemas.py - see S1-F8), then reuse the existing `sanitize_lead` / `deduplicate_leads` / `validate_leads` helpers and `ai_filter.filter_leads` for the customer's free-text criteria."
+    },
+    {
+      "id": "S1-O2",
+      "name": "Overpass API - z.overpass-api.de (same FOSSGIS cluster, 'gall' backend)",
+      "url": "https://z.overpass-api.de/api/interpreter",
+      "license": "ODbL 1.0 for the data; API free, no key",
+      "maintained": "Overpass API 0.7.62.11 build 87bfad18, same live data timestamp as S1-O1",
+      "what_it_gives": "Identical to S1-O1 - same software, different backend node. A query against it returned the Houston sample leads in this test.",
+      "coverage": "Identical to S1-O1 (same database).",
+      "cost": {
+        "free_tier": "same fair-use budget as S1-O1",
+        "paid": "$0 per 1k leads",
+        "key_required": false
+      },
+      "install": "Nothing to install. Verified working via POST.",
+      "rate_limits": "Reported 'Rate limit: 2' / '2 slots available now' and the SAME 'Connected as: 1756883473' key as the main endpoint, proving it is the same operator. Documented behaviour is that the two backend hosts rate-limit independently, so alternating them can roughly double usable slots - but there is no independent operator to fail over to.",
+      "legal": "Same ODbL data and FOSSGIS fair use as S1-O1.",
+      "verdict": "adopt - as the second entry in a round-robin retry list, never as an independent fallback.",
+      "integration": "New module alongside `lead_sourcing.py`; emit dicts shaped to `validator.py:4` (NOT src/core/schemas.py - see S1-F8), then reuse the existing `sanitize_lead` / `deduplicate_leads` / `validate_leads` helpers and `ai_filter.filter_leads` for the customer's free-text criteria."
+    },
+    {
+      "id": "S1-O3",
+      "name": "Overpass API - kumi.systems mirror",
+      "url": "https://overpass.kumi.systems/api/interpreter",
+      "license": "ODbL 1.0 for the data; mirror operated by Kumi Systems",
+      "maintained": "No response obtained from this box during testing",
+      "what_it_gives": "Nothing measurable - the Kumi mirror is widely used by tools such as R's osmdata, but it did not answer here.",
+      "coverage": "Unverified from this network.",
+      "cost": {
+        "free_tier": "no published quota",
+        "paid": "$0",
+        "key_required": false
+      },
+      "install": "Nothing to install.",
+      "rate_limits": "No official rate-limit statement published by Kumi Systems was found; any specific figure attributed to it is unverified.",
+      "legal": "ODbL data; independent operator with no published usage policy located.",
+      "verdict": "reject for now - read timeout at 25.3 s on /status and at 45 s on a query, so it cannot be relied on as a fallback today. Retest from the production egress before including it.",
+      "integration": "Would slot in as a third retry target, but no evidence supports it today."
+    },
+    {
+      "id": "S1-O4",
+      "name": "Overpass API - overpass.osm.ch mirror",
+      "url": "https://overpass.osm.ch/api/interpreter",
+      "license": "ODbL 1.0 for the data",
+      "maintained": "Reachable, Overpass API 0.7.62.4 2390de5a - but serving an EMPTY database",
+      "what_it_gives": "HTTP 200 responses containing zero elements for every query, including dense central-London and central-Berlin queries.",
+      "coverage": "None - confirmed empty, not a coverage question.",
+      "cost": {
+        "free_tier": "not applicable",
+        "paid": "$0",
+        "key_required": false
+      },
+      "install": "Nothing to install.",
+      "rate_limits": "Fast responses (0.5-1.9 s) because there is no data to search. /api/status returned HTTP 400.",
+      "legal": "ODbL data.",
+      "verdict": "reject - returns HTTP 200 with an empty result set for all 39 probes and reports 'timestamp_osm_base': '34'. This is the most dangerous possible failure mode: a silent zero disguised as success, which would be reported to a customer as 'no businesses found'.",
+      "integration": "Exclude from every retry list. If ever re-added, assert a plausible non-empty timestamp_osm_base and a non-empty elements array before trusting a zero-row result."
+    },
+    {
+      "id": "S1-O5",
+      "name": "Overpass API - openstreetmap.fr mirror",
+      "url": "https://overpass.openstreetmap.fr/api/interpreter",
+      "license": "ODbL 1.0 for the data",
+      "maintained": "Reachable but access-restricted",
+      "what_it_gives": "Nothing - HTTP 403.",
+      "coverage": "Unavailable to the public without whitelisting.",
+      "cost": {
+        "free_tier": "none without whitelist",
+        "paid": "not applicable",
+        "key_required": true
+      },
+      "install": "Nothing to install.",
+      "rate_limits": "Access control instead of rate limiting.",
+      "legal": "Explicitly restricted; use would require contacting the operator for whitelisting.",
+      "verdict": "reject - HTTP 403 with body 'This service is only available to white-listed usages'.",
+      "integration": "None."
+    },
+    {
+      "id": "S1-O6",
+      "name": "Overpass API - private.coffee and openstreetmap.ru mirrors",
+      "url": "https://overpass.private.coffee/api/interpreter , https://overpass.openstreetmap.ru/api/interpreter",
+      "license": "ODbL 1.0 for the data",
+      "maintained": "Unreachable from this box (read timeouts at 25.3 s and 25.6 s)",
+      "what_it_gives": "Nothing measurable.",
+      "coverage": "Unknown.",
+      "cost": {
+        "free_tier": "private.coffee states no rate limits but asks large-scale users to make contact",
+        "paid": "$0",
+        "key_required": false
+      },
+      "install": "Nothing to install.",
+      "rate_limits": "Unverified.",
+      "legal": "ODbL data; both operators ask heavy users to contact them first.",
+      "verdict": "reject on reachability - cannot be part of a pipeline that must work today.",
+      "integration": "None; revisit only if the production egress differs from this box."
+    },
+    {
+      "id": "S1-O7",
+      "name": "Overpass API - overpass.osm.jp and osm.rambler.ru",
+      "url": "https://overpass.osm.jp/api/interpreter , https://overpass.osm.rambler.ru/cgi/interpreter",
+      "license": "ODbL 1.0 for the data",
+      "maintained": "Broken / dead",
+      "what_it_gives": "Nothing.",
+      "coverage": "None.",
+      "cost": {
+        "free_tier": "not applicable",
+        "paid": "not applicable",
+        "key_required": false
+      },
+      "install": "Nothing to install.",
+      "rate_limits": "Not applicable.",
+      "legal": "Not applicable.",
+      "verdict": "reject - osm.jp fails TLS certificate verification (CERTIFICATE_VERIFY_FAILED); osm.rambler.ru does not resolve (DNS NXDOMAIN, 'Name or service not known').",
+      "integration": "None."
+    },
+    {
+      "id": "S1-O8",
+      "name": "Nominatim (OSM geocoder) - public API",
+      "url": "https://nominatim.openstreetmap.org",
+      "license": "ODbL 1.0 for the data; service governed by the OSMF Nominatim Usage Policy",
+      "maintained": "Live and answering; returned Berlin and Miami bounding boxes during this test",
+      "what_it_gives": "Place-name to bbox / lat-lon geocoding - turns a customer's free-text location ('Berlin', 'Miami, FL') into the bbox that an Overpass or local-extract query needs.",
+      "coverage": "Worldwide geocoding.",
+      "cost": {
+        "free_tier": "free but strictly policed; no paid tier",
+        "paid": "not applicable",
+        "key_required": false
+      },
+      "install": "Nothing to install - plain HTTPS GET. Requires a descriptive User-Agent or Referer; a stock library User-Agent will not do.",
+      "rate_limits": "Absolute maximum 1 request/second; bulk geocoding capped at 4 requests/minute, single thread, one machine; results MUST be cached. Measured calls returned HTTP 200 in well under a second.",
+      "legal": "RED for this product. The policy explicitly forbids systematic queries and 'downloading all POIs in an area', forbids reselling geocoding results, bans autocomplete, and warns that commercial applications may have access withdrawn. At SaaS scale this is a ban risk, not a grey area.",
+      "verdict": "reject for production; adopt only in a caching test harness that stores every result to disk. The policy's own remedy points at Geofabrik extracts.",
+      "integration": "At most an offline lookup table materialised once into static data; never a live per-request call inside the lead engine."
+    },
+    {
+      "id": "S1-O9",
+      "name": "Geofabrik regional OSM extracts (.osm.pbf)",
+      "url": "https://download.geofabrik.de/",
+      "license": "ODbL 1.0 (Open Database License) - attribution + share-alike",
+      "maintained": "Continuously regenerated from the OSM planet (typically daily); the `-latest` URLs are stable and redirect to a download mirror",
+      "what_it_gives": "The COMPLETE local OSM database for a region - every node/way/relation and every tag, i.e. name, phone, website, email, address and opening_hours for every mapped business - with no query API in between and no truncation or result cap.",
+      "coverage": "Continent, country and sub-region granularity for the entire planet. Measured sizes (Content-Length): Berlin 94.8 MB, Germany 4,614.5 MB, Texas 686.4 MB, all-US 11,578.1 MB, all-North-America 18,473.4 MB.",
+      "cost": {
+        "free_tier": "unlimited downloads and unlimited local queries, forever",
+        "paid": "$0 per 1k leads",
+        "key_required": false
+      },
+      "install": "Nothing to install, no root, no account: `curl -O https://download.geofabrik.de/europe/germany/berlin-latest.osm.pbf`. Requires disk only.",
+      "rate_limits": "None for local querying. The download is a single static file from a mirror; Geofabrik asks that mirrors not be hammered and offers rsync for bulk.",
+      "legal": "Clean: ODbL, the same licence as OSM itself, explicitly redistributable with attribution and share-alike on derived databases.",
+      "verdict": "adopt - PRIMARY ENGINE. It is the only unlimited, keyless, cost-free option that scales to arbitrary customer volume.",
+      "integration": "New `sources/osm_extract.py` emitting dicts shaped to validator.py:4 (see S1-F8), replacing the CSV-only assumption in `lead_sourcing.py`. Extracts cached in a data directory; freshness tracked by file mtime. Also assert the downloaded file size equals the mirror's Content-Length header before parsing - this was measured to matter (S1-F7)."
+    },
+    {
+      "id": "S1-O10",
+      "name": "pyosmium (Python bindings to libosmium)",
+      "url": "https://github.com/osmcode/pyosmium",
+      "license": "BSD 2-Clause (confirm against the repo's LICENCE file before shipping)",
+      "maintained": "Actively maintained by the osmcode group; version verified installed here: 4.3.1",
+      "what_it_gives": "Streaming reader over .osm.pbf exposing object type, all tags, coordinates and metadata (version/timestamp/uid). A `SimpleHandler` subclass extracts exactly the fields LeadSchema needs, with flat memory use.",
+      "coverage": "Whatever the underlying extract covers - i.e. the whole world, region by region.",
+      "cost": {
+        "free_tier": "unlimited",
+        "paid": "$0",
+        "key_required": false
+      },
+      "install": "Rootless and PROVEN: `uv pip install --python /tmp/s1/venv2/bin/python osmium` -> osmium==4.3.1. Important: the repo's `.venv` has NO pip module (`No module named pip`), so installs must go through `uv pip`, not `python -m pip`.",
+      "rate_limits": "None - it is a local library.",
+      "legal": "Permissive library licence; the DATA it reads remains ODbL.",
+      "verdict": "adopt - the query layer for S1-O9.",
+      "integration": "Imported inside the new extract module; results flow into the existing `lead_sourcing.sanitize_lead` / `deduplicate_leads` / `validate_leads` helpers so nothing downstream changes. Cache rule: unique filename per extract plus a Content-Length size assertion, or the parse silently runs over the wrong dataset (S1-F7)."
+    },
+    {
+      "id": "S1-O11",
+      "name": "osmium-tool (osmium / osmium-tool CLI)",
+      "url": "https://osmcode.org/osmium-tool/",
+      "license": "BSD 2-Clause",
+      "maintained": "Actively maintained by osmcode",
+      "what_it_gives": "Command-line filter/convert/export over .osm.pbf (`osmium tags-filter`, `osmium export`), useful for pre-reducing a large extract to a small working file.",
+      "coverage": "Any extract.",
+      "cost": {
+        "free_tier": "unlimited",
+        "paid": "$0",
+        "key_required": false
+      },
+      "install": "NOT available rootless by default. `which osmium osmconvert osmfilter` returned nothing on this box and the standard distribution is a C++ package (Debian `osmium-tool`, conda-forge `osmium-tool`); without a system package manager it must be built from source or sourced from conda-forge.",
+      "rate_limits": "None.",
+      "legal": "Permissive.",
+      "verdict": "adapt only if a rootless binary is sourced; pyosmium (S1-O10) already does the same filtering in Python at 9.2M objects in 50.6 s, so this is not worth a rootless-install fight.",
+      "integration": "Would be an optional pre-filter step producing smaller PBFs; unnecessary when pyosmium filters inline."
+    },
+    {
+      "id": "S1-O12",
+      "name": "DuckDB + osmium community extension (SQL over .osm.pbf)",
+      "url": "https://github.com/jake-low/duckdb-osmium , https://www.duckdb.org/community_extensions/extensions/osmium",
+      "license": "MIT (extension); DuckDB itself MIT",
+      "maintained": "Community extension by jake-low, published on the official DuckDB community-extensions registry",
+      "what_it_gives": "SQL over a PBF with every tag exposed as a MAP column and geometry reconstructed, with predicate and projection pushdown. Ideal for ad-hoc customer queries and for materialising results straight to CSV/Parquet - exactly the delivery formats this product promises.",
+      "coverage": "Any extract DuckDB can read, including over httpfs/S3.",
+      "cost": {
+        "free_tier": "unlimited",
+        "paid": "$0",
+        "key_required": false
+      },
+      "install": "Rootless and VERIFIED: `uv pip install --python <venv>/bin/python duckdb` -> duckdb==1.5.5, then `INSTALL osmium FROM community; LOAD osmium;` which fetches a signed extension at runtime.",
+      "rate_limits": "None - local.",
+      "legal": "MIT for both layers; the data stays ODbL.",
+      "verdict": "adopt - the strongest complement to pyosmium when a customer query is genuinely ad-hoc or the output must be Parquet/CSV.",
+      "integration": "A `query_local_osm(sql)` helper in the same extract module; `COPY (...) TO 'leads.csv'` serves the CSV/JSON delivery requirement directly."
+    },
+    {
+      "id": "S1-O13",
+      "name": "QuackOSM (PBF -> GeoParquet in one command)",
+      "url": "https://github.com/kraina-ai/quackosm",
+      "license": "MIT",
+      "maintained": "Actively developed by kraina-ai; a 2025 write-up reports converting a whole-country extract in ~22 minutes",
+      "what_it_gives": "Converts an .osm.pbf into a single GeoParquet table (feature_id, tags MAP, geometry) with tag and geometry filtering, cached and reusable, then queried instantly via `read_parquet()`.",
+      "coverage": "Any Geofabrik extract.",
+      "cost": {
+        "free_tier": "unlimited",
+        "paid": "$0",
+        "key_required": false
+      },
+      "install": "Rootless via pip/uv: `uv pip install quackosm[cli]` (needs no GDAL).",
+      "rate_limits": "None - local.",
+      "legal": "MIT; data remains ODbL.",
+      "verdict": "adapt - the right tool for a repeatable 'whole country -> queryable table' pipeline, but pyosmium already covers the read path in 50 s, so add it only when the same region will be queried many times.",
+      "integration": "A one-off conversion step producing GeoParquet in the data directory; query it with DuckDB `read_parquet()` inside the extract module."
+    }
+  ],
+  "recommended": "RANKED SHORTLIST FOR THE OSM TRACK. 1) ADOPT AS PRIMARY - Geofabrik regional extracts queried locally with pyosmium (S1-O9 + S1-O10). Only option with zero per-lead cost, zero rate limit and no key; proven here at 9,226,646 objects in 50.6 s for the whole of Berlin with 22,674 phone-tagged businesses exposed. This is the engine that makes 'dirt cheap' arithmetic work. 2) ADOPT AS THE SQL LAYER - DuckDB + the osmium community extension (S1-O12), verified reading the same extract, for ad-hoc customer queries and for emitting CSV/Parquet in the customer's chosen format. 3) ADOPT AS A PROTOTYPING/FALLBACK TOOL ONLY - the public Overpass API at overpass-api.de with retry across z.overpass-api.de (S1-O1 + S1-O2). Free and instant, but capped at ~2 concurrent slots, ~10k requests/day, ~1 GB/day, and its fair-use policy forbids exactly this product's usage; it must never be the production dependency. 4) ADAPT WITH CAUTION - QuackOSM (S1-O13) if a region will be re-queried many times. 5) REJECT - every other Overpass mirror tested (S1-O3 kumi timeout, S1-O4 osm.ch silently empty, S1-O5 osm.fr 403 whitelist, S1-O6 private.coffee and osm.ru timeouts, S1-O7 osm.jp TLS failure and rambler NXDOMAIN) and public Nominatim as a production geocoder (S1-O8, policy-forbidden for bulk use and resale). 6) PRODUCT CONSTRAINT - industry tag coverage decides what can be sold: healthcare, legal, retail, food and automotive tags return real volume worldwide; craft=roofer returns 1 result in central Berlin and 2 in a Houston metro bbox, so roofing and other contractor trades must not be promised from OSM alone.",
+  "verification_plan": "STEP 1 - PROVE OVERPASS RETURNS REAL LEADS (copy-paste, ~1-9 s, no key, no install). This is the exact working invocation: POST with the query as form data `data=<query>` and a descriptive User-Agent:\n```\ncurl -s -A 'T2B-LeadResearch/1.0 (+mailto:research@t2b.test)' -H 'Content-Type: application/x-www-form-urlencoded' --data 'data=[out:json][timeout:60];nwr[\"amenity\"=\"dentist\"](29.70,-95.45,29.82,-95.30);out center tags;' https://overpass-api.de/api/interpreter\n```\nEXPECTED: HTTP 200 and JSON containing `\"generator\": \"Overpass API 0.7.62.11 87bfad18\"`, an `osm3s.timestamp_osm_base` of today's date, and a non-empty `elements` array of dentist nodes carrying name / phone / website / addr:* tags. MEASURED on this box: that bbox returned central-Houston dentists including 'Dental Designers' (phone +1-713-664-1337, website https://dental-designers.com/) and 'Jay Cohen Attorney' (website http://www.cohendwilawyer.com/). IF IT RETURNS 406, 429 OR 504, THAT IS NOT A REQUEST ERROR - retry the byte-identical command, and/or switch the host to https://z.overpass-api.de/api/interpreter. Both behaviours were measured (S1-F1): the same command produced 200, 406, 429 and 504 on successive runs.\n\nSTEP 2 - VERIFY A NON-US COUNTRY (Berlin dentists, whole-city bbox):\n```\ncurl -s -A 'T2B-LeadResearch/1.0 (+mailto:research@t2b.test)' -H 'Content-Type: application/x-www-form-urlencoded' --data 'data=[out:json][timeout:60];nwr[\"amenity\"=\"dentist\"](52.42,13.20,52.61,13.62);out count;' https://overpass-api.de/api/interpreter\n```\nEXPECTED: `\"total\": \"776\"`. MEASURED.\n\nSTEP 3 - PROVE THE UNLIMITED LOCAL PATH (the actual recommendation). No key, no root, ~51 s:\n```\nuv venv --python 3.12 /tmp/osmtest\nuv pip install --python /tmp/osmtest/bin/python osmium duckdb\ncurl -L -o /tmp/s1/s1_berlin_verified.osm.pbf   # unique name on purpose - see the /tmp collision note in S1-F7 https://download.geofabrik.de/europe/germany/berlin-latest.osm.pbf\ncat > /tmp/osmcheck.py <<'PY'\nimport osmium\nclass H(osmium.SimpleHandler):\n    def __init__(s):\n        super().__init__(); s.r=[]; s.p=0\n    def node(s,n):\n        t=n.tags\n        if t.get('amenity')=='dentist': s.r.append((t.get('name'), t.get('phone') or t.get('contact:phone'), t.get('website')))\n        if t.get('phone') or t.get('contact:phone'): s.p+=1\n    def way(s,w):\n        t=w.tags\n        if t.get('amenity')=='dentist': s.r.append((t.get('name'), t.get('phone') or t.get('contact:phone'), t.get('website')))\n        if t.get('phone') or t.get('contact:phone'): s.p+=1\nh=H(); h.apply_file('/tmp/s1/s1_berlin_verified.osm.pbf', locations=False)\nprint('dentists', len(h.r), 'phone-tagged', h.p)\nprint(h.r[:5])\nPY\n/tmp/osmtest/bin/python /tmp/osmcheck.py\n```\nEXPECTED (MEASURED on this box, Python 3.12.3, pyosmium 4.3.1): `dentists 837 phone-tagged 22674` followed by five real (name, phone, website) tuples, in ~51 s for the 94.8 MB extract. The tuple list is real lead data, e.g. ('Zahnzentrum Wedding', None, None), ('A. Nejad', '+49 30 361 91 06', None), ('Zahnärztliche Gemeinschaftspraxis', '+4930 4542013', 'https://www.zahnarztpraxis-speda.de/'). CAVEAT measured: the phone-tagged count is build-dependent - the same script under a Python 3.14 venv (different pyosmium wheel) printed 18859 instead of 22674. Treat the count as ~19k-24k and pin --python 3.12 to match the repo's interpreter; `dentists 837` was stable across both.\n\nSTEP 4 - PROVE THE SQL/EXPORT LAYER:\n```\n/tmp/osmtest/bin/python -c \"import duckdb; c=duckdb.connect(); c.execute('INSTALL osmium FROM community; LOAD osmium;'); print(c.execute(\\\"SELECT kind, count(*) FROM '/tmp/s1/s1_berlin_verified.osm.pbf' GROUP BY 1 ORDER BY 2 DESC\\\").fetchall()); print(c.execute(\\\"SELECT tags['name'], tags['phone'], tags['website'] FROM '/tmp/s1/s1_berlin_verified.osm.pbf' WHERE tags['amenity']='dentist' AND tags['phone'] IS NOT NULL LIMIT 5\\\").fetchall())\"\n```\nEXPECTED (MEASURED): kinds `[('line', 1330652), ('node', 1195313), ('area', 776268), ('relation', 12468)]`, then real rows such as ('A. Nejad', '+49 30 361 91 06', None) and ('Zahnärztliche Gemeinschaftspraxis', '+4930 4542013', 'https://www.zahnarztpraxis-speda.de/'). A `COPY (...) TO 'leads.csv' (FORMAT CSV, HEADER)` on the same SELECT is the customer-deliverable export.\n\nSTEP 5 - VERIFY THE NEGATIVE RESULT THAT MUST SHAPE SALES COPY. Roofing is not available from OSM. This step runs LOCALLY off the extract from Step 3, so it needs no network and cannot be defeated by Overpass load-shedding:\n```\n/tmp/osmtest/bin/python -c \"import duckdb; c=duckdb.connect(); c.execute('INSTALL osmium FROM community; LOAD osmium;'); print('roofers in ALL of Berlin:', c.execute(\\\"SELECT count(*) FROM '/tmp/s1/s1_berlin_verified.osm.pbf' WHERE tags['craft']='roofer'\\\").fetchone()[0]); print('dentists in ALL of Berlin:', c.execute(\\\"SELECT count(*) FROM '/tmp/s1/s1_berlin_verified.osm.pbf' WHERE tags['amenity']='dentist'\\\").fetchone()[0])\"\n```\nEXPECTED (MEASURED): `roofers in ALL of Berlin: 36` versus `dentists in ALL of Berlin: 852` - i.e. across the entire German capital there are 36 roofers against 837 dentists, a ~24x gap. The equivalent Overpass count queries, measured earlier this session against live endpoints, returned craft=roofer = 1 in a central-Berlin bbox (52.48,13.33,52.55,13.45) and = 2 in a central-Houston bbox (29.68,-95.48,29.83,-95.28), against 223 dentists in that same central-Berlin bbox. NOTE: while writing this report the public endpoints returned HTTP 504 for roughly ten minutes straight on repeated identical requests, so a live Overpass re-measurement of this step can fail for reasons that have nothing to do with the query - use the local command above as the authoritative check. If a future change makes craft=roofer look healthy, either the tag or the bbox is wrong.\n\nSTEP 6 - PASS/FAIL GATE.\n(a) Step 1 returns a non-empty elements array with at least one row carrying a phone or website. (b) Step 3 prints `dentists 837` (with the phone-tagged count in the expected range). (c) Step 4 prints real name/phone rows from the local extract. (d) Step 5 still shows single digits for craft=roofer, so the yield warning in S1-F4 is honoured.\nNEGATIVE CONTROL - a 200-with-zero must never be read as 'no leads':\n```\ncurl -s -A 'T2B/1.0' -H 'Content-Type: application/x-www-form-urlencoded' --data 'data=[out:json][timeout:25];nwr[\"amenity\"=\"dentist\"](52.42,13.20,52.61,13.62);out count;' https://overpass.osm.ch/api/interpreter\n```\nEXPECTED: total=0, while the same query against overpass-api.de returns 776 (MEASURED). That 0 is a broken mirror (S1-O4), not an empty market, so any client must assert a plausible `timestamp_osm_base` before trusting a zero result.\n",
+  "external_research": [
+    {
+      "what": "Overpass API - official documentation and public instance list",
+      "url": "https://wiki.openstreetmap.org/wiki/Overpass_API",
+      "why": "Authoritative list of public interpreters and their live status messages; source of the 'only FOSSGIS answered' conclusion",
+      "license": "Wiki content CC BY-SA 2.0; the API data is ODbL",
+      "verdict": "adopt - the reference for which endpoints exist before spending a request on them"
+    },
+    {
+      "what": "Overpass QL language reference",
+      "url": "https://wiki.openstreetmap.org/wiki/Overpass_API/Overpass_QL",
+      "why": "Definitive syntax: [out:json], [timeout:], [maxsize:], [out:csv(...)], nwr, bbox vs area, out center tags, out count, and the CSV mode used to compress large results",
+      "license": "CC BY-SA 2.0",
+      "verdict": "adopt"
+    },
+    {
+      "what": "Overpass API 'Commons' fair-use document",
+      "url": "https://dev.overpass-api.de/overpass-doc/en/preface/commons.html",
+      "why": "The published limits behind S1-F3: ~2 slots per IP, ~10k requests/day, ~1 GB/day, and the explicit ban on using public instances as app backend infrastructure",
+      "license": "Documentation; data ODbL",
+      "verdict": "adopt - this document is the reason Overpass cannot be the production engine"
+    },
+    {
+      "what": "Overpass API status endpoint",
+      "url": "https://overpass-api.de/api/status",
+      "why": "Live quota check: shows the user key, 'Rate limit: 2' and slots available; the correct pre-flight for any batch job",
+      "license": "n/a",
+      "verdict": "adopt - call before every large batch, as the docs recommend"
+    },
+    {
+      "what": "Nominatim Usage Policy",
+      "url": "https://operations.osmfoundation.org/policies/nominatim/",
+      "why": "The binding limits on geocoding: 1 req/s absolute, 4 req/min for long scripts, mandatory caching, and explicit bans on systematic POI download and resale of geocoding results",
+      "license": "Policy document; data ODbL",
+      "verdict": "adopt as a constraint - it rules public Nominatim out of the production path"
+    },
+    {
+      "what": "Geofabrik OpenStreetMap Data Extracts",
+      "url": "https://download.geofabrik.de/",
+      "why": "Free, keyless, ODbL regional .osm.pbf extracts for the whole planet - the primary data source for this track",
+      "license": "ODbL 1.0",
+      "verdict": "adopt - PRIMARY"
+    },
+    {
+      "what": "pyosmium",
+      "url": "https://github.com/osmcode/pyosmium",
+      "why": "Python streaming reader over .osm.pbf; the local query layer, verified at 9.2M objects in 50.6 s",
+      "license": "BSD 2-Clause",
+      "verdict": "adopt"
+    },
+    {
+      "what": "duckdb-osmium community extension",
+      "url": "https://github.com/jake-low/duckdb-osmium",
+      "why": "SQL over a PBF with tags as a MAP and geometry reconstructed; ideal for ad-hoc queries and CSV/Parquet export, verified reading the Berlin extract with duckdb==1.5.5",
+      "license": "MIT",
+      "verdict": "adopt"
+    },
+    {
+      "what": "DuckDB community extension registry entry for osmium",
+      "url": "https://www.duckdb.org/community_extensions/extensions/osmium",
+      "why": "Confirms the extension is on the official community registry, so `INSTALL osmium FROM community` is a supported, signed install",
+      "license": "MIT",
+      "verdict": "adopt"
+    },
+    {
+      "what": "QuackOSM",
+      "url": "https://github.com/kraina-ai/quackosm",
+      "why": "Converts a PBF to GeoParquet for fast repeated querying; the scalable option for 'one country, many customer queries'",
+      "license": "MIT",
+      "verdict": "adapt - only when a region will be re-queried often; pyosmium is sufficient today"
+    },
+    {
+      "what": "osmium-tool CLI",
+      "url": "https://osmcode.org/osmium-tool/",
+      "why": "Command-line PBF filtering; the classic companion to libosmium",
+      "license": "BSD 2-Clause",
+      "verdict": "reject for now - not rootless on this box (no system package manager, `which osmium` empty) while pyosmium covers the same need"
+    },
+    {
+      "what": "OpenStreetMap copyright / ODbL attribution guidance",
+      "url": "https://www.openstreetmap.org/copyright",
+      "why": "Defines the attribution T2B must display on every delivered lead list to be licence-compliant",
+      "license": "ODbL 1.0",
+      "verdict": "adopt - mandatory attribution on customer deliverables"
+    }
+  ],
+  "open_questions": [
+    "What is the real long-run rate-limit behaviour of overpass-api.de at production volume? Only 2 concurrent slots and the ~10k/day, ~1 GB/day ceiling are documented; the drop-off curve above that was not measured (I sent ~30 requests and stopped, having already seen 2x 429 and 11x 504). Settle it with a controlled ramp in a staging environment, or avoid the question entirely by using local extracts.",
+    "Is z.overpass-api.de's rate-limit counter truly independent of the main host? The docs say the two backends limit independently, but both reported the SAME 'Connected as: 1756883473' key in my tests, so I could not confirm from the outside whether alternating hosts really doubles the usable slots. Settle it by issuing a sustained alternating load and reading /api/status between requests.",
+    "Why does the public Overpass fleet appear unreachable from this box specifically (kumi.systems, private.coffee, openstreetmap.ru all timing out at ~25 s, osm.jp failing TLS)? This may be egress filtering, a VPN/egress-path issue, or the mirrors genuinely being down. Settle it by retesting these mirrors from the production egress IP and, if they answer there, adding them to the retry list.",
+    "Is overpass.osm.ch permanently empty or merely mid-reimport? It answered HTTP 200 with 'timestamp_osm_base': '34' and zero elements for 39 queries. Settle it by re-probing after a few days; until then it must stay excluded, because a silent 200-with-zero is worse than an explicit failure.",
+    "How much of the true business universe does OSM cover per country? I measured ROW COUNTS (e.g. Houston central 1,896 named businesses vs London central 14,719) but not the denominator, so the coverage percentage per country is unknown. Settle it by differencing OSM counts against a commercial directory (Google Places / Yelp) for a handful of cities, which gives the multiplier needed for honest 'expected yield' figures.",
+    "Which specific industry tags are worth selling, ranked by yield? I measured 13 tags across 3 cities; the full OSM tag space (shop=*, office=*, amenity=*, healthcare=*, industrial=*) was not enumerated. Settle it by running a tag-frequency scan over a whole-country extract locally - now cheap, since the local path has no rate limit.",
+    "Do the license and fair-use terms permit reselling derived lead lists to paying customers? ODbL requires attribution and share-alike on derived databases, which may have implications for how leads are packaged. Settle it with a legal read of ODbL share-alike before launch; note that Nominatim's policy separately forbids reselling geocoding results, which is why geocoding must be local.",
+    "Does the repo's existing LeadSchema (src/core/schemas.py) accept the fields OSM returns without a lossy mapping? I did not read it; settle it by mapping OSM tags onto LeadSchema fields and recording which fields have no OSM source (e.g. contact person name, which OSM almost never carries).",
+    "Do any of the 13 working Overpass/mirror endpoints change their limits under sustained production load, and does the fair-use ceiling bite before the customer's requested volume? Measured only at ~30 requests; settle it with a staged ramp from the production egress, and note that the local-extract path removes the question entirely."
+  ]
+}

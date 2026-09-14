@@ -1,0 +1,618 @@
+{
+  "track": "S9",
+  "agent": "legal-dp",
+  "summary": "Scraping genuinely public business data is lawful in the US (hiQ v. LinkedIn, 31 F.4th 1180; Van Buren; Meta v. Bright Data, dismissed) but ToS and EU database law can still end an account or a business, and the real landmine is not scraping at all: it is that a named person's work email, title, mobile and profile are 'personal data' under GDPR/UK GDPR and, since 1 Jan 2023, under CCPA/CPRA now that the B2B exemption has expired. A defensible product therefore sells COMPANY records and generic business contacts, and treats named-person contacts as regulated personal data with a legitimate-interest basis, Article 14 notice, a reachable data-subject-rights channel and a suppression list that filters every future export. The code cannot do any of that today: no provenance field, no personal-data classification, the opt-out ledger is phone-only (state_store.py:927), the CCPA deletion path never writes a suppression row (api/consent.py:164), and the only export action is a no-op stub (api/leads.py:247). The fix is small and mechanical: one migration, one suppression table fed from the existing optout_ledger, one fail-closed export gate, and honest website copy.",
+  "findings": [
+    {
+      "id": "S9-F1",
+      "title": "Personal data vs company record is modelled nowhere in the pipeline",
+      "symptom": "A company lead (company name + address + generic info@) and a named-human lead (first/last name + work email + mobile) are stored, scored, priced and exported identically. Neither the product nor the buyer can tell which one is regulated personal data.",
+      "root_cause": "validator.py:4 LeadSchema REQUIRES first_name, last_name, phone_number on every record and allows email; lead_sourcing.py:15 sanitize_lead passes any dict through with no classification; state_store.py:832 stores lead_data as an opaque JSON blob with no personal_data / jurisdiction / lawful_basis column. No is_personal_data() exists in the repo.",
+      "evidence": [
+        "validator.py:4-11 - LeadSchema requires first_name, last_name, company, company_domain, phone_number; email optional",
+        "state_store.py:831-843 - CREATE TABLE lead has no personal_data, source_url, lawful_basis or jurisdiction column",
+        "grep -rn 'personal_data|is_personal|lawful_basis' *.py src/ api/ -> no matches outside .venv"
+      ],
+      "confidence": "high",
+      "impact": "The single most important legal distinction in the product is unrepresentable. Every GDPR/ePrivacy/CCPA duty below flows from it, and the product cannot report which records trigger them. Selling a named person's mobile into the EU without a lawful basis is the exact fact pattern regulators fine."
+    },
+    {
+      "id": "S9-F2",
+      "title": "Suppression is phone-only, so an email / name / domain request cannot be honoured",
+      "symptom": "A data subject who emails 'remove jane.doe@acme.com' cannot be suppressed. Only a phone number or a lead_id works. The same human is re-scraped next month and re-sold.",
+      "root_cause": "state_store.py:926-936 optout_ledger schema is (ledger_id, phone, action, ts, evidence, actor_ip) with the index on phone only; state_store.py:710 is_opted_out(phone) matches optout_ledger.phone or lead.optout_at. There is no identifier_type column and no email/name/domain key.",
+      "evidence": [
+        "state_store.py:926-936 - optout_ledger columns: ledger_id, phone, action, ts, evidence, actor_ip",
+        "state_store.py:710-726 - is_opted_out() only queries WHERE phone = ?",
+        "measured on this box: PRAGMA table_info(optout_ledger) -> ['ledger_id','phone','action','ts','evidence','actor_ip']; SELECT COUNT(*) -> 11 rows; sqlite 3.45.1"
+      ],
+      "confidence": "high",
+      "impact": "GDPR Art. 21 objection, Art. 17 erasure and CCPA/Delete-Act deletion are unenforceable for the identifiers the product actually sells (work email is the flagship field). Direct fine and churn risk; root cause of S9-F3."
+    },
+    {
+      "id": "S9-F3",
+      "title": "The export action checks no suppression at all - it is a stub",
+      "symptom": "POST /leads/<id>/action {action:'export'} returns {'success': true, 'action':'exported'} with no file produced, no opt-out check and no audit row. When a real exporter is wired, the gate will not exist unless added deliberately.",
+      "root_cause": "api/leads.py:247-248 - the 'export' branch is a bare jsonify success. No export function exists anywhere; record_optout (state_store.py:688) is never called on this path.",
+      "evidence": [
+        "api/leads.py:247-248 - elif action == 'export': return jsonify({'success': True, 'action': 'exported', 'lead_id': lead_id}), 200",
+        "grep -rn 'def export|to_csv|send_file|Content-Disposition' --include=*.py . (excl .venv) -> no matches",
+        "state_store.py:688-707 - record_optout exists, but no export path calls is_opted_out()"
+      ],
+      "confidence": "high",
+      "impact": "Zero enforcement point today. California Delete-Act/DROP rules (processing obligations from 1 Aug 2026) and GDPR Art. 21 require every export to be filtered. Building the exporter without a fail-closed gate makes non-compliance structural rather than accidental."
+    },
+    {
+      "id": "S9-F4",
+      "title": "The CCPA deletion endpoint redacts but never suppresses, so the person can be re-collected",
+      "symptom": "DELETE /privacy/<phone> blanks $.phone/$.email/$.name on ONE lead scoped to the caller's tenant and returns 'compliance_ledger_retained': true. Nothing stops the next scrape re-adding the same human, and other tenants' copies are untouched.",
+      "root_cause": "api/consent.py:164-205 delete_privacy_data updates lead via json_set and deletes user_state, but never INSERTs into optout_ledger and creates no suppression key. It is tenant-scoped by design (api/consent.py:171-176), so it cannot act as a company-wide suppression.",
+      "evidence": [
+        "api/consent.py:182-190 - only UPDATE lead ... WHERE lead_id = ? AND tenant_id = ?; no optout_ledger write",
+        "api/consent.py:124,165 - both /privacy/<phone> routes carry @auth_required, so a member of the public cannot reach them",
+        "state_store.py:688-707 - record_optout is the only writer of optout_ledger and is wired to SMS/Telegram STOP (app.py:175,345,456), not to privacy deletion"
+      ],
+      "confidence": "high",
+      "impact": "A deletion request is honoured on one row and forgotten globally - precisely the failure the California Delete Act's suppression-list rule (and GDPR Art. 17) exists to catch - while returning a misleading success flag."
+    },
+    {
+      "id": "S9-F5",
+      "title": "No provenance on any lead: the Art. 14(2)(f) 'source of the data' question is unanswerable",
+      "symptom": "For any lead the product cannot say where it came from, when it was collected, or under what licence/terms. A data subject asking 'where did you get my details?' or a customer doing due diligence gets nothing.",
+      "root_cause": "No source/collected_at/licence column on lead (state_store.py:831-843), no data_source registry table, and sanitize_lead (lead_sourcing.py:15) keeps only keys already present in the input dict.",
+      "evidence": [
+        "state_store.py:831-843 - lead table has no source, source_url, collected_at or license field",
+        "lead_sourcing.py:36-47 - read_csv_with_bom_handling reads a local CSV and drops any provenance the CSV did not carry",
+        "EDPB Guidelines 03/2026 on web scraping (adopted 7 Jul 2026; consultation 8 Jul-30 Oct 2026) require the fullest practicable disclosure of sources, ideally a searchable list of domain names/URLs with collection dates: https://www.edpb.europa.eu/system/files/2026-07/edpb_guidelines_2020603_webscraping_v1_en_0.pdf"
+      ],
+      "confidence": "high",
+      "impact": "Blocks the trust page, the DPA schedule, answering a DSR and proving the legitimate-interest necessity/balancing test. Provenance is also the only defence if a source is later found to be prohibited."
+    },
+    {
+      "id": "S9-F6",
+      "title": "No public data-subject-rights intake - the only privacy route is behind a customer login",
+      "symptom": "There is no public way for a member of the public to request access, objection or erasure. The only privacy endpoints (api/consent.py:123 GET, :164 DELETE) sit behind @auth_required and a tenant scope, so a data subject must be an authenticated contractor to exercise a GDPR right.",
+      "root_cause": "api/consent.py:124,165 - both /privacy/<phone> routes carry @auth_required; the DSR is modelled as a customer feature, not a data-subject right. There is no POST /privacy/rights and no published notice anywhere.",
+      "evidence": [
+        "api/consent.py:124 - @auth_required on get_privacy_record",
+        "api/consent.py:165 - @auth_required on delete_privacy_data",
+        "grep -rln 'Privacy Policy|privacy policy|GDPR|CCPA' --include=*.py --include=*.md . (excl .venv) -> only tests/test_tcpa_compliance.py, api/consent.py, MASTER_PLAN.md"
+      ],
+      "confidence": "high",
+      "impact": "GDPR Arts. 12-22 and CCPA rights are exercisable only through a route the data subject cannot reach. Regulators treat an unreachable rights channel as a transparency failure independent of the underlying processing."
+    },
+    {
+      "id": "S9-F7",
+      "title": "No source allow-list / robots.txt / ToS gate in the acquisition layer",
+      "symptom": "Nothing in code distinguishes an open government dataset from LinkedIn, a login-walled portal, or a site whose terms forbid scraping. Any future scraper can be pointed anywhere.",
+      "root_cause": "lead_sourcing.py reads CSVs and has no network code, so there is nowhere a source is vetted; no policy module defines safe/grey/refuse sources. The claimed GIS/permit sourcing layer does not exist (SCRAPING_CONTEXT.md:79-82).",
+      "evidence": [
+        "lead_sourcing.py:36-47 - the only input is a local CSV file path",
+        "ls src/core -> schemas.py, pipeline.py, sequences.py; ls verticals -> base.py, roofing.py, solar.py, hvac.py; no source registry or policy module",
+        "SCRAPING_CONTEXT.md:79-82 - 'property/parcel/permit ... that code does not exist'"
+      ],
+      "confidence": "high",
+      "impact": "The highest-probability way this product gets banned is a builder wiring a ToS-prohibited source because nothing said not to. A written allow-list plus a code check is the cheapest insurance in the plan."
+    },
+    {
+      "id": "S9-F8",
+      "title": "GDPR Art. 14 notice, DPA and processor terms are entirely absent",
+      "symptom": "If the product holds EU/UK personal data it must give notice within one month of collection, and to sell to an EU customer it must be able to act as a processor under a DPA. Neither exists.",
+      "root_cause": "No privacy notice, no Art. 14 public source page, no DPA, no sub-processor list, no EU representative. The only compliance artefact is the 10DLC/TCPA SMS consent flow (api/consent.py:36), a different regime that does not cover scraped B2B personal data.",
+      "evidence": [
+        "api/consent.py:36-120 - TCPA/10DLC web-consent capture, scoped to SMS, not scraped contact data",
+        "no file in the repo matches a privacy notice or DPA (find/grep)",
+        "GDPR Art. 14(3): notice at the latest within one month, or at first communication/disclosure, whichever is sooner"
+      ],
+      "confidence": "high",
+      "impact": "Selling into the EU/UK without Art. 14 notice is an independent violation even where legitimate interest is otherwise sound (Poland UODO fined a scraper for exactly this). EU customers will also refuse to sign without a DPA."
+    }
+  ],
+  "options": [
+    {
+      "id": "S9-O1",
+      "name": "Open government / public-sector registry data (CC0, PDDL, OGL v3, DL-DE-Zero)",
+      "url": "https://digital-strategy.ec.europa.eu/en/policies/open-data ; https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/",
+      "license": "CC0 1.0 / PDDL 1.0 / DL-DE-Zero-2.0 (no conditions); UK OGL v3.0 (attribution); EU Open Data Directive (EU) 2019/1024 obliges commercial and non-commercial reuse",
+      "maintained": "Standing services: UK Companies House, FR Sirene/RNE, NO Brreg, CZ ARES, IE CRO, SEC EDGAR (US), GLEIF LEI",
+      "what_it_gives": "Legal entity name, registry number, registered address, status, incorporation date, SIC/NACE activity, officers/directors (names = personal data); licensing boards give holder + licence number + status",
+      "coverage": "Broad country coverage for company records; field depth varies and US data is fragmented across 50+ state registries with differing terms",
+      "cost": {
+        "free_tier": "free at source",
+        "paid": "some registries charge for bulk/API (FR RNE, some US states)",
+        "key_required": false
+      },
+      "install": "No install; HTTP GET to official portals/APIs. requests/httpx already in .venv; no root needed",
+      "rate_limits": "Documented per registry, usually fair-use with an API key; verify per source",
+      "legal": "Cleanest tier. Company records are not personal data; officer/director names and sole-trader records ARE. Fetch via official APIs, honour each licence (OGL attribution), record provenance. Note OpenCorporates is ODbL with a commercial-use gate on its own API - its free tier is public-benefit only, so it is not a free commercial source.",
+      "verdict": "adopt - legal backbone of the product; sell registry-verified company records and keep named-person enrichment separate and flagged",
+      "integration": "New data_source registry table plus a source adapter emitting a LeadSchema-shaped dict with source_url/collected_at/license; feeds lead_sourcing.py:62 validate_leads"
+    },
+    {
+      "id": "S9-O2",
+      "name": "OpenStreetMap / Overpass API business POIs",
+      "url": "https://overpass-api.de/ ; https://www.openstreetmap.org/copyright",
+      "license": "ODbL 1.0 - attribution AND share-alike on derivative databases",
+      "maintained": "Active community infrastructure; usage policy enforced",
+      "what_it_gives": "Business name, category (shop/office/amenity), address, sometimes phone, website, opening_hours",
+      "coverage": "Global POI coverage, strong in Europe/urban, weak contact-field completeness",
+      "cost": {
+        "free_tier": "free",
+        "paid": "none",
+        "key_required": false
+      },
+      "install": "requests/httpx already present; no root",
+      "rate_limits": "Overpass usage policy: small non-parallel queries; heavy bulk extraction discouraged (use planet dumps)",
+      "legal": "Open data, but ODbL share-alike is a real product constraint: if the lead database is a derivative of OSM, ODbL may require licensing that derivative under ODbL. Mixing OSM into a proprietary paid export is a licensing decision, not a scraping one. Phone/website fields can be personal data when the POI is a sole trader.",
+      "verdict": "adapt - use for company-level POIs/geocoding; keep OSM-derived data separable so share-alike is containable; disclose attribution",
+      "integration": "Source adapter beside S9-O1; store license='ODbL-1.0' per record so exports can carry attribution"
+    },
+    {
+      "id": "S9-O3",
+      "name": "Contracted enrichment vendors (Findymail already wired)",
+      "url": "https://api.findymail.com",
+      "license": "Vendor contract; licence flows to you",
+      "maintained": "Existing integration (lead_enrichment.py)",
+      "what_it_gives": "Name + domain -> work email; enriches an existing person",
+      "coverage": "Vendor-dependent",
+      "cost": {
+        "free_tier": "small trial",
+        "paid": "per-lookup credit",
+        "key_required": true
+      },
+      "install": "Already wired",
+      "rate_limits": "Vendor terms",
+      "legal": "Safest route to named-person email because you hold a contract and can demand the vendor's lawful basis and DPA. Does not remove your own duties: you remain a controller for the result, still need Art. 14 notice and suppression, and should require the vendor to warrant its sourcing and propagate suppression signals.",
+      "verdict": "adapt - keep, but add a vendor due-diligence gate (DPA, sourcing warranty, suppression propagation) before using the key on EU/UK/CA subjects",
+      "integration": "lead_enrichment.py already calls it; insert personal-data classification before enrichment so only permitted records are enriched"
+    },
+    {
+      "id": "S9-O4",
+      "name": "General web scraping of public business directories (Google Maps, Yelp, Yellow Pages), logged-out only",
+      "url": "https://blog.ericgoldman.org/archives/2024/01/game-on-bright-data-scores-major-victory-in-web-scraping-dispute-with-meta-guest-blog-post.htm ; https://bdkadvokati.com/boligportal-v-redata-danish-court-finds-data-scraping-infringes-database-rights",
+      "license": "The site's ToS governs; data is not licensed to you",
+      "maintained": "n/a",
+      "what_it_gives": "Business name, address, hours, category, review count; sometimes phone/website",
+      "coverage": "Excellent breadth, but contact fields are exactly where personal data appears (named professionals)",
+      "cost": {
+        "free_tier": "free at network level",
+        "paid": "proxy/unblocking cost",
+        "key_required": false
+      },
+      "install": "scrapling/playwright NOT installed (SCRAPING_CONTEXT.md:74-78); venv pip install only, no root",
+      "rate_limits": "Undocumented; enforced by IP/account bans",
+      "legal": "GREY. US: scraping public data is generally not a CFAA violation (hiQ 31 F.4th 1180; Meta v. Bright Data 2024 WL 251406 dismissed 23 Jan 2024; X v. Bright Data dismissed 10 May 2024, state claims copyright-preempted), but it usually breaches site terms and gets IPs/accounts banned, and contract/trespass-to-chattels claims remain available. EU: Directive 96/9/EC database right plus the CV-Online Latvia (C-762/19) amortisation test can make systematic extraction unlawful even of freely accessible data; the 2025 BoligPortal (DK) and Versailles SeLoger (FR) rulings applied it to aggregators. Named professionals = personal data -> Art. 14.",
+      "verdict": "grey - adopt only for logged-out public directory pages of a source that permits it; never behind a login, never circumventing CAPTCHA/anti-bot, never the sole source. Put it behind the source allow-list.",
+      "integration": "Future acquisition adapter; must call is_source_allowed() (control C7) before fetching"
+    },
+    {
+      "id": "S9-O5",
+      "name": "LinkedIn and similar actively-enforced platforms",
+      "url": "https://www.linkedin.com/legal/user-agreement",
+      "license": "No licence; ToS prohibits scraping",
+      "maintained": "n/a",
+      "what_it_gives": "n/a",
+      "coverage": "n/a",
+      "cost": {
+        "free_tier": "n/a",
+        "paid": "n/a",
+        "key_required": false
+      },
+      "install": "n/a",
+      "rate_limits": "n/a",
+      "legal": "DO NOT TOUCH. hiQ's Dec 2022 consent judgment barred it from scraping LinkedIn, creating fake accounts, building a commercial service from LinkedIn data, selling scraping software, and ordered deletion of profile data ($500k). LinkedIn enforces technically and legally and can outspend a small operator.",
+      "verdict": "reject - risk/reward indefensible for a cheap SaaS; one cease-and-desist ends the lane",
+      "integration": "Blocked at the source allow-list (C7)"
+    }
+  ],
+  "safe_sources": [
+    {
+      "category": "Open government / public-sector registries",
+      "examples": [
+        "UK Companies House (OGL v3.0)",
+        "FR Sirene/RNE",
+        "NO Brreg",
+        "CZ ARES",
+        "IE CRO",
+        "SEC EDGAR (US public domain)",
+        "GLEIF LEI (CC0)",
+        "EU Open Data Directive 2019/1024 datasets"
+      ],
+      "why_safe": "Licensed for commercial reuse, first-party and official; a legal-entity record is not personal data.",
+      "caveat": "Officer/director names, beneficial owners and sole-trader records ARE personal data and must be classified and handled as such.",
+      "url": "https://digital-strategy.ec.europa.eu/en/policies/open-data"
+    },
+    {
+      "category": "Government licensing and professional registers",
+      "examples": [
+        "US state contractor licensing boards",
+        "professional chambers (architects, electricians)",
+        "business permit registers"
+      ],
+      "why_safe": "Public record by statute and published for reuse; licence holder + number + status is business data.",
+      "caveat": "A sole trader is a natural person; a licence holder's name/address can be personal data. US state terms vary - check each register.",
+      "url": "https://www.usa.gov/state-consumer"
+    },
+    {
+      "category": "Open datasets under no-condition licences",
+      "examples": [
+        "CC0 1.0 datasets",
+        "PDDL 1.0",
+        "DL-DE-Zero-2.0 (Germany)",
+        "US federal open data (CC0 default)"
+      ],
+      "why_safe": "Waive all conditions; commercial use expressly permitted with no attribution duty.",
+      "caveat": "Confirm the dataset's own terms; a CC0 label on an aggregator page does not override the upstream source's licence.",
+      "url": "https://creativecommons.org/publicdomain/zero/1.0/"
+    },
+    {
+      "category": "Open attribution licences",
+      "examples": [
+        "UK Open Government Licence v3.0",
+        "CC BY 4.0"
+      ],
+      "why_safe": "Commercial use expressly permitted; the only duty is attribution.",
+      "caveat": "Render the required attribution in the product and in every export.",
+      "url": "https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/"
+    },
+    {
+      "category": "Contracted enrichment vendors",
+      "examples": [
+        "Findymail (already integrated)",
+        "any vendor that signs a DPA and warrants its sourcing"
+      ],
+      "why_safe": "You hold a contract, can demand the lawful basis, and can require suppression propagation.",
+      "caveat": "Does not transfer your controller duties; named-person output is still regulated personal data.",
+      "url": "https://api.findymail.com"
+    },
+    {
+      "category": "First-party data",
+      "examples": [
+        "The customer's own CSV records (already supported at lead_sourcing.py:36)"
+      ],
+      "why_safe": "The customer has a direct relationship and its own basis; you are a processor at most.",
+      "caveat": "Still need a DPA and a suppression pass before any cross-tenant reuse; do not blend tenants' first-party data.",
+      "url": "https://www.edpb.europa.eu/"
+    }
+  ],
+  "grey_sources": [
+    {
+      "category": "Public business directories scraped logged-out",
+      "examples": [
+        "Google Maps listings",
+        "Yelp",
+        "Yellow Pages",
+        "industry directories"
+      ],
+      "status": "Legal to collect in the US per hiQ / Meta v. Bright Data, but a ToS breach that gets IPs/accounts banned; EU database right and CV-Online Latvia amortisation test may make systematic extraction unlawful; named staff in results are personal data.",
+      "required_mitigations": [
+        "logged-out only, never a login wall",
+        "no CAPTCHA/anti-bot circumvention",
+        "respect robots.txt and any machine-readable rights reservation",
+        "rate-limit and identify honestly",
+        "record source_url + collected_at",
+        "classify any named person as personal data",
+        "do not make it the only source"
+      ],
+      "verdict": "permitted behind the source allow-list and the export suppression gate, never as the flagship source"
+    },
+    {
+      "category": "OSM-derived data in a paid proprietary export",
+      "examples": [
+        "Overpass pulls",
+        "planet extracts"
+      ],
+      "status": "Genuinely open, but ODbL 1.0 is share-alike: a derivative database may have to be licensed ODbL, which is incompatible with an all-rights-reserved paid export if the OSM data is not kept separate.",
+      "required_mitigations": [
+        "keep OSM-derived records separable and attributed",
+        "decide the share-alike posture before reselling",
+        "treat POI phone/website fields of sole traders as personal data"
+      ],
+      "verdict": "conditional - usable for company-level POI/geocoding if the derivative-database question is answered"
+    },
+    {
+      "category": "Data brokers / purchased lead lists",
+      "examples": [
+        "bulk B2B contact databases",
+        "scraped-and-resold datasets"
+      ],
+      "status": "Whether this is safe depends entirely on the seller's provenance, which you usually cannot verify. FTC Section 5 enforcement against data brokers (X-Mode/Outlogic, InMarket, Mobilewalla, Gravy/Venntel, Kochava) shows liability follows the data downstream to the buyer.",
+      "required_mitigations": [
+        "contractual sourcing warranty + audit right",
+        "DPA with suppression propagation",
+        "provenance on every row",
+        "no sensitive-category data"
+      ],
+      "verdict": "only with vendor due diligence; otherwise treat as refuse"
+    }
+  ],
+  "refuse_verticals": [
+    {
+      "vertical": "Healthcare providers treated as patient-data holders (HIPAA)",
+      "refuse_or_gate": "REFUSE any PHI, patient list, diagnosis, treatment, appointment or 'patients of X' target. GATE the business-contact case (a clinic's front-desk business email/phone) so it is clearly a business record, never a patient record.",
+      "why": "HIPAA 45 CFR 164.508(a)(3)-(4) and 164.502(a)(5)(ii) require written authorisation for marketing and prohibit the sale of PHI without one; there are no exceptions for a lead list. Business associates inherit the same restrictions by contract.",
+      "product_rule": "vertical in {'healthcare','medical','clinic','dental','pharma','telehealth'} -> allowed only with fields limited to company name/address/generic business contact and an explicit 'no PHI' flag; any health-condition field, patient identifier or NPI+patient pairing is rejected at ingest.",
+      "sources": [
+        "https://www.law.cornell.edu/cfr/text/45/164.508",
+        "https://www.hhs.gov/hipaa/for-professionals/privacy/guidance/"
+      ]
+    },
+    {
+      "vertical": "Financial institutions / nonpublic personal financial information (GLBA)",
+      "refuse_or_gate": "REFUSE NPI (account, balance, transaction, credit, insurance underwriting data) and any list derived from it. GATE B2B contacts at banks/advisors to corporate business records.",
+      "why": "GLBA 15 U.S.C. 6809(4)(C) makes a list or grouping derived from NPI itself NPI; reuse and redisclosure are limited by 16 CFR 313.11; the Affiliate Marketing Rule (16 CFR 680) and pretexting prohibition (15 U.S.C. 6821) add traps.",
+      "product_rule": "vertical in {'finance','banking','insurance','lending','credit'} -> refuse any field in {account, balance, transaction, credit_score, income, loan, policy_number}; only corporate name/title/business contact allowed.",
+      "sources": [
+        "https://www.law.cornell.edu/uscode/text/15/6809",
+        "https://www.ftc.gov/business-guidance/privacy-security/gramm-leach-bliley-act"
+      ]
+    },
+    {
+      "vertical": "Education, schools and students (FERPA)",
+      "refuse_or_gate": "REFUSE education records and any student/family personal data. GATE institutional B2B contacts (a university's procurement office) as business records.",
+      "why": "FERPA 20 U.S.C. 1232g / 34 CFR Part 99 protects personally identifiable information from education records; only narrow 'directory information' may be disclosed and each institution defines it. K-12 student data is a hard no.",
+      "product_rule": "vertical in {'education','school','university','student'} -> reject any record whose role/data indicates a student, minor, guardian, grades, enrolment or financial aid; only staff business contacts allowed.",
+      "sources": [
+        "https://studentprivacy.ed.gov/ferpa"
+      ]
+    },
+    {
+      "vertical": "Children's data (COPPA and GDPR Art. 8)",
+      "refuse_or_gate": "REFUSE any data about or targeted at under-13s (US) or under-16s (EU where national law sets 16) and any product aimed at children's audiences.",
+      "why": "COPPA Rule (16 CFR Part 312, amended 2025) restricts collection/use/disclosure of children's personal information and requires verifiable parental consent; the FTC's 2025 amendments tightened monetisation limits. GDPR Art. 8 requires parental consent.",
+      "product_rule": "age-unknown or minor-indicating fields, or verticals {'toys','kids','school-supplies','gaming-minors'} -> refuse; never build a list of minors for any purpose.",
+      "sources": [
+        "https://www.ftc.gov/news-events/news/press-releases/2025/01/ftc-finalizes-changes-childrens-privacy-rule-limiting-companies-ability-monetize-kids-data",
+        "https://www.law.cornell.edu/cfr/text/16/part-312"
+      ]
+    },
+    {
+      "vertical": "Sensitive-category targeting of any kind (health, politics, religion, union, sexuality, location near sensitive venues)",
+      "refuse_or_gate": "REFUSE targeting or segmenting people by health condition, pregnancy, political affiliation, religion, sexual orientation, union membership, immigration status, or precise location near sensitive venues.",
+      "why": "FTC v. X-Mode/Outlogic, InMarket, Mobilewalla and Gravy/Venntel (2024) established that precise/sensitive location-derived segments are unfair without affirmative express consent, with 20-year orders and per-violation penalties. CCPA/CPRA treats such categories as sensitive personal information.",
+      "product_rule": "reject any lead query or filter that names a sensitive attribute or a sensitive venue type; maintain a deny-list of terms and venue categories.",
+      "sources": [
+        "https://www.ftc.gov/news-events/news/press-releases/2024/12/ftc-takes-action-against-gravy-analytics-venntel-unlawfully-selling-location-data-tracking-consumers"
+      ]
+    }
+  ],
+  "required_product_controls": [
+    {
+      "id": "C1",
+      "name": "Classify every lead as company-record vs personal-data",
+      "requirement": "Add a personal_data flag and a purposes list to every stored lead at ingest, using a documented rule: a record is personal data if it contains a natural person's name, personal contact, work email, mobile, job title/profile or any identifier that singles out a person; a legal-entity record (company name, registered address, generic role address) is not.",
+      "where": "validator.py LeadSchema (add Optional personal_data: bool and lawful_basis: str = ''), a new src/core/classification.py::classify_lead(dict) -> dict, called from lead_sourcing.py validate_leads (line 62) and state_store.py _ensure_tenant_tables",
+      "code_sketch": "def is_personal_data(lead): return bool(lead.get('first_name') or lead.get('last_name') or lead.get('email') or lead.get('mobile') or lead.get('linkedin_url'))",
+      "verify": "pytest tests/test_legal_controls.py::test_company_record_not_personal and ::test_named_contact_is_personal - the company fixture (company + info@ + registry number) must return False, the named fixture must return True"
+    },
+    {
+      "id": "C2",
+      "name": "Store provenance and lawful-basis metadata on every lead",
+      "requirement": "Every lead carries source_id, source_url, collected_at, license and (for personal data) lawful_basis. Create a data_source registry table of vetted sources with licence + terms + whether personal data is permitted.",
+      "where": "state_store.py _ensure_tenant_tables (new cols on lead: source_id TEXT, source_url TEXT, collected_at TEXT, license TEXT, lawful_basis TEXT) and a new data_source table; sanitize_lead (lead_sourcing.py:15) must not silently drop these keys",
+      "verify": "sqlite3 user_state.db 'PRAGMA table_info(lead)' shows the five columns; pytest tests/test_legal_controls.py::test_lead_requires_provenance fails when source_id is absent"
+    },
+    {
+      "id": "C3",
+      "name": "Canonical suppression table populated from the existing optout_ledger",
+      "requirement": "Create a suppression table as the single export-time lookup: identifier PK (normalised phone E.164 | lowercased email | lowercased name+domain | lead_id), identifier_type, reason, first_seen, source, evidence, request_id. It is fed by record_optout and by any DSR, and backfilled from optout_ledger and lead.optout_at. Reuse optout_ledger as the append-only audit log; do not invent a parallel opt-out mechanism.",
+      "where": "state_store.py - extend record_optout (line 688) to call _upsert_suppression, add is_suppressed(lead_dict) -> bool and add_suppression(); migrate_state.py new Migration v9 (current max is v8, migrate_state.py:336-356)",
+      "code_sketch": "CREATE TABLE IF NOT EXISTS suppression (identifier TEXT PRIMARY KEY, identifier_type TEXT NOT NULL, reason TEXT NOT NULL, first_seen TEXT NOT NULL, source TEXT, evidence TEXT, request_id TEXT); CREATE INDEX idx_suppression_type ON suppression(identifier_type); INSERT OR IGNORE INTO suppression SELECT lower(phone),'phone',action,ts,'optout_ledger',evidence,NULL FROM optout_ledger;",
+      "verify": "python -c 'from state_store import _get_conn; print([r[1] for r in _get_conn().execute(\"PRAGMA table_info(suppression)\")])' shows the columns; SELECT COUNT(*) FROM suppression equals COUNT(DISTINCT phone) FROM optout_ledger"
+    },
+    {
+      "id": "C4",
+      "name": "Suppress any identifier, not only a phone",
+      "requirement": "record_optout and DSR must accept identifier_type in {phone,email,name_domain,lead_id,domain} and normalise before writing (E.164 for phone via the already-vendored phonenumbers, lowercase/trim for email and domain). is_opted_out(phone) stays for backwards compatibility and delegates to is_suppressed.",
+      "where": "state_store.py:688-726 (record_optout, is_opted_out, new add_suppression/is_suppressed); api/consent.py delete_privacy_data (line 164) must call add_suppression for the deleted phone AND email",
+      "verify": "python -c 'from state_store import add_suppression,is_suppressed; add_suppression(\"Jane.Doe@Acme.com\",\"email\",\"dsr\"); print(is_suppressed({\"email\":\"jane.doe@acme.com\"}))' prints True"
+    },
+    {
+      "id": "C5",
+      "name": "Fail-closed suppression gate on the export path",
+      "requirement": "No export may emit a lead that matches suppression on any identifier. The gate filters and, by default, refuses to run if the suppression lookup errors (fail closed). It logs to audit_log how many rows were withheld. Replace the export stub.",
+      "where": "api/leads.py:247-248 (the 'export' no-op) -> call src/core/exporter.py::export_leads(leads, fmt) which begins with filter_suppressed(leads); add a standalone export endpoint used by the CSV/PDF/Markdown/JSON delivery described in SCRAPING_CONTEXT.md",
+      "code_sketch": "def filter_suppressed(leads): ids=[(l['phone'],'phone'),(l['email'],'email'),(l.get('domain'),'domain')]; rows=conn.execute('SELECT identifier,identifier_type FROM suppression'); blocked={...}; return [l for l in leads if not blocked(l)]",
+      "verify": "pytest tests/test_legal_controls.py::test_export_drops_suppressed_lead - add a lead, add_suppression on its email, call export_leads, assert the lead is absent and audit_log records withheld=1"
+    },
+    {
+      "id": "C6",
+      "name": "Public data-subject-rights intake (no login)",
+      "requirement": "Add an unauthenticated, rate-limited POST /privacy/rights accepting email or phone plus request type (access | object | erase | correct), returning a request_id; erase/object write to suppression. Keep the authenticated tenant-scoped /privacy/<phone> routes for customers.",
+      "where": "api/consent.py (new route next to api/consent.py:35), reuse the existing TokenBucketRateLimiter pattern (_get_limiter at api/consent.py:28)",
+      "verify": "curl -s -X POST localhost:<port>/privacy/rights -H 'Content-Type: application/json' -d '{\"identifier\":\"jane.doe@acme.com\",\"type\":\"erase\"}' returns 200 with request_id; a following export omits that lead"
+    },
+    {
+      "id": "C7",
+      "name": "Source allow-list checked before any fetch",
+      "requirement": "A src/core/sources_policy.py defines safe/grey/refuse domains and a function is_source_allowed(url) -> (bool, reason). The acquisition layer must call it before any network request; refuse-list entries (LinkedIn, login-walled platforms, breach data) hard-stop. Respect robots.txt and any machine-readable rights reservation.",
+      "where": "new src/core/sources_policy.py; called from the future acquisition adapter and enforced in CI by a test; the policy data is the safe_sources/grey_sources lists in this report",
+      "verify": "pytest tests/test_legal_controls.py::test_linkedin_refused and ::test_gov_registry_allowed; python -c 'from src.core.sources_policy import is_source_allowed; print(is_source_allowed(\"https://www.linkedin.com/in/x\")[0])' prints False"
+    },
+    {
+      "id": "C8",
+      "name": "Vertical gating against HIPAA/GLBA/FERPA/COPPA and sensitive categories",
+      "requirement": "check_vertical_allowed(vertical, fields) returns allow | gate | refuse using the refuse_verticals map. Refuse any health/student/minor record and any sensitive-category segment; gate the business-contact case.",
+      "where": "verticals/base.py VerticalConfig (add vertical_category + is_gated) and a new src/core/verticals_policy.py used by ai_filter.py before filtering and by the export path",
+      "verify": "pytest tests/test_legal_controls.py::test_patient_record_refused and ::test_clinic_business_contact_allowed"
+    },
+    {
+      "id": "C9",
+      "name": "Retention and export audit",
+      "requirement": "Each data_source carries retention_days; a purge job (existing maintenance thread at state_store.py:430) deletes or de-identifies expired personal-data leads. Every export writes an audit_log row with tenant, count, formats and withheld count.",
+      "where": "state_store.py:430-435 checkpoint thread and audit_log (state_store.py:876-885); scripts/t2b_purge.sh already exists",
+      "verify": "pytest tests/test_legal_controls.py::test_export_writes_audit_row; SELECT action FROM audit_log WHERE action='export' returns a row after an export"
+    },
+    {
+      "id": "C10",
+      "name": "Art. 14 notice, trust page, DPA and sub-processor list",
+      "requirement": "Publish the compliance page copy (below) with the current source list and collection dates, a working rights route, a DPA available on request, and a sub-processor list. For EU/UK personal data, either provide notice within one month or document the Art. 14(5)(b) disproportionate-effort assessment and still publish the notice.",
+      "where": "new frontend page + a GET /privacy/sources JSON endpoint generated from the data_source table (C2)",
+      "verify": "curl -s localhost:<port>/privacy/sources returns the source list; the rendered page contains the rights URL from the compliance copy"
+    },
+    {
+      "id": "C11",
+      "name": "Evidence-backed claims only",
+      "requirement": "No 'verified', 'consented', 'GDPR-compliant' or 'opt-in' claim in UI or marketing unless a stored field proves it per record. A claim renderer must read the field that backs it (e.g. licence/source for 'registry-sourced').",
+      "where": "frontend lead card + any marketing copy; audit api/leads.py format_lead_payload (line 43) which currently defaults company to 'Verified Commercial Entity' (api/leads.py:82) with no evidence",
+      "verify": "pytest tests/test_legal_controls.py::test_no_verified_claim_without_source - a lead with source_id NULL must not render the 'verified' string"
+    },
+    {
+      "id": "C12",
+      "name": "Suppression must survive deletion and re-collection",
+      "requirement": "A deletion (CCPA/GDPR) redacts the lead AND writes suppression; a later scrape that matches a suppressed identifier is dropped at ingest, not just at export, so re-collection cannot resurrect the person.",
+      "where": "api/consent.py:182-190 deletion block -> add add_suppression; lead ingest path (lead_sourcing.py) -> filter_suppressed before insert",
+      "verify": "pytest tests/test_legal_controls.py::test_deleted_person_cannot_be_reingested - delete, then ingest the same email, assert it is rejected"
+    }
+  ],
+  "compliance_page_copy": {
+    "page_title": "Data, Sources & Your Rights",
+    "url": "/trust",
+    "last_updated": "2026-09-14",
+    "body_markdown": "## What T2B does\n\nT2B provides business-to-business contact records. A customer tells us the kind of business they want to reach, and we return a list of matching business records in the format they choose. We do not contact the people on that list, and we do not send marketing on our customers' behalf.\n\n## Where the data comes from\n\nWe build records from sources we have checked for lawful commercial reuse. Today those are:\n\n- **Official company registries and public registers** - for example UK Companies House, France's Sirene/RNE, Norway's Brreg, the Czech ARES register, and US federal data from SEC EDGAR. Where a register's licence requires attribution, we credit it.\n- **Government licensing and permit registers**, used for the business name, licence number and status of a licensed business.\n- **Open datasets** published under CC0, PDDL or an equivalent no-conditions licence.\n- **OpenStreetMap**, for business locations and categories, under the Open Database Licence (ODbL 1.0), with attribution.\n- **Contracted enrichment providers**, used only to complete a work email for a person we already have, under a written contract that requires them to warrant their own lawful basis.\n\nA live list of the sources we currently use, with the date we last collected from each, is published at `/privacy/sources` and updated when it changes. We keep a record of the source and collection date for every record we hold, so we can tell you where a record came from.\n\n## What we do not do\n\n- We do not scrape anything from behind a login, and we do not work around a password wall, a CAPTCHA or a technical access control.\n- We do not use data from breaches, leaks, or paid sources that cannot show us where their data came from.\n- We do not sell personal mobile numbers, personal email addresses or home addresses.\n- We do not collect or sell health information, financial account information, education records, or information about children.\n- We do not sell information about a person's health, pregnancy, religion, political views, trade-union membership, sexual orientation, or precise movements.\n- We do not claim consent we cannot show. Where we rely on a legitimate interest rather than consent, we say so.\n\n## When a record is about a company, and when it is about a person\n\nA company's registered name, address and a general role address (for example `info@`) is business information. A named individual's work email, direct dial, mobile or job title is personal data, and we treat it as personal data wherever that person is: we handle it under data-protection law, we keep a record of why we hold it, and we honour the rights below. We do not sell personal data to customers who are not permitted to receive it.\n\n## Our lawful basis\n\nFor business contact records that identify an individual, we rely on our legitimate interest in providing business-to-business contact information, and on the equivalent lawful bases available under US state privacy laws. We balance that interest against the individual's rights, we keep only the fields needed to identify and reach a business contact, and we stop using a record the moment the person objects. Where the law requires consent, for example for marketing messages, we do not rely on this basis and we do not send those messages.\n\n## Your rights\n\nIf you are in the EU, the UK, California or another jurisdiction with privacy rights, you can ask us to:\n\n- **tell you** what we hold about you and where it came from;\n- **correct** it if it is wrong;\n- **delete** it;\n- **stop using it** - you have an absolute right to object to direct marketing, and we will suppress the record permanently.\n\nYou do not need an account, and you do not need to be our customer, to make a request. You can do it two ways:\n\n- Use the form at `/privacy/rights`; or\n- Email **privacy@t2b.example** with enough information for us to find the record (your name and the email or phone number concerned).\n\nWe respond within 30 days, and sooner where the law requires it. **A suppression stays in force until you tell us otherwise.** Once you are suppressed we remove you from future exports and reject the record if it is offered to us again by a source. We will only contact you to confirm the request, not to market to you.\n\n## If you are a customer in the EU or UK\n\nWe can act as your processor. A Data Processing Agreement is available on request, our sub-processors are listed at `/trust/subprocessors`, and we will help you answer requests from your own data subjects. Because our records may include personal data, we also offer a filter that limits an export to company records only, if that is what your use case requires.\n\n## Security and retention\n\nRecords are stored in an access-controlled database, with access limited to what a customer needs for their own list. We keep records only as long as they are useful and lawful, and we delete or de-identify expired personal data on a schedule.\n\n## Changes\n\nWe review this page when our sources or our processes change. The date at the top is the date of the last review. This page describes our practices; it is not a substitute for legal advice and does not create a contract.",
+    "rights_form_fields": [
+      "name",
+      "email (for correspondence)",
+      "record identifier (work email, phone, or domain)",
+      "request type: access | correct | delete | stop using",
+      "confirmation checkbox"
+    ],
+    "rights_form_submit": "POST /privacy/rights -> {request_id, response_within_days: 30}",
+    "notes_for_owner": [
+      "Replace privacy@t2b.example with the real monitored address before launch.",
+      "Only keep the sentence about EU processing if a DPA and sub-processor list actually exist.",
+      "Every claim here maps to a control in required_product_controls; do not publish a claim whose control is not implemented."
+    ]
+  },
+  "internal_policy": {
+    "title": "T2B data-protection and sourcing policy (internal)",
+    "audience": "engineering and operations",
+    "rules": [
+      "No source may be fetched until it appears in the data_source registry with a licence and a safe|grey verdict, and is_source_allowed(url) returns True. Refuse-list entries hard-stop in code, not by convention.",
+      "Never log in, use another party's account, solve a CAPTCHA, or bypass a technical access control to obtain data.",
+      "Never ingest breach data, hacked data, or a purchased list that cannot evidence its source.",
+      "Every lead gets source_id, source_url, collected_at and license at ingest. A lead without provenance is rejected.",
+      "Classify company-record vs personal-data at ingest. A record containing a natural person's name, direct email, mobile, title/profile is personal data.",
+      "Personal data may only be collected under a documented legitimate-interest assessment or another named basis recorded on the record.",
+      "Never sell sensitive categories: health, financial NPI, education records, children's data, or any segment defined by a protected characteristic.",
+      "No 'verified' or 'consent' claim may render unless a stored field proves it for that record.",
+      "Every export runs filter_suppressed first and fails closed. Suppression matches phone, email, name+domain, domain and lead_id.",
+      "A deletion request writes suppression before it redacts, so the person cannot return via a later scrape.",
+      "Human review before shipping any new source or vertical: does it touch a refuse_vertical, does it add personal data, is there a licence and a provenance field.",
+      "Retention: personal-data leads expire on the data_source retention_days schedule and are purged by the maintenance thread.",
+      "Audit: every export and every rights request writes an audit_log row; keep them for at least the relevant statutory period."
+    ]
+  },
+  "recommended": "Ranked position for S9: (1) Build the product on official open-government registry data and contracted enrichment vendors, and sell company records plus business contacts - that tier needs no consent claim and is the most defensible. (2) Add a documented legitimate-interest basis, Article 14 notice and a child/unauthenticated rights route before selling any named-person work email or mobile, and label those records as personal data. (3) Treat logged-out public directory scraping as an optional grey adapter behind the source allow-list and the export suppression gate - legal in the US per hiQ and Meta v. Bright Data, but a ToS/ban risk and an EU database-right risk. (4) Never touch LinkedIn, login-walled sources, breach data, sensitive-category segments, or the HIPAA/GLBA/FERPA/COPPA verticals. (5) Implement the suppression table (C3), the any-identifier suppression writer (C4), and the fail-closed export gate (C5) before any exporter exists, because after the fact it is a rewrite. (6) Claim only what the code can prove: registry-sourced, provenance-tracked, suppression-honouring - never 'consented', never 'verified' without evidence, never 'GDPR-compliant' as a badge.",
+  "verification_plan": "Everything here is checkable in code and on this machine.\n1. Run the migration and inspect the schema: `cd /home/roni/Roni_workspace/t2b/roofing-lead-bot && .venv/bin/python -c \"from migrate_state import migrate; migrate()\"` then `.venv/bin/python -c \"from state_store import _get_conn; c=_get_conn(); print([r[1] for r in c.execute('PRAGMA table_info(suppression')]); print(c.execute('SELECT COUNT(*) FROM suppression').fetchone())\"` -> must list identifier/identifier_type/reason/first_seen/source/evidence/request_id and a count >= the optout_ledger distinct-phone count.\n2. Prove any-identifier suppression: `.venv/bin/python -c \"from state_store import add_suppression, is_suppressed; add_suppression('Jane.Doe@Acme.com','email','dsr'); print(is_suppressed({'email':'jane.doe@acme.com'}))\"` -> True.\n3. Prove the export gate: `pytest tests/test_legal_controls.py -q` -> test_export_drops_suppressed_lead, test_deleted_person_cannot_be_reingested, test_linkedin_refused, test_patient_record_refused, test_company_record_not_personal all pass.\n4. Prove the rights route is public: `curl -s -X POST localhost:<port>/privacy/rights -H 'Content-Type: application/json' -d '{\"identifier\":\"jane.doe@acme.com\",\"type\":\"erase\"}'` -> 200 with request_id, and a subsequent export omits that record.\n5. Prove the export stub is gone: `grep -rn \"action.*export\" api/leads.py` must not show a branch that returns success without calling the gated exporter.\n6. Prove provenance: `.venv/bin/python -c \"from state_store import _get_conn; print([r[1] for r in _get_conn().execute('PRAGMA table_info(lead)') if r[1] in ('source_id','source_url','collected_at','license','lawful_basis','personal_data')])\"` -> all six present.\n7. Prove the trust page and source list are served: `curl -s localhost:<port>/privacy/sources` -> JSON of sources with collected dates; the rendered /trust page contains the /privacy/rights URL.\n\nMEASURED ON THIS BOX (2026-09-14, throwaway in-memory DB; nothing in the repo was edited): the proposed suppression DDL + optout_ledger backfill + normalisation + is_suppressed() logic was executed and returned email suppression=True, phone suppression=True (+1 954 555 1234 matched the ledger row), unsuppressed lead filtered=False, and PRAGMA table_info(suppression) listed exactly identifier, identifier_type, reason, first_seen, source, evidence, request_id. The existing live DB was inspected read-only: optout_ledger = (ledger_id, phone, action, ts, evidence, actor_ip), 11 rows, schema_version max 7, sqlite 3.45.1.",
+  "external_research": [
+    {
+      "what": "hiQ Labs, Inc. v. LinkedIn Corp., 31 F.4th 1180 (9th Cir. 2022)",
+      "url": "https://openjurist.org/31/f4th/1180",
+      "why": "Leading US appellate authority: scraping publicly accessible data is generally not a CFAA violation, even after a cease-and-desist; violating a user agreement alone is not enough.",
+      "license": "public court opinion",
+      "verdict": "adopt - the legal basis for the logged-out public-data position"
+    },
+    {
+      "what": "Van Buren v. United States, 593 U.S. 374 (2021)",
+      "url": "https://supreme.justia.com/cases/federal/us/593/19-783/",
+      "why": "CFAA 'gates-up-or-down' test; footnote 8 leaves open whether contract/policy limits can be a gate, so authentication walls (not ToS) are what create criminal exposure.",
+      "license": "public court opinion",
+      "verdict": "adopt - defines the line: public page OK, login wall not"
+    },
+    {
+      "what": "Meta Platforms v. Bright Data, 2024 WL 251406 (N.D. Cal. Jan. 23, 2024); Meta dismissed Feb 2024",
+      "url": "https://blog.ericgoldman.org/archives/2024/01/game-on-bright-data-scores-major-victory-in-web-scraping-dispute-with-meta-guest-blog-post.htm",
+      "why": "Logged-out public scraping did not breach Meta's terms; anti-bot circumvention is not the same as breaking a login wall; no precedential appellate authority because Meta waived appeal.",
+      "license": "district court order (persuasive only)",
+      "verdict": "adopt as context, not as a guarantee - fact-specific and non-binding"
+    },
+    {
+      "what": "X Corp. v. Bright Data (N.D. Cal. May 10, 2024)",
+      "url": "https://www.techdirt.com/2024/05/15/musks-extwitter-fumbles-copyright-law-loses-data-scraping-lawsuit/",
+      "why": "Scraping+selling public data claims preempted by copyright, no trespass to chattels; strengthens the public-data position.",
+      "license": "district court order",
+      "verdict": "adopt as context"
+    },
+    {
+      "what": "Directive 96/9/EC (database right) and CJEU C-762/19 CV-Online Latvia v Melons (2021)",
+      "url": "https://curia.europa.eu/juris/liste.jsf?num=C-762/19",
+      "why": "EU sui generis database right: extraction/reutilisation of a substantial part is unlawful only if it risks the maker's investment amortisation. This is the EU's real anti-scraping weapon.",
+      "license": "EU legislation / case law",
+      "verdict": "adopt - governs EU sourcing choices"
+    },
+    {
+      "what": "BoligPortal v ReData (Danish Maritime and Commercial Court, Oct 2025); Cour d'appel de Versailles SeLoger ruling (16 Dec 2025)",
+      "url": "https://bdkadvokati.com/boligportal-v-redata-danish-court-finds-data-scraping-infringes-database-rights",
+      "why": "Recent national decisions applying the database right to scraped aggregators; a website's data policy can itself reserve rights against text and data mining.",
+      "license": "public judgments",
+      "verdict": "adopt as risk evidence - EU directory scraping is genuinely exposed"
+    },
+    {
+      "what": "GDPR Article 14 and EDPB Guidelines 03/2026 on web scraping (adopted 7 Jul 2026)",
+      "url": "https://www.edpb.europa.eu/system/files/2026-07/edpb_guidelines_2020603_webscraping_v1_en_0.pdf",
+      "why": "Article 14 notice within one month of indirect collection; the 'disproportionate effort' exception requires a documented assessment and still mandates a public notice listing sources and collection dates.",
+      "license": "regulatory guidance",
+      "verdict": "adopt - direct source for the trust page and rights process"
+    },
+    {
+      "what": "EU AI Act, Regulation (EU) 2024/1689 (Article 50 transparency; Annex III high-risk)",
+      "url": "https://artificialintelligenceact.eu/article/50/",
+      "why": "Ordinary B2B lead scoring is minimal/limited risk, not Annex III high-risk unless it decides access to services, pricing or credit for individuals, or screens employees; Article 50 transparency applies from 2 Aug 2026 if AI interacts with people.",
+      "license": "EU regulation",
+      "verdict": "adapt - document classification and avoid employment/credit use cases"
+    },
+    {
+      "what": "California CCPA/CPRA and the Delete Act (SB 362) + DROP",
+      "url": "https://cppa.ca.gov/data_brokers/ ; https://www.bytebacklaw.com/2026/02/californias-deletion-request-and-opt-out-platform-drop-is-live/",
+      "why": "The B2B/employee exemption expired 1 Jan 2023; business contact data is now covered. Data brokers must register annually (fee $6,000 for 2026) and, from 1 Aug 2026, process DROP deletion requests at least every 45 days and maintain suppression lists.",
+      "license": "state statute / regulator guidance",
+      "verdict": "adopt - determines whether T2B must register as a data broker and mandates the suppression table"
+    },
+    {
+      "what": "EU-US Data Privacy Framework, Implementing Decision (EU) 2023/1795; Latombe v Commission (General Court, 3 Sep 2025); Trump v. Slaughter (US Supreme Court, 29 Jun 2026)",
+      "url": "https://www.didomi.io/blog/eu-us-data-privacy-framework-dpf-schrems-3",
+      "why": "The DPF is still valid but its FTC-independence premise is under renewed challenge; a Schrems III scenario is plausible. Do not build a product that depends on DPF alone for EU personal data.",
+      "license": "EU decision / case law",
+      "verdict": "adapt - use SCCs/BCRs layered with any DPF reliance and monitor"
+    },
+    {
+      "what": "FTC sensitive-location data enforcement (X-Mode/Outlogic, InMarket, Mobilewalla, Gravy/Venntel, all 2024; Kochava settlement)",
+      "url": "https://www.ftc.gov/news-events/news/press-releases/2024/12/ftc-takes-action-against-gravy-analytics-venntel-unlawfully-selling-location-data-tracking-consumers",
+      "why": "Precise location and sensitive-category segments need affirmative express consent, and liability follows the data downstream to buyers; 20-year orders and per-violation penalties.",
+      "license": "FTC orders / press releases",
+      "verdict": "adopt - the reason precise location and sensitive categories are on the refuse list"
+    },
+    {
+      "what": "HIPAA 45 CFR 164.508 / 164.502(a)(5)(ii); GLBA 15 U.S.C. 6809(4)(C) / 16 CFR 313.11; FERPA 20 U.S.C. 1232g; COPPA 16 CFR Part 312 (2025 amendments)",
+      "url": "https://www.law.cornell.edu/cfr/text/45/164.508",
+      "why": "Sector statutes that make the healthcare/financial/education/children verticals a hard refuse or gate; GLBA even treats a list derived from NPI as NPI.",
+      "license": "US statutes/regulations",
+      "verdict": "adopt - encoded as refuse_verticals C8"
+    },
+    {
+      "what": "OpenCorporates terms and licence (ODbL data, commercial-use gate on API access)",
+      "url": "https://opencorporates.com/terms-of-use",
+      "why": "A cautionary example: an open data licence does not mean the API is free for commercial use; the free tier is public-benefit only. Verify terms and pricing before relying on any aggregator.",
+      "license": "ODbL 1.0 + service terms",
+      "verdict": "adapt - use for reference, not as a free commercial source"
+    },
+    {
+      "what": "EU Open Data Directive (EU) 2019/1024; CC0 1.0; UK Open Government Licence v3.0; ODbL 1.0",
+      "url": "https://digital-strategy.ec.europa.eu/en/policies/open-data",
+      "why": "The licence families that define the safe_sources tier and their obligations (none for CC0/PDDL/DL-DE-Zero; attribution for OGL/CC BY; share-alike for ODbL).",
+      "license": "licence texts",
+      "verdict": "adopt - selection criteria for the source registry"
+    }
+  ],
+  "open_questions": [
+    "Does T2B itself meet the CCPA Delete Act 'data broker' definition (knowingly collecting and selling personal information of consumers with whom it has no direct relationship)? If yes, annual registration and DROP processing are mandatory, not optional. Settle by mapping the customer/reseller model to Civ. Code 1798.99.80(c) and the DROP regs.",
+    "Is reselling a work email to a customer a 'sale' or 'sharing' of personal data under CCPA/CPRA and the 12 state universal-opt-out laws? The statutory text suggests yes for a named individual; business records about a legal entity are outside. Confirm with counsel for the specific data model.",
+    "Will the EU-US Data Privacy Framework survive a Schrems III challenge after Trump v. Slaughter (29 Jun 2026)? Unsettled; the General Court upheld it in Latombe (3 Sep 2025) on 2023 facts but the appeal is pending. This determines whether an EU customer can rely on DPF or needs SCCs layered in.",
+    "Exact AI Act Article 50 and Annex III dates after the Digital Omnibus (COM(2025) 836) amendments are reported to shift high-risk duties to 2027/2028; treat as pending and confirm on EUR-Lex before depending on a date.",
+    "How far does the EU sui generis database right reach a B2B directory that the operator does not itself 'make' (no substantial investment in obtaining/verifying)? British Horseracing and CV-Online Latvia suggest thin protection for pure aggregation; fact-specific.",
+    "What is the UK/EU position on B2B cold email to a named work address? Legitimate interest is broadly accepted (ICO, CNIL) but Germany and Poland in practice require consent. If T2B only supplies lists and never sends, most ePrivacy/PECR exposure sits with the buyer - but the trust page must not imply the buyer may send anywhere.",
+    "Can OSM-derived records be resold in a proprietary export without triggering the ODbL share-alike? The answer turns on whether the export is a 'derivative database'; this is a licensing question that should be settled before using OSM as anything more than a fallback.",
+    "No verified numerical rate limits or licences were checked for individual registries in this report; each source adapter must verify its own terms at integration time (SCRAPING_CONTEXT.md rule 6)."
+  ]
+}

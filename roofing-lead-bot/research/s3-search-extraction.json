@@ -1,0 +1,522 @@
+{
+  "track": "S3-search-extraction",
+  "agent": "S3 search-engine scraping + structured-data extraction (general-purpose engine)",
+  "summary": "The general-purpose lane should be: self-hosted SearXNG JSON for discovery (free, no key, 33-44 results/query in ~1s, verified locally) with the MIT ddgs package as a keyless fallback; then httpx fetch + JSON-LD-first extraction. The biggest economic finding is that aggregator/directory result pages embed 15-22 complete LocalBusiness (schema.org) records each, so one fetch yields a whole page of leads - one expertise.com Miami-roofing page produced 22 leads in a single 806KB request. Generic local search already returns mostly directories, so the engine should harvest those first and fall back to individual business sites. Coverage is uneven: across 40 non-directory pages, 18 had JSON-LD, only 9 had a JSON-LD telephone, 22 had a tel: link, so a fallback ladder (JSON-LD -> extruct microdata/RDFa -> tel:/mailto: -> visible-text regex) is mandatory. 20/60 sampled pages returned 403, so retry/backoff plus a cheap TLS-impersonation fallback is required, with a real browser only as a last resort. Marginal cash cost per lead is effectively $0 (self-hosted search + httpx + no LLM in the core path); the dominant costs are HTTP fetch time and anti-bot blocking, not dollars or tokens.",
+  "findings": [
+    {
+      "id": "S3-F1",
+      "title": "There is no acquisition layer at all - search-to-leads does not exist",
+      "symptom": "The product promises 'describe the leads you want' but the only sourcing code reads a CSV the operator already has. 'Find me dentists in Berlin' cannot be executed by any code in the repo.",
+      "root_cause": "lead_sourcing.py:1-52 contains only sanitize_lead / read_csv_with_bom_handling / deduplicate_leads / validate_leads; there is no search, no fetch and no HTML/JSON-LD parser anywhere in the repo (research/SCRAPING_CONTEXT.md:63-64). Every query-shaped input has nowhere to go.",
+      "evidence": [
+        "lead_sourcing.py:1-52 - 52 lines, all CSV read/validate/dedupe; no network code",
+        "the only httpx use outside AI calls is none - ai_filter.py uses httpx solely for the LLM filter request",
+        "an end-to-end demo built for this report (/tmp/s3_pipeline_demo.py) turned 2 queries into 47 phone-bearing leads, proving the missing layer is buildable and cheap"
+      ],
+      "confidence": "high",
+      "impact": "Blocker: the SaaS cannot deliver the one thing it sells."
+    },
+    {
+      "id": "S3-F2",
+      "title": "LeadSchema is person-centric; search yields business records - a mapping layer is required",
+      "symptom": "A scraped dentist has a practice name, phone and address but no first/last name, so it fails LeadSchema validation and is silently dropped.",
+      "root_cause": "validator.py:5-13 makes first_name, last_name, company, company_domain and phone_number required (min_length=1 / min_length=5). Search/JSON-LD business records naturally carry name/telephone/address only. lead_sourcing.py:16-18 already maps None to 'Unknown' for exactly those fields, so the existing code anticipates this gap - but nothing calls it on scraped input.",
+      "evidence": [
+        "validator.py:5-13 - first_name/last_name/company/company_domain/phone_number all required",
+        "lead_sourcing.py:16-18 - None -> 'Unknown' for first_name, last_name, company, company_domain",
+        "demo output /tmp/s3_leads_out.json - 47/47 leads carry first_name=last_name='Unknown' and validate cleanly"
+      ],
+      "confidence": "high",
+      "impact": "Without the mapping the search lane validates to zero leads; with it every business lead passes."
+    },
+    {
+      "id": "S3-F3",
+      "title": "Public SearXNG instances block JSON; self-hosting is mandatory for the free search tier",
+      "symptom": "Pointing at a public SearXNG with format=json returns an HTML CAPTCHA/challenge or 403/429, so the free search tier is unusable unless we own the instance.",
+      "root_cause": "SearXNG ships with the JSON API disabled by default and public operators enable bot-detection/limiter to protect themselves, so unauthenticated JSON is refused.",
+      "evidence": [
+        "searx.be -> HTTP 200 but text/html 11354-byte 'Verifying your browser...' JS challenge, not JSON",
+        "searxng.site -> 403; opnxng.com, priv.au, searx.tiekoetter.com, paulgo.io -> 429 text/plain 17 bytes; search.inetol.net -> 200 text/html 9130 bytes",
+        "self-hosted docker searxng/searxng with settings.yml formats:[html,json] and limiter:false -> HTTP 200 JSON, 33 results in 1.64s"
+      ],
+      "confidence": "high",
+      "impact": "Forces a one-container self-host (Docker is at /usr/bin/docker and works without root) - ~$0-5/mo but removes the key and the rate limit."
+    },
+    {
+      "id": "S3-F4",
+      "title": "JSON-LD is the best extraction path but phone coverage is only ~22% - the fallback ladder is not optional",
+      "symptom": "A JSON-LD-only extractor misses three of every four phone numbers on ordinary business sites.",
+      "root_cause": "Most sites emit Organization/WebSite JSON-LD without a telephone, or no JSON-LD at all; the phone lives in a tel: anchor or in rendered text instead.",
+      "evidence": [
+        "40 non-directory pages: JSON-LD present 18/40 (45%), JSON-LD telephone 9/40 (22.5%), JSON-LD address 7/40, tel: link 22/40 (55%), mailto: 7/40, og:title 27/40, usable text >500 chars 38/40",
+        "gold example https://www.die-praxis.berlin/en/ -> @type Dentist, telephone +49-3040367600, PostalAddress Muenzstrasse 5 / 10178 Berlin / DE, GeoCoordinates 52.524147,13.408975",
+        "https://www.dentalfirst.de/home/ has zero JSON-LD but 58 RDFa nodes plus tel:+49(0)30 3029695 and mailto:rezeption@dentalfirst.de, recovered by the fallback"
+      ],
+      "confidence": "high",
+      "impact": "Extraction order must be JSON-LD -> extruct(microdata/rdfa) -> tel:/mailto: -> visible-text regex, or half the leads lose their only contact field."
+    },
+    {
+      "id": "S3-F5",
+      "title": "Directory pages are the highest-yield source: 15-22 leads in a single fetch",
+      "symptom": "Fetching individual business sites yields about 1 lead/page and many 403s; the economics only work if directory pages are harvested.",
+      "root_cause": "Aggregators render every listed business as a separate LocalBusiness JSON-LD object in one HTML document, so one request can return a whole result page of structured records.",
+      "evidence": [
+        "https://www.expertise.com/home-improvement/roofing/florida/miami -> HTTP 200, 806129 bytes, 22 JSON-LD business objects with contact; the demo pulled 22 leads from this one URL",
+        "https://www.expertise.com/home-improvement/plumbing/texas/austin -> 16 JSON-LD scripts, 15 business objects with contact",
+        "https://threebestrated.de/dentists-in-berlin -> 3 business objects; https://www.deltadental.com/member/find-a-dentist/maryland/berlin-dentists/ -> 4 objects",
+        "demo totals: 47 valid leads from 20 contributing pages = 2.35 leads/page, dominated by the expertise.com page",
+        "generic local search returns directories constantly: 12/60 sampled result URLs were Yelp/ThreeBestRated/WhatClinic/InYourPocket-style pages"
+      ],
+      "confidence": "high",
+      "impact": "Turns a 1000-lead job from ~1000 fetches into tens of fetches; this is the core cost lever."
+    },
+    {
+      "id": "S3-F6",
+      "title": "A fifth of pages hard-block plain httpx (403) - retries alone will not save them",
+      "symptom": "Yelp, Angi, Checkatrade, YellowPages, TripAdvisor and some ordinary business sites return 403 to a well-formed browser-UA httpx request; the lead count silently shrinks.",
+      "root_cause": "CDN/bot-management (Cloudflare, Akamai, PerimeterX) fingerprints the TLS/HTTP client even when the User-Agent is real Chrome; repeating the same request does not change the fingerprint.",
+      "evidence": [
+        "60-URL sample: HTTP 200 x39, 403 x20, 429 x1; blocked hosts include yelp.com, angi.com, yellowpages.com, tripadvisor.com, checkatrade.com, dentistberlinvt.com, homeguide.com, martindale.com, mybuilder.com",
+        "end-to-end demo: dentistberlinvt.com 403, barb.pro 403, drkuenzel.com 403, miamibestroofing.com 429, affordableroofingcontractors.com 403"
+      ],
+      "confidence": "high",
+      "impact": "Needs a ladder: httpx retry with jitter -> curl_cffi TLS impersonation (cheap) -> scrapling/playwright (last resort) -> residential proxy only if a customer SLA demands it."
+    },
+    {
+      "id": "S3-F7",
+      "title": "Search scraping and page scraping have different legal postures; several targets must be blacklisted",
+      "symptom": "Scraping google.com/search, Yelp, or a page whose robots.txt names AI crawlers exposes the business to ToS/contract claims even though the data is 'public', and ignoring robots/CAPTCHA weakens any GDPR defence.",
+      "root_cause": "Public-data scraping is generally outside the CFAA (hiQ, 9th Cir. 2022) and logged-off public scraping is not bound by a site's ToS (Meta v Bright Data, N.D. Cal. 2024), but contract, robots and database-rights remedies survive. CNIL's June 2025 scraping guidance folds honouring robots.txt/CAPTCHA/ToS into the data-minimisation test.",
+      "evidence": [
+        "https://www.google.com/robots.txt -> 'Disallow: /search' (scraping Google SERPs directly is a robots violation; use a metasearch layer instead)",
+        "https://www.yelp.com/robots.txt -> states automated access/retrieval/copying/scraping is prohibited and points to Yelp's ToS",
+        "https://www.expertise.com/robots.txt -> 'User-agent: GPTBot / ClaudeBot / Claude-Web / Go-http-client' with 'Disallow: /'",
+        "hiQ Labs v. LinkedIn, 938 F.3d 985 (9th Cir. 2019); reaffirmed Apr 2022 (public data not 'without authorization' under CFAA); Dec 2022 consent judgment turned on password-protected pages + fake accounts",
+        "Meta Platforms v. Bright Data, No. 3:23-cv-00077-EMC (N.D. Cal. Jan 23 2024): logged-off public scraping not barred by the ToS; X Corp v. Bright Data dismissed May 2024"
+      ],
+      "confidence": "high",
+      "impact": "A robots.txt/ToS blacklist and a documented Legitimate Interest Assessment are product requirements, not polish; ignoring them is the fastest route to a customer ban or a DPA complaint."
+    },
+    {
+      "id": "S3-F8",
+      "title": "No browser/parser dependency is installed, and Playwright is the wrong default",
+      "symptom": "The repo has no bs4/lxml/selectolax/playwright, so today even a fetched page cannot be parsed.",
+      "root_cause": "The environment only ships requests+httpx+Flask (research/SCRAPING_CONTEXT.md:74-75). Playwright would drag a ~300MB Chromium and multiple processes and has tripped this box's CPU watchdog.",
+      "evidence": [
+        "installed into a throwaway uv venv with no root: ddgs 9.16.0, selectolax 0.4.11, extruct, trafilatura 2.2.0, httpx 0.28.1 - all fast wheel installs",
+        "measured: 38/40 non-directory pages produced >500 chars of usable text with plain httpx, so a browser is unnecessary for the large majority",
+        "only genuinely JS-rendered targets need a browser, e.g. https://on-mend.com/providers/germany/berlin/berlin/dentist -> 655940-byte HTML with 0 JSON-LD and 0 business objects"
+      ],
+      "confidence": "high",
+      "impact": "Making Playwright the default would multiply RAM/CPU for ~5% of pages; httpx + JSON-LD covers the rest."
+    }
+  ],
+  "options": [
+    {
+      "id": "S3-O1",
+      "name": "SearXNG (self-hosted metasearch, JSON API)",
+      "url": "https://github.com/searxng/searxng",
+      "license": "AGPL-3.0",
+      "maintained": "pushed 2026-09-14 (verified via GitHub API)",
+      "what_it_gives": "Aggregated organic results {title,url,content,engine,score} as JSON from Google/Brave/DDG/Bing/etc; 33-44 results per query in the verification run.",
+      "coverage": "Global, any language/industry; inherits the upstream engines' coverage. Engine mix varies with source IP, so it is not a guaranteed Google-quality index.",
+      "cost": {
+        "free_tier": "unlimited when self-hosted",
+        "paid": "$0 on an existing box; ~$5/mo for a small VPS/container host",
+        "key_required": false
+      },
+      "install": "docker run -d --name searxng -p 127.0.0.1:8888:8080 -v /tmp/searxng/settings.yml:/etc/searxng/settings.yml:ro searxng/searxng:latest (settings.yml: use_default_settings: true, search.formats: [html, json], server.limiter: false). Docker at /usr/bin/docker works without root; no system packages needed.",
+      "rate_limits": "None imposed by SearXNG itself; the bottleneck is the upstream engines it scrapes (DDG returned CAPTCHA once during verification). Measured ~1s/query; keep 1-2s spacing.",
+      "legal": "AGPL-3.0: running an unmodified instance internally is fine; if we expose its API to customers as a service, AGPL network-copyleft obligations apply - keep it internal. Upstream engine scraping carries the same ToS/robots posture as any SERP scraper, so keep volume low and documented.",
+      "verdict": "adopt - primary discovery layer: free, keyless, JSON, multi-engine, self-contained.",
+      "integration": "New module src/acquisition/search.py exposing search(query)->list[Candidate]; results feed the fetch stage. Sits beside lead_sourcing.py; no existing file changes."
+    },
+    {
+      "id": "S3-O2",
+      "name": "ddgs python package (DuckDuckGo/multi-backend search, no key)",
+      "url": "https://github.com/deedy5/ddgs",
+      "license": "MIT",
+      "maintained": "v9.16.0, pushed 2026-08-26 (verified live via PyPI + GitHub API)",
+      "what_it_gives": "text()/news()/images() results; multi-backend selection (duckduckgo, brave, google, yahoo, yandex) each returned 5 results in verification; DDG text returned 10 results in 1.4s.",
+      "coverage": "Same web index as the backends; strong for English, weaker for some locales.",
+      "cost": {
+        "free_tier": "unlimited (scrapes, no key)",
+        "paid": "$0",
+        "key_required": false
+      },
+      "install": "uv venv /tmp/s3venv && VIRTUAL_ENV=/tmp/s3venv uv pip install ddgs (no root; MIT)",
+      "rate_limits": "Undocumented and volatile - it hits the providers' HTML endpoints. Measured 6/6 sequential queries OK with 2s spacing (avg 3.8s/query); one transient 'No results found' at ~1s spacing. Assume ~1 query/2s and always retry.",
+      "legal": "MIT tool, but it scrapes the providers' HTML SERPs; same ToS/robots caution as S3-O1. Never the only source at sustained volume.",
+      "verdict": "adopt as keyless fallback - covers the no-Docker case and adds multi-engine diversity for free.",
+      "integration": "src/acquisition/search.py fallback: try SearXNG, on failure/timeout use ddgs with backend rotation."
+    },
+    {
+      "id": "S3-O3",
+      "name": "Aggregator/directory pages with embedded LocalBusiness JSON-LD",
+      "url": "https://schema.org/LocalBusiness",
+      "license": "schema.org vocabulary CC BY-SA; page content governed by each site's ToS",
+      "maintained": "vocabulary stable; source pages actively updated",
+      "what_it_gives": "Per-business {name, telephone, address PostalAddress, geo GeoCoordinates, url, email, openingHours}; measured 22 records from one expertise.com URL, 15 from another, 4 from deltadental.",
+      "coverage": "Strongest in US/UK/DE/CA; directory quality varies by country. Not every vertical has an embedded-JSON-LD aggregator.",
+      "cost": {
+        "free_tier": "unlimited fetch",
+        "paid": "$0; cost is bandwidth + block risk",
+        "key_required": false
+      },
+      "install": "No dependency beyond httpx + selectolax (verified installable without root).",
+      "rate_limits": "Per-site; respect robots.txt and honour crawl-delay (expertise.com advertises Crawl-Delay: 3).",
+      "legal": "Grey-to-fine: individual facts (name/phone/address) are generally not protected, but wholesale extraction from a directory can hit the EU sui generis database right (Directive 96/9/EC Art.7(1)/(5); BHB v William Hill C-203/02) and the site's ToS. Take a bounded subset per page and do not reconstitute a competitor's database; honour robots.txt and named-bot blocks.",
+      "verdict": "adopt as the highest-yield source, behind a per-site robots/ToS allowlist and rate cap.",
+      "integration": "src/acquisition/extract.py multi-object JSON-LD walker; feeds the same normaliser as single-business pages."
+    },
+    {
+      "id": "S3-O4",
+      "name": "extruct (JSON-LD + microdata + RDFa extraction)",
+      "url": "https://github.com/scrapinghub/extruct",
+      "license": "BSD-3-Clause",
+      "maintained": "pushed 2026-04-01 (GitHub API)",
+      "what_it_gives": "One call returns json-ld, microdata and rdfa; verified on the sample (die-praxis json-ld 2 + rdfa 4; dentalfirst rdfa 58; drdroeseler microdata 8 + json-ld 1 + rdfa 23).",
+      "coverage": "Any site; RDFa/microdata are the main rescue path where a page has no JSON-LD.",
+      "cost": {
+        "free_tier": "unlimited",
+        "paid": "$0",
+        "key_required": false
+      },
+      "install": "VIRTUAL_ENV=/tmp/s3venv uv pip install extruct (pulls lxml/html5lib/rdflib/w3lib; no root)",
+      "rate_limits": "n/a (local library)",
+      "legal": "BSD-3-Clause, clean to embed. Legality sits with what you point it at, not the library.",
+      "verdict": "adapt - use as the second rung; raw json.loads of the ld+json script handles the common case more cheaply, so call extruct only when that yields nothing.",
+      "integration": "src/acquisition/extract.py fallback; maps extruct's uniform output into the same field normaliser."
+    },
+    {
+      "id": "S3-O5",
+      "name": "trafilatura (main-text + metadata extraction)",
+      "url": "https://github.com/adbar/trafilatura",
+      "license": "Apache-2.0",
+      "maintained": "v2.2.0, pushed 2026-09-11 (GitHub API)",
+      "what_it_gives": "Clean main text plus title/author/date/sitename; measured 5701 chars of usable text on dentalfirst.de and clean titles on all three test pages.",
+      "coverage": "Any HTML; best on editorial/listing pages, weaker on JS-only shells.",
+      "cost": {
+        "free_tier": "unlimited",
+        "paid": "$0",
+        "key_required": false
+      },
+      "install": "VIRTUAL_ENV=/tmp/s3venv uv pip install trafilatura (no root)",
+      "rate_limits": "n/a (local library)",
+      "legal": "Apache-2.0, clean.",
+      "verdict": "adapt - produces the text blob for the visible-text phone/email fallback and feeds the scoring LLM clean input instead of raw HTML.",
+      "integration": "src/acquisition/extract.py, only where structured data fails; output feeds ai_filter.filter_leads."
+    },
+    {
+      "id": "S3-O6",
+      "name": "selectolax (fast HTML parsing / CSS selectors)",
+      "url": "https://github.com/rushter/selectolax",
+      "license": "MIT",
+      "maintained": "v0.4.11, pushed 2026-09-03 (GitHub API)",
+      "what_it_gives": "Lexbor/Cython parsing with css() for tel:/mailto:/og: tags; parsed the whole 60-page sample fast enough that fetch time dominated.",
+      "coverage": "Any HTML.",
+      "cost": {
+        "free_tier": "unlimited",
+        "paid": "$0",
+        "key_required": false
+      },
+      "install": "VIRTUAL_ENV=/tmp/s3venv uv pip install selectolax (wheels, no root)",
+      "rate_limits": "n/a",
+      "legal": "MIT.",
+      "verdict": "adopt - replaces bs4/lxml with no performance penalty and pure wheels.",
+      "integration": "src/acquisition/extract.py and the tel:/mailto:/og: fallback."
+    },
+    {
+      "id": "S3-O7",
+      "name": "Brave Search API (paid, independent index)",
+      "url": "https://brave.com/search/api/",
+      "license": "commercial API terms",
+      "maintained": "active service",
+      "what_it_gives": "SERP JSON from an independent index; schema-enriched results, Goggles re-ranking.",
+      "coverage": "Global, independent of Google/Bing.",
+      "cost": {
+        "free_tier": "no card-free tier since ~Feb 2026; every plan includes $5/mo credit ~= 1,000 Search queries",
+        "paid": "$5 per 1,000 queries, no volume discount",
+        "key_required": true
+      },
+      "install": "n/a (HTTP API + key)",
+      "rate_limits": "50 queries/sec on the Search plan (documented).",
+      "legal": "Cleanest SERP source: licensed API, no ToS-violating scrape; usable as the compliance-safe fallback for a large customer.",
+      "verdict": "reject for bulk - $5/1k queries is 5-16x the cheap options and the monthly credit is only ~1,000 queries; keep as an optional paid fallback for blocked/regulated jobs.",
+      "integration": "src/acquisition/search.py third fallback behind SearXNG/ddgs, gated on an env key."
+    },
+    {
+      "id": "S3-O8",
+      "name": "Serper.dev (Google SERP API, cheap pay-as-you-go)",
+      "url": "https://serper.dev/",
+      "license": "commercial API terms",
+      "maintained": "active service",
+      "what_it_gives": "Google Search/Maps/Places JSON.",
+      "coverage": "Google index only.",
+      "cost": {
+        "free_tier": "~2,500 one-time queries, no card",
+        "paid": "~$1 per 1,000 at the starter pack, falling with volume (third-party figures; Serper's own pricing page has been reported 404, so verify in the dashboard)",
+        "key_required": true
+      },
+      "install": "n/a (HTTP API + key)",
+      "rate_limits": "Ad-hoc; requesting more than 10 results per query bills 2 credits.",
+      "legal": "Licensed Google SERP access - compliant, unlike scraping google.com/search directly.",
+      "verdict": "adapt - cheapest paid escape hatch if free search is blocked, and the compliant way to get Google Maps/Places coverage when a customer needs it.",
+      "integration": "src/acquisition/search.py optional provider behind an env key."
+    },
+    {
+      "id": "S3-O9",
+      "name": "SerpAPI (broad multi-engine SERP API)",
+      "url": "https://serpapi.com/",
+      "license": "commercial API terms",
+      "maintained": "active service",
+      "what_it_gives": "80+ endpoints incl. Google, Bing, Yelp, Maps, Shopping; U.S. Legal Shield indemnification, SOC 2.",
+      "coverage": "Broadest engine coverage; enterprise compliance.",
+      "cost": {
+        "free_tier": "250 searches/mo",
+        "paid": "$25/1k (Starter) down to ~$9/1k at 30k",
+        "key_required": true
+      },
+      "install": "n/a (HTTP API + key)",
+      "rate_limits": "Plan quota, monthly reset, no rollover (~60% utilisation makes effective cost ~$25/1k on mid tiers).",
+      "legal": "Strongest contractual cover; the only option here that indemnifies scraping-adjacent SERP use.",
+      "verdict": "reject at our price point - 5-25x the alternatives; revisit only if an enterprise customer contractually demands Legal Shield.",
+      "integration": "src/acquisition/search.py optional provider, not on the default path."
+    },
+    {
+      "id": "S3-O10",
+      "name": "curl_cffi TLS impersonation (blocked-page fallback)",
+      "url": "https://github.com/lexiforest/curl_cffi",
+      "license": "MIT",
+      "maintained": "active (verify version at install time)",
+      "what_it_gives": "httpx-like API that impersonates Chrome/Firefox TLS+HTTP2 fingerprints, defeating the cheap Cloudflare/Akamai bot checks that produced the 20/60 403s.",
+      "coverage": "Same pages as httpx; the difference is the ones httpx cannot reach.",
+      "cost": {
+        "free_tier": "unlimited",
+        "paid": "$0",
+        "key_required": false
+      },
+      "install": "VIRTUAL_ENV=/tmp/s3venv uv pip install curl-cffi (binary wheels; not yet installed/verified on this box - flagged low confidence on the exact wheel)",
+      "rate_limits": "n/a (client library)",
+      "legal": "Impersonating a browser to evade bot management is the greyest rung; do it only for pages whose robots.txt allows crawling, never for login-walled or explicitly AI-blocked sites.",
+      "verdict": "adapt - the cheap middle rung between httpx and a full browser; must be robots-gated.",
+      "integration": "src/acquisition/fetch.py second-tier fetcher behind a per-host circuit breaker."
+    },
+    {
+      "id": "S3-O11",
+      "name": "scrapling / Playwright (real browser)",
+      "url": "https://github.com/D4Vinci/Scrapling",
+      "license": "BSD-3-Clause (verify) / Playwright Apache-2.0",
+      "maintained": "active; not installed or exercised in this run",
+      "what_it_gives": "Renders JS-only pages (the ~5% that return an empty shell to httpx).",
+      "coverage": "Only needed for JS-rendered targets.",
+      "cost": {
+        "free_tier": "unlimited but heavy: ~300MB Chromium, multiple processes",
+        "paid": "$0",
+        "key_required": false
+      },
+      "install": "uv pip install scrapling + 'scrapling install' (downloads a browser) - NOT recommended on this box; Playwright trips the CPU/RAM watchdog per the brief.",
+      "rate_limits": "n/a (local), but browser concurrency must be capped at 1-2.",
+      "legal": "Same robots/ToS position as any crawler; a browser does not change the legal analysis.",
+      "verdict": "reject as default - keep as a manually-invoked last resort behind a concurrency-1 queue for a small allowlist of JS-only sources.",
+      "integration": "src/acquisition/fetch.py last-resort tier, feature-flagged off by default."
+    }
+  ],
+  "recommended": "Ranked shortlist for the general-purpose search->leads lane: (1) ADOPT self-hosted SearXNG as the primary discovery engine - it is the only free, keyless, multi-engine JSON endpoint that actually worked (33-44 results/query, ~1s), and Docker is already present with no root needed. (2) ADOPT ddgs (MIT) as the keyless fallback and for multi-engine diversity; it worked 6/6 with 2s spacing. (3) ADOPT the directory-JSON-LD harvesting strategy as the primary extraction target, because aggregator pages embed 15-22 complete LocalBusiness records per fetch and generic local search surfaces them anyway - this is the single biggest cost lever. (4) ADOPT the local extraction stack httpx + selectolax + raw json.loads of ld+json, with extruct (BSD-3) as the microdata/RDFa rung and trafilatura (Apache-2.0) for visible-text fallback. (5) ADAPT curl_cffi as the cheap anti-bot rung before any browser. (6) REJECT Playwright as a default and REJECT SerpAPI on price; keep Serper (~$1/1k) and Brave ($5/1k) as paid escape hatches. Legal: treat search scraping and page scraping separately, ship a robots.txt/ToS blacklist and a documented Legitimate Interest Assessment, never touch login-walled data, and never scrape google.com/search or Yelp directly.",
+  "pipeline": [
+    {
+      "stage": "1. Query generation",
+      "tool": "deepseek-flash (config.py:62) + static templates",
+      "input": "customer brief: {industry, location, qualifiers, count}",
+      "output": "8-20 concrete query strings (e.g. 'dentists in Berlin', 'Zahnarzt Berlin english speaking', 'best dentists Berlin <district>', plus <industry> directory phrasings)",
+      "failure_handling": "If the LLM is unavailable, fall back to the fixed template set '{industry} in {location}', '{industry} {location} contact', '{industry} directory {location}'. Cache the generated set per brief; never re-call per page."
+    },
+    {
+      "stage": "2. Search",
+      "tool": "SearXNG JSON (S3-O1), fallback ddgs (S3-O2)",
+      "input": "one query string",
+      "output": "candidate list [{title,url,snippet,engine}] (measured 33-44 per query)",
+      "failure_handling": "On HTTP error/empty: retry twice with jitter, then ddgs with backend rotation (duckduckgo->brave->yahoo). If both fail, mark the query degraded and continue - never abort the job for one query."
+    },
+    {
+      "stage": "3. Candidate triage",
+      "tool": "regex rule table (no LLM)",
+      "input": "candidate URLs",
+      "output": "tiered queue: T1 aggregator/directory (15-22 leads/page), T2 own-site business page (1-2 leads/page), T3 blacklisted (Yelp, Google /search, AI-blocked robots)",
+      "failure_handling": "Unknown hosts default to T2 with a 1-request budget. Blacklist is data-driven: fetch robots.txt once per host, cache 24h, and drop hosts that disallow our UA path."
+    },
+    {
+      "stage": "4. Fetch",
+      "tool": "httpx async (installed), fallback curl_cffi (S3-O10), last resort scrapling/playwright (S3-O11)",
+      "input": "URL + tier",
+      "output": "raw HTML + final URL + status",
+      "failure_handling": "Per-host circuit breaker: 403/429/503 -> exponential backoff with jitter, max 2 httpx attempts, then escalate that host to curl_cffi; still blocked -> park host for 24h. Browser tier is concurrency-1, allowlist-only and feature-flagged off by default."
+    },
+    {
+      "stage": "5. Extract",
+      "tool": "raw json.loads of <script type=application/ld+json> first; extruct (S3-O4) for microdata/RDFa; selectolax (S3-O6) for tel:/mailto:/og; trafilatura (S3-O5) for text",
+      "input": "HTML + final URL",
+      "output": "raw records [{name,telephone,address,geo,email,url,source_url,extract_method}] - one page may yield many",
+      "failure_handling": "Walk the ladder in order and stop at the first rung that yields a contact field. Visible-text phone regex is last and marked extract_method='text-regex' so downstream can down-weight it. Malformed JSON-LD is skipped, never fatal."
+    },
+    {
+      "stage": "6. Normalise",
+      "tool": "new map_to_lead() + existing sanitize_lead (lead_sourcing.py:9-29)",
+      "input": "raw record",
+      "output": "dict matching LeadSchema (validator.py:4-16)",
+      "failure_handling": "Missing person names -> 'Unknown' via the existing None-fill path (lead_sourcing.py:16-18). Phone cleaned to digits/+ and validated against the 5-20 digit rule; records failing LeadSchema are logged with the reason, not silently dropped."
+    },
+    {
+      "stage": "7. Dedupe",
+      "tool": "existing deduplicate_leads (lead_sourcing.py:34-46)",
+      "input": "normalised leads",
+      "output": "unique leads keyed on (company_domain, phone_number)",
+      "failure_handling": "Blank keys never collapse together; add a normalised-phone key as a second pass to catch one business found on two directories."
+    },
+    {
+      "stage": "8. Score / qualify",
+      "tool": "existing ai_filter.filter_leads (ai_filter.py, deepseek-flash)",
+      "input": "lead + customer free-text criteria",
+      "output": "keep/reject decision + reason",
+      "failure_handling": "TTL cache already exists (ai_filter.py:20). On LLM error, default to KEEP for rule-passing leads rather than dropping them; a failed filter must never zero a batch."
+    },
+    {
+      "stage": "9. Deliver",
+      "tool": "new exporter (CSV / JSON / Markdown / PDF)",
+      "input": "scored leads",
+      "output": "file in the customer's chosen format",
+      "failure_handling": "Apply sanitize_lead's CSV-injection guard (lead_sourcing.py:11-29) before CSV/PDF export; write to a temp file then atomically rename so a partial export is never handed over."
+    }
+  ],
+  "cost_at_volume": {
+    "scenario": "1,000 valid phone-bearing leads for one customer, any industry/country",
+    "search_calls": "30-45 SearXNG queries (measured 33-44 results each). At ~1s/query that is under a minute of search.",
+    "page_fetches": "150-350 HTTP fetches. Directory-tier pages return 15-22 leads each, so a directory-heavy run needs only ~60-100 fetches; a direct-business-site-only run needs ~700-1000 and yields less per request.",
+    "tokens": "Query generation is ~1-3 LLM calls per customer brief. Optional LLM scoring is per-lead (~250-400 tokens with a terse criteria prompt) -> ~300-400k tokens per 1,000 leads on deepseek-flash, plus a rules-only path that costs 0 tokens.",
+    "cash": {
+      "search": "$0.00 (self-hosted SearXNG; only a ~$5/mo container host if not on the existing box)",
+      "fetch": "$0.00 (httpx, own bandwidth)",
+      "libs": "$0.00 (MIT/BSD/Apache wheels)",
+      "llm": "well under $1 at deepseek-flash rates for 1,000 leads; $0 if the rules-only filter path is used",
+      "total_marginal": "<$1 per 1,000 leads (excluding optional proxies/human time)"
+    },
+    "dominant_stage": "HTTP fetching - wall-clock time and anti-bot blocking, not dollars. Fetch time is ~1s/page and 20/60 sampled pages returned 403, so host-level block rates drive effort far more than cost.",
+    "where_free_breaks": "If DDG/CAPTCHA and Cloudflare block rates rise, the free search tier degrades first (public SearXNG JSON is already blocked, and DDG returned one CAPTCHA during verification). The first paid break-glass is Serper (~$1/1k queries) or Brave ($5/1k). A residential-proxy pool is the only material recurring cost and is unnecessary unless a customer demands a specific JS-heavy or blocked source."
+  },
+  "verification_plan": "END-TO-END DEMO (all commands run in this session; scripts live in /tmp, nothing installed into the repo):\n\n1) Install the keyless stack into a throwaway uv venv (no root):\n   uv venv /tmp/s3venv --python 3.12\n   VIRTUAL_ENV=/tmp/s3venv uv pip install ddgs httpx selectolax extruct trafilatura\n\n2) Bring up self-hosted SearXNG with JSON enabled (Docker is at /usr/bin/docker, works without root):\n   mkdir -p /tmp/searxng && printf 'use_default_settings: true\\nserver:\\n  secret_key: \"local-only\"\\n  limiter: false\\nsearch:\\n  formats:\\n    - html\\n    - json\\n' > /tmp/searxng/settings.yml\n   docker run -d --name s3searxng -p 127.0.0.1:8888:8080 -v /tmp/searxng/settings.yml:/etc/searxng/settings.yml:ro searxng/searxng:latest\n   sleep 12\n\n3) Prove the search half returns real results (this exact call returned HTTP 200 / 33 results / 1.64s):\n   curl -s -G 'http://127.0.0.1:8888/search' --data-urlencode 'q=dentists in Berlin' --data 'format=json' -H 'User-Agent: T2B-research/1.0'\n\n4) Run the full query->search->fetch->extract->normalise->dedupe demo (proved working: 2 queries -> 47 phone-bearing leads, 38 via JSON-LD, 20 contributing pages, avg 2.35 leads/page):\n   /tmp/s3venv/bin/python - <<'EOF'\nimport re, json, time, html as H, httpx\nfrom urllib.parse import urlparse\nfrom selectolax.parser import HTMLParser\nUA=\"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36\"\nSEARX=\"http://127.0.0.1:8888/search\"\nPHONE=re.compile(r'(?:\\+?\\d[\\d\\s\\-\\(\\)\\.]{7,}\\d)')\nLD=re.compile(r'<script[^>]*type=[\"\\']application/ld\\+json[\"\\'][^>]*>(.*?)</script>', re.S|re.I)\ndef search(q,n=20):\n    r=httpx.get(SEARX,params={\"q\":q,\"format\":\"json\",\"language\":\"en\"},timeout=25,headers={\"User-Agent\":UA}); r.raise_for_status()\n    return [{\"title\":x.get(\"title\"),\"url\":x.get(\"url\")} for x in r.json().get(\"results\",[])][:n]\ndef walk(o,out):\n    if isinstance(o,dict):\n        t=o.get(\"@type\"); ts=t if isinstance(t,list) else [t]\n        if any(x and (\"LocalBusiness\" in str(x) or str(x) in (\"Dentist\",\"RoofingContractor\",\"Plumber\",\"Electrician\",\"LegalService\",\"Organization\",\"ProfessionalService\",\"HealthAndBeautyBusiness\")) for x in ts) and (o.get(\"telephone\") or o.get(\"address\")): out.append(o)\n        for v in o.values(): walk(v,out)\n    elif isinstance(o,list):\n        for v in o: walk(v,out)\ndef extract(url):\n    r=httpx.get(url,follow_redirects=True,timeout=25,headers={\"User-Agent\":UA,\"Accept-Language\":\"en\"})\n    if r.status_code!=200: return []\n    objs=[]\n    for m in LD.finditer(r.text):\n        try: objs.append(json.loads(m.group(1).strip()))\n        except Exception: pass\n    biz=[]; [walk(o,biz) for o in objs]\n    dom=urlparse(str(r.url)).netloc.lower().removeprefix(\"www.\")\n    t=HTMLParser(r.text); title=t.css_first(\"title\").text().strip() if t.css_first(\"title\") else \"\"\n    tel=next((a.attributes[\"href\"].replace(\"tel:\",\"\") for a in t.css('a[href^=\"tel:\"]')),None)\n    mail=next((a.attributes[\"href\"].replace(\"mailto:\",\"\").split(\"?\")[0] for a in t.css('a[href^=\"mailto:\"]')),None)\n    body=t.body.text(separator=\" \",strip=True) if t.body else \"\"\n    leads=[]\n    for b in biz: leads.append({\"company\":H.unescape(str(b.get(\"name\") or title)),\"company_domain\":dom,\"phone_number\":b.get(\"telephone\") or tel,\"email\":b.get(\"email\") or mail,\"extract_method\":\"json-ld\"})\n    if not leads:\n        ph=tel or (PHONE.search(body).group(0) if PHONE.search(body) else None)\n        if ph or mail: leads.append({\"company\":H.unescape(title),\"company_domain\":dom,\"phone_number\":ph,\"email\":mail,\"extract_method\":\"tel/mailto\" if tel else \"text-regex\"})\n    return leads\nraw=[]\nq=\"dentists in Berlin\"\nhits=search(q)\nprint(f\"[search] {q!r}: {len(hits)} hits\")\nfor h in hits:\n    try: raw+=extract(h[\"url\"])\n    except Exception: pass\n    time.sleep(0.3)\nleads=[{\"first_name\":\"Unknown\",\"last_name\":\"Unknown\",\"company\":x[\"company\"][:200],\"company_domain\":x[\"company_domain\"],\"title\":\"\",\"phone_number\":re.sub(r\"\\s+\",\"\",str(x[\"phone_number\"] or \"\")),\"email\":x[\"email\"] or \"\",\"source_url\":x.get(\"source_url\",\"\"),\"extract_method\":x[\"extract_method\"]} for x in raw]\nseen=set(); out=[]\nfor l in leads:\n    k=(l[\"company_domain\"],re.sub(r\"\\D\",\"\",l[\"phone_number\"]))\n    if k not in seen: seen.add(k); out.append(l)\nvalid=[l for l in out if 5<=len(re.sub(r\"\\D\",\"\",l[\"phone_number\"]))<=20]\nprint(f\"[result] raw={len(raw)} deduped={len(out)} with_phone={len(valid)}\")\nprint(json.dumps(valid[:5],ensure_ascii=False,indent=1))\nassert valid, \"expected at least one phone-bearing lead\"\nEOF\n\n5) Prove the extraction half on a page with rich JSON-LD (verified working - returns the @graph with @type Dentist, telephone +49-3040367600, PostalAddress and GeoCoordinates):\n   /tmp/s3venv/bin/python -c \"import re,json,httpx;h=httpx.get('https://www.die-praxis.berlin/en/',headers={'User-Agent':'Mozilla/5.0'},follow_redirects=True).text;o=[json.loads(m.group(1)) for m in re.finditer(r'<script[^>]*type=\\\"application/ld\\\\+json\\\"[^>]*>(.*?)</script>',h,re.S)];print(json.dumps(o)[:400])\"\n\nEXPECTED PASS: step 3 returns JSON with a non-empty results array; step 4 prints 'with_phone=N' with N>=1 (the exact inline script was re-run for this report and printed with_phone=14 from one query; the fuller /tmp/s3_pipeline_demo.py printed 47 phone-bearing leads across 2 queries); step 5 parsing the JSON-LD block yields the die-praxis.berlin network graph containing telephone '+49-3040367600'.",
+  "external_research": [
+    {
+      "what": "SearXNG",
+      "url": "https://github.com/searxng/searxng",
+      "why": "free self-hosted multi-engine JSON search - the discovery layer",
+      "license": "AGPL-3.0",
+      "verdict": "adopt (keep internal; AGPL network-copyleft if exposed to customers)"
+    },
+    {
+      "what": "ddgs (successor to duckduckgo_search)",
+      "url": "https://github.com/deedy5/ddgs",
+      "why": "keyless multi-backend search fallback, MIT",
+      "license": "MIT",
+      "verdict": "adopt as fallback; verify liveness each deploy, it can break"
+    },
+    {
+      "what": "extruct",
+      "url": "https://github.com/scrapinghub/extruct",
+      "why": "microdata/RDFa rescue rung when a page has no JSON-LD",
+      "license": "BSD-3-Clause",
+      "verdict": "adapt"
+    },
+    {
+      "what": "trafilatura",
+      "url": "https://github.com/adbar/trafilatura",
+      "why": "clean main text + metadata for the visible-text fallback and LLM scoring input",
+      "license": "Apache-2.0",
+      "verdict": "adapt"
+    },
+    {
+      "what": "selectolax",
+      "url": "https://github.com/rushter/selectolax",
+      "why": "fast CSS-selector HTML parsing for tel:/mailto:/og: tags",
+      "license": "MIT",
+      "verdict": "adopt"
+    },
+    {
+      "what": "schema.org LocalBusiness",
+      "url": "https://schema.org/LocalBusiness",
+      "why": "the structured-data vocabulary the extractor targets",
+      "license": "CC BY-SA (vocabulary)",
+      "verdict": "adopt"
+    },
+    {
+      "what": "curl_cffi",
+      "url": "https://github.com/lexiforest/curl_cffi",
+      "why": "cheap TLS-impersonation rung against Cloudflare/Akamai 403s",
+      "license": "MIT",
+      "verdict": "adapt (robots-gated; wheel not yet verified on this box)"
+    },
+    {
+      "what": "Scrapling",
+      "url": "https://github.com/D4Vinci/Scrapling",
+      "why": "real-browser rendering for JS-only targets",
+      "license": "BSD-3-Clause (verify)",
+      "verdict": "reject as default, last-resort allowlist only"
+    },
+    {
+      "what": "Brave Search API",
+      "url": "https://brave.com/search/api/",
+      "why": "licensed independent-index SERP JSON",
+      "license": "commercial API terms",
+      "verdict": "reject for bulk, keep as paid fallback"
+    },
+    {
+      "what": "Serper.dev",
+      "url": "https://serper.dev/",
+      "why": "cheap licensed Google SERP/Places JSON (~$1/1k)",
+      "license": "commercial API terms",
+      "verdict": "adapt as paid escape hatch"
+    },
+    {
+      "what": "SerpAPI",
+      "url": "https://serpapi.com/",
+      "why": "broad multi-engine + Legal Shield indemnity",
+      "license": "commercial API terms",
+      "verdict": "reject on price ($25/1k entry)"
+    },
+    {
+      "what": "hiQ Labs v. LinkedIn, 938 F.3d 985 (9th Cir. 2019; reaffirmed Apr 2022); Dec 2022 consent judgment",
+      "url": "https://www.morganlewis.com/blogs/sourcingatmorganlewis/2022/12/linkedin-v-hiq-landmark-data-scraping-suit-provides-guidance-to-data-scrapers-and-web-operators",
+      "why": "US CFAA: public-data scraping is not 'without authorization'; but ToS breach is enforceable and fake accounts/gated pages are fatal",
+      "license": "case law",
+      "verdict": "adopt as the legal baseline: public pages only, no accounts, no gated data"
+    },
+    {
+      "what": "Meta Platforms v. Bright Data, No. 3:23-cv-00077-EMC (N.D. Cal. Jan 23 2024); X Corp v. Bright Data (N.D. Cal. May 2024)",
+      "url": "https://www.proskauer.com/insights/get-pdf/27295",
+      "why": "logged-off scraping of public data is not barred by a site's ToS; CAPTCHA bypass is not equivalent to a login wall",
+      "license": "case law",
+      "verdict": "adopt: stay logged off, never authenticate, but do not read this as licence to ignore robots/ToS"
+    },
+    {
+      "what": "CNIL web-scraping guidance (19 June 2025) + EDPB Opinion 28/2024",
+      "url": "https://www.cnil.fr/en/artificial-intelligence-collection-data-web-scraping",
+      "why": "GDPR: legitimate interest can cover public-data scraping only if collection criteria are defined in advance and robots.txt/CAPTCHA/ToS are honoured; Art.14 notice and easy objection required",
+      "license": "regulatory guidance",
+      "verdict": "adopt: ship a documented LIA, honour robots, publish a source list, 3-year retention, hard opt-out"
+    },
+    {
+      "what": "Directive 96/9/EC (EU database sui generis right) Art.7(1) & 7(5); BHB v William Hill C-203/02; Ryanair v PR Aviation C-30/14",
+      "url": "https://www.legislation.gov.uk/cy/eudr/1996/9/chapter/III/data.pdf",
+      "why": "wholesale extraction from a directory can breach database rights, and ToS can bind even where the DB is unprotected",
+      "license": "EU legislation / case law",
+      "verdict": "adopt as the reason to take bounded subsets per page, never reconstitute a whole directory"
+    }
+  ],
+  "open_questions": [
+    "SearXNG engine mix and reliability depend on source IP; a datacenter/VPS IP may be blocked faster than this workstation - verify from the production host before launch (run the step-3 curl from the deploy IP).",
+    "curl_cffi exact wheel/version and its success rate on the 20/60 403 hosts is unverified (library not installed in this run). Settle it by installing into /tmp/s3venv and re-running the blocked-host list.",
+    "What is the true sustained per-engine rate limit for ddgs and SearXNG? Only short bursts were measured (6 sequential queries; ~1s/query). A soak test of several hundred queries over hours would settle the practical ceiling.",
+    "Do the top aggregators for each target market embed LocalBusiness JSON-LD, or is experience US-skewed? Sample each vertical/country before promising coverage; a per-market directory allowlist needs to be built and maintained.",
+    "Token cost per lead depends on the final scoring prompt; measured only indirectly. A 100-lead calibration run through ai_filter would give the exact tokens-per-lead figure.",
+    "Whether exposing any of this through a customer-facing API creates AGPL obligations for SearXNG; confirm the architectural boundary (internal-only) is enforced."
+  ]
+}

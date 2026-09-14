@@ -1,0 +1,498 @@
+{
+  "track": "S10",
+  "agent": "competitive-landscape",
+  "summary": "Every commercial lead engine (Apollo, ZoomInfo, Clay, Hunter, Snov, LeadMagic, PhantomBuster, Apify, Bright Data, Firecrawl) sells a contact database plus a metered enrichment/credit layer, and their sourcing is a mix of public web crawling, licensed data partnerships and contributed data — not magic. Their real free tiers are small but usable (Hunter 50 credits/mo, Apollo free-forever Starter with a 10,000-credit/mo fair-use cap, Firecrawl 1,000 credits/mo, Apify $5/mo, Snov 50 renewing tokens, BetterContact 50 credits) and their paid per-lead floor is roughly $0.007-$0.05, with the seat-based product (ZoomInfo, ~$32k/yr median contract) priced in the thousands. T2B's own published pricing (pricing.py:48-74 — $5 for 3 credits, i.e. $1.67/lead) is 49x-238x that floor, so the 'dirt cheap' claim is currently refuted by the pricing file itself; the unit of sale should be a search/deliverable, not a lead. On build-vs-buy there is exactly one open-source project that already IS this product — OpenLeads (keyless federated free sources, OpenStreetMap local businesses, 7-signal email waterfall, CSV export) — and it is PolyForm Noncommercial-1.0.0, so it is legally unusable for a paid SaaS. The honest verdict is ASSEMBLE: adopt gosom/google-maps-scraper (MIT, free local-business sourcing), python-jobspy (MIT, hiring-signal sourcing) and crawl4ai (Apache-2.0, self-hosted LLM-friendly crawl) as the acquisition layer, copy the orchestration shape from OpenOutFind/OpenLeads, and write the ~1-2k lines of glue ourselves. The moat is operational freshness and done-for-you delivery, not the data.",
+  "build_vs_buy": "ASSEMBLE (adapt, do not adopt wholesale) — no maintained permissively-licensed project delivers keyless free sourcing end-to-end, so a single adopt-and-ship dependency does not exist and the cheapest honest path is to adopt the parts and write the small glue ourselves.",
+  "build_vs_buy_detail": {
+    "verdict": "assemble",
+    "is_there_a_60_80_percent_project": "No — with one exception that is licence-blocked. OpenLeads (Samyrrrrrr990/openleads, v4.0.1, PyPI 'openleads', 21 stars, last push 2026-06-15) is genuinely ~70-80% of this product: it federates one plain-English query across keyless free public sources (OpenStreetMap/Overpass local businesses, YC, HN, Wikidata, SEC EDGAR, GitHub, OpenAlex, NPI), expands each company into decision-makers, runs a 7-signal email waterfall with a 0-100 confidence, and exports CSV / streams to a local dashboard. It cannot be used commercially without buying a separate commercial licence (the repo ships COMMERCIAL-LICENSE.md), so for a paid SaaS it is a competitor and a design reference, not a dependency.",
+    "closest_usable_projects": [
+      "eracle/OpenOutFind (GPL-3.0; parent OpenOutreach 2987 stars, last push 2026-09-07) — has the exact orchestration T2B needs: plain-English ICP -> LLM keyword generation -> discovery -> LLM qualification that writes a per-lead 'reason' -> CSV export in importer-compatible columns. Its discovery source is a LICENSED PAID provider (BetterContact Lead Finder) plus one paid credit per verified address, so its sourcing half is unusable under the dirt-cheap constraint. Copy the pipeline, replace the source.",
+      "gosom/google-maps-scraper (MIT, 5823 stars, last push 2026-09-13, Docker) — the single best free sourcing adapter for 'dentists in Berlin' / 'roofing contractors in Miami'. Adopt.",
+      "speedyapply/JobSpy (MIT, 4283 stars, PyPI python-jobspy 1.1.82) — free job-board scraping for LinkedIn/Indeed/Glassdoor/Google/ZipRecruiter/Bayt; the only cheap way to satisfy the 'SaaS companies hiring SDRs' intent. Adopt.",
+      "unclecode/crawl4ai (Apache-2.0, 83468 stars, v0.9.3 2026-08-31, pip install crawl4ai) — self-hosted LLM-friendly crawler, the free alternative to paying Firecrawl credits. Adopt as the page-crawl/extract layer.",
+      "Nuclear-Marmalade/dataforge (README also points at ghealysr/forge) (MIT, 52 stars, last push 2026-04-07) — 6-layer email extraction, SMTP RCPT verification, 30+ tech detection and government importers (FCC ULS, NPI Registry, SAM.gov). Adapt the extraction/verification layer only: the README's 'pip install forge-enrichment' does not exist on PyPI (https://pypi.org/pypi/forge-enrichment/json -> KeyError 'info', i.e. 404) and it requires PostgreSQL, which is not on this box (command -v psql -> nothing).",
+      "masteranime/enrichment-kit (MIT, 39 stars, last push 2026-08-29, TypeScript, BYO-key enrichment waterfall) — reference for waterfall ordering and metering if an email enrichment chain is added."
+    ],
+    "the_gap_we_write_ourselves": "The glue is small and it is ours: (1) intent parsing from a customer's free-text requirement into {industry, geo, org-type, size signals} — reuse the criteria shape already in ai_filter.py; (2) a source router that picks google-maps-scraper vs JobSpy vs Overpass vs search-page crawl per intent; (3) normalization into LeadSchema (validator.py:4-19) — note every scraper returns COMPANY-level records while LeadSchema demands first_name/last_name/phone_number/company_domain, so a company->person step or a relaxed schema is mandatory and is the biggest single integration bug waiting to happen; (4) delivery (CSV/PDF/Markdown/JSON) and dedupe — deduplicate_leads already keys on (company_domain, phone_number) at lead_sourcing.py:50-59. Estimate ~1,000-2,000 lines on top of the building blocks, not a rewrite.",
+    "cost_reality_check": "Every adopted block is $0 to run (MIT / Apache-2.0, local execution; Docker daemon is already up on this box — 'docker ps' succeeds). The only recurring cost is the LLM qualification call, already routed through the pinned deepseek-flash key at ai_filter.py:31-44 (client) and ai_filter.py:11 (config KEYS import).",
+    "risk": "RAM. Box total is ~15.7GB but only ~3.1GB available right now (free -m), and the watchdog kills agents above 85%. Chromium/Playwright-based scraping (crawl4ai's browser download, google-maps-scraper's Docker image) must run serially, never in parallel with each other."
+  },
+  "competitor_matrix": [
+    {
+      "name": "Apollo.io",
+      "url": "https://www.apollo.io/pricing",
+      "sourcing": "Contributed + exchanged contact data, own web crawling, and email/calendar integrations against a claimed 275M+ contact database. Pricing FAQ states plans are for INTERNAL BUSINESS USE ONLY: using the plans 'to power external products, share data with customers, or resell Apollo data is not allowed under our standard terms'.",
+      "pricing_model": "Per seat plus credits. Free-forever Starter; paid seats plus a credit system, with export/enrichment consuming credits.",
+      "published_prices": "The page is client-rendered and returns no price in the HTML; the FAQ does state non-paying Unlimited accounts are capped at 10,000 credits/account/month and paying Unlimited accounts are bounded by '$ Paid / $0.025 or 1 Million credits per account per year' — so the effective overage rate is $0.025/credit.",
+      "free_tier": "Free-forever Starter; trials get 50 credits + 5 mobile credits; 10,000 credits/mo on non-paying Unlimited (Fair Use).",
+      "what_to_copy": "The credit model as an anti-abuse device (not as the price), and the saved-search UX — a saved search that keeps producing new records is the retention loop. Also copy the explicit resale restriction: it is exactly the line T2B crosses, which is why T2B must own its sourcing to be allowed to sell the output.",
+      "confidence": "medium"
+    },
+    {
+      "name": "ZoomInfo",
+      "url": "https://pipeline.zoominfo.com/sales/how-much-does-zoominfo-cost",
+      "sourcing": "Licensed/aggregated B2B contact data plus contributed data, Bombora-powered intent data and WebSights visitor identification.",
+      "pricing_model": "Enterprise annual seat contract, custom-quoted only, 3-seat minimum, annual billing; credits gate every reveal.",
+      "published_prices": "No public rate card exists. Third-party procurement data (Vendr): median signed contract ~$32,000-$33,500/yr; smallest deal ~$14,995/yr for 3 Professional seats; overage credits ~$0.20-$1.10 each; ~$3 per revealed contact on the base Professional allowance.",
+      "free_tier": "Lite: free, 1 seat, 10 credits/month (25 with Community Edition).",
+      "what_to_copy": "The thing NOT to copy is opaque annual pricing. Worth copying: the account-based list structure (companies with intent signals, not just people) and the 'enrich my CRM' productisation — T2B can offer the same shape self-serve at a tiny price, which is the whole differentiator.",
+      "confidence": "low"
+    },
+    {
+      "name": "Clay",
+      "url": "https://www.clay.com/pricing",
+      "sourcing": "A marketplace of 150+ third-party data providers (waterfall enrichment across vendors) plus its own web research/AI agents; not one database.",
+      "pricing_model": "Two meters: Data Credits (buy third-party data; published floor from $0.05/credit) and Actions (platform work — HTTP calls, AI prompts, exports). Unlimited seats; usage-priced, not seat-priced.",
+      "published_prices": "The pricing page renders Free $0 and paid plans at $167/mo and $446/mo (annual) against $185/mo and $495/mo monthly equivalents, with a 'starts at $54/mo' floor on the lower tier. Free plan is 100 data credits + 500 actions/mo. Older sources still quote legacy Starter $149 / Pro $800.",
+      "free_tier": "Free forever: 100 data credits, 500 actions/month, 200 rows/table, no phone enrichment, no credit rollover.",
+      "what_to_copy": "The most stealable mechanic on this list: (1) BYOK — if the customer supplies the provider key you bill only platform actions, which is how T2B should let a customer plug in their own key and pay T2B only for orchestration; (2) waterfall enrichment (try A, fall through to B on a miss) so hit-rate rises without paying every provider for every row; (3) 'failed lookups are not charged' — copy this refund rule, it costs less in support than the disputes it prevents; (4) a per-lead table with a visible 'why this row' column.",
+      "confidence": "medium"
+    },
+    {
+      "name": "Hunter.io",
+      "url": "https://hunter.io/pricing",
+      "sourcing": "Own crawler over the public web (published addresses, learned email patterns) with MX/SMTP verification plus a 'Discover' B2B database index; auto-verification on all plans.",
+      "pricing_model": "No per-seat charge, per credit. Credits are spent on Email Finder, Email Verifier and Domain Search.",
+      "published_prices": "Verified from the page: Free $0 = 50 credits/mo (600/yr), 100,000 saved leads, basic Discover filters, 1 email account; Starter $49/mo ($34/mo annual) = 2,000 credits/mo; Growth $149/mo ($104/mo) = 10,000/mo; Scale $299/mo ($209/mo) = 25,000/mo; Enterprise custom. Effective per credit: $0.0245 (Starter), $0.0149 (Growth), $0.0120 (Scale). Unlimited team members on every tier.",
+      "free_tier": "50 credits/month, refreshed monthly, unlimited users, 100,000 saved leads, basic filters, 10 AI searches/mo.",
+      "what_to_copy": "(1) Coupling discovery to verification — an address is auto-verified before it counts; T2B must ship an email-decision tier (safe/risky/drop) or customers will treat every row as equal and blame us for bounces. (2) The saved-lead store with a huge cap even on free (100k) — the durable artifact is the accumulated list, not the search. (3) Unlimited team members on every tier: zero-seat pricing removes the main Apollo/ZoomInfo friction and costs T2B nothing.",
+      "confidence": "high"
+    },
+    {
+      "name": "Snov.io",
+      "url": "https://snov.io/pricing",
+      "sourcing": "Own contact database + email verification + LinkedIn automation extension; prospect search is a database query, not a live scrape.",
+      "pricing_model": "Credits ('tokens') for prospect search / email search / verification, recipients for outreach, plus separately priced LinkedIn account slots. Team seats unlimited. Page copy: 'We don't charge for the search, we only charge for actual results provided.'",
+      "published_prices": "Verified from the page: free Trial plan whose 50 enrichment tokens renew every 30 days; paid tiers at $39 / $99 / $189 / $369 / $738 per month; page states $0.02 per token and that one credit costs 3.9c on Starter vs ~0.9c on Pro M; LinkedIn account slots $69/mo ($62 annual); email accounts from $5/mo.",
+      "free_tier": "Trial plan: 50 enrichment tokens that renew every 30 days, plus a free LinkedIn search tool and extension. The page is explicit that the Trial plan is a peek, not a growth plan.",
+      "what_to_copy": "The pricing sentence itself — 'we don't charge for the search, we only charge for actual results provided' — is exactly what T2B should adopt: unmetered searching, metered delivery. It makes the buyer's cost legible and removes the fear of experimenting, which is also the trick LeadMagic now runs at a $0.007 anchor.",
+      "confidence": "high"
+    },
+    {
+      "name": "LeadMagic",
+      "url": "https://leadmagic.io/pricing",
+      "sourcing": "Aggregated multi-source enrichment APIs (email finder, mobile finder, company search, job-change detection) — the data layer inside someone else's Clay waterfall.",
+      "pricing_model": "One shared credit pool, per-result billing. Searching spends no credits on plans that include it; 1 credit per valid email, 5 per mobile number, 1 per company/profile. Credits deducted only on successful results.",
+      "published_prices": "Page states credits from $0.007 each and 'Unlimited Search is live — zero-credit People, Company & Jobs Search at 5-10 RPS'; $499+ plans add an unmetered search API; a $2,490 custom tier exists. The exact tier ladder is slider-driven and did not render server-side.",
+      "free_tier": "A free trial is documented in the FAQ and the page advertises a free/personal-email signup gate; the exact free credit count could not be read from the rendered page.",
+      "what_to_copy": "The 'search is free, reveal is paid' split (same as Snov) AND the sub-cent price anchor: credits from $0.007 is the number any T2B price must sit near or under to be credible as dirt cheap. Also copy 'credits only deducted on successful results'.",
+      "confidence": "medium"
+    },
+    {
+      "name": "PhantomBuster",
+      "url": "https://phantombuster.com/pricing",
+      "sourcing": "Browser automation in their cloud against logged-in sessions (LinkedIn, Instagram, TikTok, Google Maps, X) — the customer brings the account, PhantomBuster runs the session. This is the sourcing model with real ToS/ban exposure.",
+      "pricing_model": "Three meters: execution hours, phantom slots, and four separate credit pools (AI, email discovery, URL finder, CAPTCHA). No per-seat charge.",
+      "published_prices": "Third-party and support-doc sourced (the pricing page would not render server-side for us): Free after trial = 30 min/month execution, 1 slot, no credits; Start $69/mo (20 hrs, 5 slots, 500 email credits); Grow $159/mo (80 hrs, 15 slots, 2,500 email credits); Scale $439/mo (300 hrs, 50 slots, 10,000 email credits); annual roughly 20% off; nothing rolls over and there are no top-ups.",
+      "free_tier": "14-day trial (2 hours total execution, 50 email credits); the permanently free tier is 30 minutes/month execution and 1 phantom slot.",
+      "what_to_copy": "The failure to avoid: metering compute (execution hours) rather than output makes the bill unpredictable and is the most-complained-about trait of this model. T2B's marginal compute cost is near zero, so it should price on delivered rows and advertise 'no execution-hours meter' — a genuine, defensible contrast.",
+      "confidence": "low"
+    },
+    {
+      "name": "Apify",
+      "url": "https://apify.com/pricing",
+      "sourcing": "A marketplace of community 'Actors' (scrapers) running on Apify's cloud plus first-party proxy infrastructure (datacenter, residential, Google SERP proxies, unblocker).",
+      "pricing_model": "Platform usage: compute units (1 CU = 1 GB RAM/hour) + proxy bandwidth + storage, all drawn from prepaid monthly credit; rented Actors deduct from the same balance.",
+      "published_prices": "Verified from the page: Free $5/month prepaid usage; Starter $19/mo + pay-as-you-go; Scale $199/mo; Business $999/mo; CU $0.20 on Free/Starter falling to $0.13 on Business; residential proxies $8/GB (Free/Starter) to $7/GB (Business); Google SERP proxies $2.50 per 1,000 SERPs; Unblocker $1.50 per 1,000 requests; datacenter IPs from $0.60-$1.00/IP.",
+      "free_tier": "$5/month of platform usage, 5 concurrent runs, 16GB Actor RAM, 5 included datacenter proxy IPs.",
+      "what_to_copy": "The free-tier-as-prepaid-credit mechanic ($5/mo of usage, no card gymnastics) and the $2.50/1,000-SERP and $1.50/1,000-request anchors — those are the numbers to beat if T2B ever buys SERP or proxy access rather than scraping its own. Also: renting someone else's Actor is the buy path to consciously reject for the core engine, because you inherit both their price and their rate limits.",
+      "confidence": "high"
+    },
+    {
+      "name": "Bright Data",
+      "url": "https://brightdata.com/pricing",
+      "sourcing": "The largest proxy network (residential/ISP/mobile/datacenter) plus pre-built 'datasets' and unlocker APIs — the infrastructure that other lead engines are built on.",
+      "pricing_model": "Metered: per request (unlocker), per GB (residential proxy), per 1,000 records (dataset marketplace), plus platform plans for the dataset UI.",
+      "published_prices": "Verified from the page: free tier available on the residential, unlocker and dataset columns; API/unlocker requests from $1 per 1,000 requests; residential proxies $5.00-$2.50/GB; dataset records ~$0.75-$1.00 per 1,000 records with one SKU at $250 per 100K records; managed plan prices at $1,500/mo and $2,000/mo; datacenter IPs from $0.90-$1.30/IP.",
+      "free_tier": "A free tier is advertised with a trial; exact free allowances are not stated in the rendered price columns.",
+      "what_to_copy": "Not the price — the tiering. Bright Data proves the market pays separately for (a) the raw pipe, (b) the pre-built dataset, and (c) the management UI. T2B should sell only the finished list and never expose the pipe; a customer who wants the pipe is a prosumer, not the target buyer.",
+      "confidence": "medium"
+    },
+    {
+      "name": "Firecrawl",
+      "url": "https://www.firecrawl.dev/pricing",
+      "sourcing": "A managed search/scrape/crawl/interact service sold as an API, with an AGPL-3.0 open-source core (github.com/mendableai/firecrawl, 180,321 stars, last push 2026-09-14) that can be self-hosted.",
+      "pricing_model": "Per credit, pooled across endpoints: 1 credit = 1 page on a basic scrape/crawl/map; search = 2 credits per 10 results; JSON/Question/Highlight formats add 4 credits per page; Interact = 2 credits per browser minute; Monitor's deterministic extraction = 7 credits per page per check.",
+      "published_prices": "Verified from the rendered page: Free tier = 1,000 credits every month, refreshed monthly, no credit card; Hobby = $19/month billed monthly or $16/month billed annually for 5,000 credits/month (2,500 searches or 5,000 pages); the page also shows 'Standard: $83/month' alongside annual prices $38 / $198 / $798 / $1,798, and pay-as-you-go adds credits in $5 increments up to a spend cap.",
+      "free_tier": "1,000 credits/month forever, no card required. A scrape that returns no result is not charged; a page returning 403/404 is delivered and does cost 1 credit.",
+      "what_to_copy": "(1) The 'no result = no charge' rule. (2) A free tier that is genuinely usable without a card — that is the acquisition channel, and at near-zero marginal cost T2B can make its free tier far more generous than this. (3) Self-hosting the core is the free escape hatch at volume — but note the licence: AGPL-3.0 means if T2B modifies it and offers it over a network, the modifications must be published.",
+      "confidence": "high"
+    },
+    {
+      "name": "BetterContact (the paid source behind OpenOutreach/OpenOutFind)",
+      "url": "https://bettercontact.rocks/pricing",
+      "sourcing": "Licensed B2B contact data with a Lead Finder search endpoint and an email/phone waterfall; searching is billed nothing, a resolved address costs one credit.",
+      "pricing_model": "Monthly credit plans; 1 email = 1 credit; credit roll-over.",
+      "published_prices": "Verified from the page: $15/month for 200 credits; higher monthly tiers render at 1,000 / 3,000 / 5,000 / 10,000 / 20,000 / 30,000 / 50,000 credits with '$49/month for 1000 credits' quoted in the copy; custom plans from $799/mo; volume discounts available.",
+      "free_tier": "50 credits free to start (the OpenOutreach README also advertises a 40-credit free account, no card).",
+      "what_to_copy": "This is the exact paid sourcing path OpenOutFind chose and it is the wrong one for T2B: $49 per 1,000 resolved emails is 5-7x the per-lead floor already set by LeadMagic/Clay, and it would be the entire marginal cost of the product. Its 'search free, reveal paid' split is worth copying; its price is not.",
+      "confidence": "high"
+    }
+  ],
+  "findings": [
+    {
+      "id": "S10-F1",
+      "title": "T2B's published per-lead price is 49x-238x the incumbents' per-lead floor, so the product is not actually 'dirt cheap'",
+      "symptom": "A buyer comparing T2B with Hunter/Snov/LeadMagic sees T2B charging dollars per lead for data those vendors sell for fractions of a cent, and against Apollo a free tier that hands out 10,000 credits/month.",
+      "root_cause": "pricing.py:37-75 defines the unit of sale as one credit = one lead: Starter monthly_price_cents=500 for credits=3 with per_lead_usd=1.67 (pricing.py:48-56), Growth 1500/10 at 1.50 (pricing.py:57-65), Pro 3000/25 at 1.20 (pricing.py:66-74). per_lead_usd is literally monthly_price_cents/credits. Meanwhile the acquisition cost of a scraped lead is near zero and the only real variable cost is one deepseek-flash qualification call per lead (client built at ai_filter.py:31-44 from the config import at ai_filter.py:11).",
+      "evidence": [
+        "pricing.py:48-56 — Starter: monthly_price_cents=500, credits=3, per_lead_usd=1.67",
+        "pricing.py:57-65 — Growth: 1500/10, per_lead_usd=1.50; pricing.py:66-74 — Pro: 3000/25, per_lead_usd=1.20",
+        "https://hunter.io/pricing — Starter $49/mo for 2,000 credits = $0.0245/lead; Free = 50 credits/mo",
+        "https://snov.io/pricing — 'one credit on our Starter plan costs 3.9c while on ... Pro M it's only around 0.9c'",
+        "https://leadmagic.io/pricing — 'credits from $0.007'; 1 credit per valid email, 5 per mobile",
+        "https://www.apollo.io/pricing — non-paying Unlimited accounts capped at 10,000 credits/account/month"
+      ],
+      "confidence": "high",
+      "impact": "At $1.20-$1.67/lead T2B is priced above Apollo's paid seats and 49x-238x Hunter's effective rate for a product with less coverage out of the box. 'Dirt cheap' is currently a claim the pricing file itself refutes, and it limits the addressable market to buyers who never price-compare — the smallest, least sophisticated ones."
+    },
+    {
+      "id": "S10-F2",
+      "title": "The one open-source project that already is this product is licence-blocked for commercial use",
+      "symptom": "The obvious shortcut — clone a project that already does 'describe the leads you want, get a CSV' — looks available and cannot legally run inside a paid SaaS.",
+      "root_cause": "Samyrrrrrr990/openleads v4.0.1 is a keyless, local, federated lead engine over free public sources with a 7-signal email waterfall and CSV/dashboard export — functionally ~70-80% of T2B. Its LICENSE is the PolyForm Noncommercial License 1.0.0 and pyproject.toml declares license = { text = 'PolyForm-Noncommercial-1.0.0' }; the repo also ships COMMERCIAL-LICENSE.md, so commercial use is sold separately. There is no right to run it commercially.",
+      "evidence": [
+        "https://raw.githubusercontent.com/Samyrrrrrr990/openleads/main/LICENSE — first line 'PolyForm Noncommercial License 1.0.0'",
+        "https://pypi.org/pypi/openleads/json — version 4.0.1, license 'PolyForm-Noncommercial-1.0.0'",
+        "https://api.github.com/repos/Samyrrrrrr990/openleads — 21 stars, pushed 2026-06-15, license NOASSERTION; root contents include COMMERCIAL-LICENSE.md",
+        "https://github.com/Samyrrrrrr990/openleads — README: 'Find tech founders & verify their emails using only free, public data. No API keys, no paid tiers.'"
+      ],
+      "confidence": "high",
+      "impact": "Anyone who 'just uses openleads' turns the core of a paid product into a licence violation. It is safe only as a read-only design reference, or after negotiating a commercial licence — which is itself a real option worth pricing before we build."
+    },
+    {
+      "id": "S10-F3",
+      "title": "OpenOutFind has the right pipeline and the wrong source — the shape is copyable, the dependency is not",
+      "symptom": "A maintained project exists with the exact orchestration T2B needs, so it reads like a drop-in, but running it moves the entire marginal cost of the product to a paid vendor.",
+      "root_cause": "eracle/OpenOutFind (GPL-3.0, standalone half of OpenOutreach — 2987 stars, last push 2026-09-07) implements plain-English ICP -> LLM keyword generation -> discovery -> LLM qualification writing a per-lead 'reason' -> CSV export in importer-compatible columns, with a confidence gate that rations the paid step. But its discovery source is BetterContact Lead Finder, a licensed provider, and each verified address costs one paid credit (bettercontact.rocks/pricing: $15/mo for 200 credits; $49/mo for 1,000 credits). At $0.049/lead that single line item is 5-7x the per-lead floor set by LeadMagic/Clay and would be the whole marginal cost of T2B.",
+      "evidence": [
+        "https://raw.githubusercontent.com/eracle/OpenOutreach/master/README.md — 'discovers matching people from a licensed data provider'; requirement #2 is a BetterContact email-finder API key, 'Free account: 40 credits, no card'",
+        "https://raw.githubusercontent.com/eracle/OpenOutFind/master/README.md — 'Discover -> qualify -> gate -> resolve -> write -> send'; output columns email, first_name, last_name, company, title, website, linkedin_url, reason, lead_id, qualified_at",
+        "https://bettercontact.rocks/pricing — $15/mo for 200 credits, $49/mo for 1,000 credits, 1 email = 1 credit",
+        "https://api.github.com/repos/eracle/OpenOutreach — GPL-3.0, 2987 stars, pushed 2026-09-07; also requires an LLM API key and a mailbox"
+      ],
+      "confidence": "high",
+      "impact": "Copying the pipeline shape (intent -> keywords -> discover -> LLM qualify with reason -> CSV) is worth real days. Copying the sourcing half would make T2B a reseller of BetterContact at a worse price than BetterContact."
+    },
+    {
+      "id": "S10-F4",
+      "title": "Every free source we would adopt returns companies; LeadSchema demands people — the normalization gap is the real integration cost",
+      "symptom": "The scraper finds 200 dentists in Berlin and not one row validates, because a dental practice has no first_name/last_name.",
+      "root_cause": "validator.py:4-19 requires first_name, last_name, company, company_domain and a phone_number matching ^\\+?[0-9]{5,20}$ for every lead. The free acquisition layer this track recommends returns place/business records: gosom/google-maps-scraper yields name, address, phone, website, rating, review count, coordinates and sometimes email; JobSpy yields job postings with company but often no person. So a company->person resolution step (team page, contact page, email-pattern inference) or a schema split (CompanyLead vs PersonLead) is mandatory before anything else works. lead_sourcing.py:62-71 will silently drop every business-only row: validate_leads catches ValidationError and merely logs a warning, so the failure is invisible in output.",
+      "evidence": [
+        "validator.py:4-19 — first_name, last_name, company, company_domain, phone_number all required (phone_number regex at validator.py:13-18)",
+        "lead_sourcing.py:62-71 — validate_leads() drops invalid records with only a logged warning; no counter, no error surfaced to the caller",
+        "https://raw.githubusercontent.com/gosom/google-maps-scraper/main/README.md — output fields are the business (name, address, phone, website, rating, reviews, coordinates, email), not a person",
+        "https://pypi.org/pypi/python-jobspy/json — JobSpy 1.1.82, 'Jobs scraper for LinkedIn, Indeed, Glassdoor, ZipRecruiter & Bayt' (company-level rows)"
+      ],
+      "confidence": "high",
+      "impact": "Without this bridge, the entire free acquisition recommendation produces zero valid leads and the failure mode looks like success (empty output, one log line). This is the single largest hidden cost in the build."
+    },
+    {
+      "id": "S10-F5",
+      "title": "T2B's onboarding ends with no output at all, while every incumbent's ends in an export — the delivery surface is the missing product",
+      "symptom": "The customer fills in the intake form, sees a success state, and receives nothing.",
+      "root_cause": "frontend/assets/js/consumer.js:36-47 — submitForm() hides the progress bar and steps, shows #success-state, and returns; there is no fetch, no POST, no export call in the function. The brief's file map placed this file at roofing-lead-bot/frontend/, but the live frontend is at t2b/frontend/assets/js/consumer.js (verified by grep). Every commercial competitor closes this loop explicitly: Hunter/OpenOutFind export CSV, Clay pushes to CRM/sequencer, Snov has sequences, Apollo has CRM sync. T2B has no exporter anywhere.",
+      "evidence": [
+        "t2b/frontend/assets/js/consumer.js:36-47 — submitForm() only toggles visibility classes and window.submitForm is exposed at line 52; no network call",
+        "https://raw.githubusercontent.com/eracle/OpenOutFind/master/README.md — 'The deliverable is a file ... It runs until it has ten more leads ... and exits' (the export IS the product)",
+        "https://hunter.io/pricing — 'CSV export' is a listed per-tier feature; https://www.clay.com/pricing — CRM/sequencer integrations are the paid tiers' differentiator"
+      ],
+      "confidence": "high",
+      "impact": "A lead-harvesting product whose intake form discards the request cannot be sold at any price. Delivery (CSV/PDF/Markdown/JSON) is cheap to build and is the visible artefact the customer pays for — it should ship before any additional sourcing breadth."
+    },
+    {
+      "id": "S10-F6",
+      "title": "The data is public and the tools are open source, so the sold thing is convenience, freshness and filtering — not the data",
+      "symptom": "A technical buyer can reproduce a T2B list for $0 in an afternoon with Docker and a CSV, which caps what T2B can charge and forces the price story to be about done-for-you delivery.",
+      "root_cause": "The sourcing stack this track recommends is MIT/Apache-2.0 and installable by anyone (google-maps-scraper MIT, JobSpy MIT, crawl4ai Apache-2.0), and the underlying data is public (Google Maps listings, job boards, OpenStreetMap, registries). The incumbents already admit the same by pricing at $0.007-$0.05/lead while charging $49-$33,500/month for orchestration, verification and delivery. What is genuinely being sold is (a) not having to run Docker/scrapers/rate-limit handling yourself, (b) freshness — a list that is regenerated and de-duplicated against last month, (c) filtering — the LLM keep/reject verdict with a written reason, and (d) delivery in the customer's format. T2B already owns the last two in embryo: ai_filter.py implements an LLM keep/reject filter against free-text criteria, and lead_sourcing.py:50-59 already dedupes on (company_domain, phone_number).",
+      "evidence": [
+        "https://api.github.com/repos/gosom/google-maps-scraper — MIT, public, Docker-installable; https://api.github.com/repos/speedyapply/JobSpy — MIT, PyPI; https://api.github.com/repos/unclecode/crawl4ai — Apache-2.0, PyPI",
+        "ai_filter.py:15-18 — LeadFilterResult(keep: bool, reason: str) is already a reason-carrying keep/reject verdict",
+        "lead_sourcing.py:50-59 — deduplicate_leads keys on (company_domain, phone_number), i.e. re-delivery de-duplication already exists",
+        "https://raw.githubusercontent.com/eracle/OpenOutFind/master/README.md — 'reason is the point. Everybody exports rows; almost nobody exports why this lead'"
+      ],
+      "confidence": "high",
+      "impact": "Pricing must sit near the $0.007-$0.05/lead band or the buyer will self-serve, and the product must lead with the delivered, filtered, fresh list rather than with 'we have data'. A technical moat is not available; the moat is operational (source adapters that keep working, per-vertical query knowledge, freshness) and must be maintained deliberately."
+    },
+    {
+      "id": "S10-F7",
+      "title": "The incumbents' terms forbid reselling their data, so owning the sourcing is a legal requirement, not just a cost decision",
+      "symptom": "Any design that quietly routes T2B's output through Apollo, ZoomInfo, Hunter or Clay APIs would breach their terms the moment T2B sells the resulting list to a customer.",
+      "root_cause": "Apollo's pricing FAQ states the advertised plans 'are permitted for internal business use only. Use of these plans to power external products, share data with customers, or resell Apollo data is not allowed under our standard terms'; reselling requires a separate partner agreement. OpenLeads — the closest open-source equivalent — is PolyForm Noncommercial. So the two apparently cheapest shortcuts (use an incumbent's API as the source; use the noncommercial open-source clone) are both closed to a paid lead-harvesting SaaS, and the free/self-hosted stack this track recommends is the only path that keeps T2B's output legally its own to sell.",
+      "evidence": [
+        "https://www.apollo.io/pricing — 'The plans shown on this page are permitted for internal business use only. Use of these plans to power external products, share data with customers, or resell Apollo data is not allowed under our standard terms.'",
+        "https://raw.githubusercontent.com/Samyrrrrrr990/openleads/main/LICENSE — PolyForm Noncommercial 1.0.0",
+        "https://mendableai/firecrawl (github.com/mendableai/firecrawl) — AGPL-3.0: self-hosting is fine, but network-distributed modifications must be published"
+      ],
+      "confidence": "high",
+      "impact": "This is the strongest argument for the build-vs-buy verdict being 'assemble our own acquisition layer'. Buying the source is either more expensive than the product or forbidden; owning it is the only configuration where T2B can sell the output at all."
+    }
+  ],
+  "options": [
+    {
+      "id": "S10-O1",
+      "name": "gosom/google-maps-scraper",
+      "url": "https://github.com/gosom/google-maps-scraper",
+      "license": "MIT",
+      "maintained": "5823 stars, 921 forks, last push 2026-09-13, latest release v1.18.0 on 2026-09-13, not archived (verified via api.github.com/repos/gosom/google-maps-scraper)",
+      "what_it_gives": "Per business: name, full address, phone number, website URL, category, rating, review count, latitude/longitude, opening hours, plus (with -email) emails pulled from the business website, and optional extra reviews in JSON mode. This is company-level data, not person-level.",
+      "coverage": "Google Maps coverage is effectively global and industry-agnostic — this is the one adapter that satisfies 'dentists in Berlin' and 'roofing contractors in Miami' from the same binary. No key, no account, no per-lead fee.",
+      "cost": {"free_tier": "unlimited local runs, $0 (Docker)", "paid": "$0 — no hosted tier required; the project is sponsored by proxy vendors you do not need for small runs", "key_required": false},
+      "install": "docker pull gosom/google-maps-scraper; then: mkdir -p gmaps-output && docker run -v gmaps-playwright-cache:/opt -v \"$PWD/queries.txt:/queries.txt:ro\" -v \"$PWD/gmaps-output:/out\" gosom/google-maps-scraper -input /queries.txt -results /out/results.csv -lang en -depth 1 -email -exit-on-inactivity 3m   [no root: Docker daemon is already up on this box; add -browser-pool-size 2 on this machine because only ~3.1GB RAM is free]",
+      "rate_limits": "Google throttles by IP; the README's own guidance is to start at default concurrency (default -c) and only raise it (-c 4/8/16) on a capable box, and to use proxies for large jobs. No published numeric limit.",
+      "legal": "GREY BUT STANDARD FOR THIS MARKET. There is no API key and no account; it drives Google Maps like a browser. It is the same posture as the commercial scrapers sold openly (Apify, PhantomBuster, Bright Data) and does not touch logged-in sessions, so there is no account to get banned — but Google's ToS prohibitions on automated collection apply and the resulting list must not be treated as consented contact data (see open_questions).",
+      "verdict": "adopt — highest value per line of integration of anything on this list: MIT, alive, Docker-only, no key, covers the local-business half of the product in every country.",
+      "integration": "Becomes the first SourceAdapter behind the new intent-parse step. Feed it the {industry} + {city} pair from the customer's free-text requirement; read /out/results.csv and map name->company, website->company_domain, phone->phone_number. Because it returns no person, route rows through a person-resolution step or a CompanyLead variant before validator.py:4-19 sees them (see finding S10-F4)."
+    },
+    {
+      "id": "S10-O2",
+      "name": "speedyapply/JobSpy (PyPI: python-jobspy)",
+      "url": "https://github.com/speedyapply/JobSpy",
+      "license": "MIT (repo LICENSE; PyPI metadata reports no license string)",
+      "maintained": "4283 stars, last push 2026-02-18, latest release v1.1.79; PyPI python-jobspy 1.1.82 (verified via api.github.com and pypi.org/pypi/python-jobspy/json)",
+      "what_it_gives": "Job postings from LinkedIn, Indeed, Glassdoor, Google, ZipRecruiter and Bayt: title, company, company URL, location, posting date, description, and job type. As a lead source it answers 'which companies are hiring for X', which is exactly the 'SaaS companies hiring SDRs' intent.",
+      "coverage": "Global, multi-board, industry-agnostic, role-keyword driven — the only free adapter that covers a hiring-signal intent at all.",
+      "cost": {"free_tier": "unlimited local runs, $0", "paid": "none", "key_required": false},
+      "install": ".venv/bin/pip install python-jobspy   (pure pip, no root, deps: numpy 1.26.3, pandas, beautifulsoup4, markdownify, pydantic, regex, requests, tls-client)   then: from jobspy import scrape_jobs; scrape_jobs(site_name=['indeed','linkedin'], search_term='SDR', location='Berlin', results_wanted=50)",
+      "rate_limits": "Governed by the source boards; JobSpy does not publish limits. LinkedIn and Indeed will throttle or block aggressive volume, so this adapter must be low-concurrency (see S10-F4 note on invisible drops).",
+      "legal": "GREY, same class as any job-board scraper; Indeed/LinkedIn ToS restrict automated collection. Treat the output as company-level hiring signals, not as contact data.",
+      "verdict": "adopt — the only cheap way to serve intent-driven queries ('companies hiring SDRs') that a maps adapter cannot answer, and it is pip-installable into the existing venv.",
+      "integration": "Second SourceAdapter, selected by the source router when the parsed intent contains a hiring/role signal rather than a category+geo intent. Output: company + job title -> company_domain; the person resolution step then finds a plausible contact."
+    },
+    {
+      "id": "S10-O3",
+      "name": "unclecode/crawl4ai",
+      "url": "https://github.com/unclecode/crawl4ai",
+      "license": "Apache-2.0",
+      "maintained": "83468 stars, last push 2026-09-14, latest release v0.9.3 on 2026-08-31; PyPI crawl4ai 0.9.3, requires Python >=3.10 (this box has 3.12.8)",
+      "what_it_gives": "Crawls a site and returns LLM-ready markdown plus structured extraction (CSS/XPath/LLM schema). For T2B it is the page-fetch and structured-extract layer: given a company website, pull the team page, contact page, address and social links into fields.",
+      "coverage": "Any HTTP(S) site, any country; effectiveness depends on the site's anti-bot posture.",
+      "cost": {"free_tier": "unlimited self-hosted, $0 (Apache-2.0)", "paid": "none (Firecrawl's managed API is the paid alternative at $19/mo for 5,000 credits)", "key_required": false},
+      "install": ".venv/bin/pip install crawl4ai && .venv/bin/crawl4ai-setup   (downloads a Playwright Chromium build into the user cache; no root; ~150MB and a real RAM cost — run it serially)",
+      "rate_limits": "Self-imposed only; polite crawling is the operator's responsibility. Default concurrency must be lowered on this box.",
+      "legal": "Apache-2.0 for the library; the target sites' robots.txt/ToS remain the operator's responsibility. This is the same posture as any crawler and cleaner than session-based automation because it does not log in.",
+      "verdict": "adopt as the extraction layer, with the caveat that its browser dependency is heavy for this machine — if RAM is tight, fall back to httpx + selectolax (see the S4 track) for the majority of pages and reserve crawl4ai for JS-rendered ones.",
+      "integration": "Sits behind the email/field extraction step: after the source adapters yield company domains, crawl each site for mailto: addresses, team pages and phone numbers, feeding the lead fields that validator.py expects. Emits structured dicts that feed sanitize_lead() at lead_sourcing.py:15-33."
+    },
+    {
+      "id": "S10-O4",
+      "name": "mendableai/firecrawl (self-hosted core) / firecrawl.dev managed API",
+      "url": "https://github.com/mendableai/firecrawl",
+      "license": "AGPL-3.0 (repo verified via api.github.com; the PyPI SDK firecrawl-py 4.42.0 is MIT)",
+      "maintained": "180321 stars, 9791 forks, last push 2026-09-14, latest release v2.11.0 on 2026-06-19 — one of the most actively maintained crawling projects in existence",
+      "what_it_gives": "Scrape/crawl/map/search with clean markdown or structured JSON output, batching, and an 'interact' browser mode. As a service it also does the proxy/anti-bot work for you.",
+      "coverage": "Any site; the managed product handles anti-bot sites that a local crawler cannot.",
+      "cost": {"free_tier": "managed: 1,000 credits/month, refreshed monthly, no credit card (verified on firecrawl.dev/pricing). Self-hosted: $0 but you pay the RAM/ops", "paid": "Hobby $19/mo ($16/mo annual) for 5,000 credits; the page also shows 'Standard: $83/month'; pay-as-you-go adds credits in $5 increments", "key_required": true},
+      "install": "managed: .venv/bin/pip install firecrawl-py, then set FIRECRAWL_API_KEY and call the SDK. Self-hosted: git clone https://github.com/mendableai/firecrawl && docker compose up -d (Docker is up on this box; expect a Node + Redis + Playwright stack, which is heavy for ~3.1GB free RAM)",
+      "rate_limits": "Concurrency is the binding limit on the free tier at 2 concurrent browsers; 1 credit per page, search 2 credits per 10 results, JSON/Question/Highlight +4 credits per page.",
+      "legal": "AGPL-3.0 for the self-hosted core: self-hosting and internal use are fine, but if T2B modifies it and offers that modified version as a network service, the modifications must be published. The managed API has its own terms. No scraping-consent issue beyond the usual.",
+      "verdict": "adapt — use the free 1,000 credits/month as a resilience fallback for pages our own crawler cannot reach, and keep the self-host option as a volume escape hatch; do NOT make it the primary acquisition path because it is metered and would put a per-lead cost back into the product.",
+      "integration": "Fallback fetcher called by the crawl step when httpx/selectolax and crawl4ai both fail or return empty; returns markdown/JSON that the extractor turns into lead fields."
+    },
+    {
+      "id": "S10-O5",
+      "name": "Samyrrrrrr990/openleads",
+      "url": "https://github.com/Samyrrrrrr990/openleads",
+      "license": "PolyForm Noncommercial 1.0.0 — NOT open source in the OSI sense, and NOT usable commercially without a separate commercial licence (repo ships COMMERCIAL-LICENSE.md)",
+      "maintained": "21 stars, last push 2026-06-15, no GitHub releases; PyPI openleads 4.0.1 (verified via api.github.com and pypi.org/pypi/openleads/json)",
+      "what_it_gives": "The full product shape: one query federated across keyless free public sources (OpenStreetMap local businesses, YC, HN, Wikidata, SEC EDGAR, GitHub, OpenAlex, NPI), company->person expansion via team-page discovery, a 7-signal email waterfall (MX consensus, SPF/DMARC, disposable lists, Gravatar, ground-truth harvest, learned patterns, SMTP RCPT) with a calibrated 0-100 score, and CSV/local-dashboard output. Also does outreach, which T2B does not want.",
+      "coverage": "Explicitly designed for the long tail of local businesses plus startups/companies/developers/researchers/healthcare; industry-agnostic and country-agnostic for the OSM half.",
+      "cost": {"free_tier": "the tool itself is $0 and keyless", "paid": "the licence is the cost: commercial use requires a negotiated commercial licence; plus it bundles an outbound/sending stack T2B does not need", "key_required": false},
+      "install": ".venv/bin/pip install openleads && .venv/bin/openleads find \"marketing agencies in Miami\"   (installs and runs — do not ship it in a paid product under this licence)",
+      "rate_limits": "Per-source, handled internally; no published numbers.",
+      "legal": "BLOCKED FOR OUR USE. PolyForm Noncommercial forbids commercial purpose; the LICENSE file's first line is 'PolyForm Noncommercial License 1.0.0'. Also note it sends cold email as part of its flow, adding consent/opt-out duties that T2B deliberately avoids.",
+      "verdict": "reject as a dependency; adapt as a design reference. It is the single best free blueprint for the federated-waterfall idea and the 7-signal email scoring, and it proves the architecture is buildable, but shipping it would be a licence violation. Buying a commercial licence is the only legitimate reuse path and should be priced before we reimplement.",
+      "integration": "Do not import. Read its source for the federation and verification design; reimplement the parts we need over MIT/Apache-2.0 components so the output stays ours to sell."
+    },
+    {
+      "id": "S10-O6",
+      "name": "eracle/OpenOutFind (standalone half of eracle/OpenOutreach)",
+      "url": "https://github.com/eracle/OpenOutFind",
+      "license": "GPL-3.0",
+      "maintained": "Parent OpenOutreach: 2987 stars, 554 forks, last push 2026-09-07, not archived; no GitHub releases (verified via api.github.com). Requires an LLM key, a BetterContact lead-data key, and (for OpenOutreach) a mailbox.",
+      "what_it_gives": "The orchestration pattern: plain-English product/ICP description -> LLM-generated search keywords -> discovery walk -> LLM qualification with a written per-lead 'reason' -> confidence gate on the paid step -> CSV with email/first_name/last_name/company/title/website/linkedin_url/reason/lead_id/qualified_at. Its export columns are chosen to import into Instantly/Smartlead without column mapping.",
+      "coverage": "Whatever the underlying licensed provider covers; the parent README claims zero platform-ToS surface because it never scrapes — which is precisely why it cannot meet T2B's cost constraint.",
+      "cost": {"free_tier": "BetterContact free account: 40-50 credits, no card", "paid": "one BetterContact credit per verified work address ($15/mo for 200 credits; $49/mo for 1,000 credits), plus LLM tokens", "key_required": true},
+      "install": "uvx --from openoutfind outfind find 10 emails > leads.csv   (or uv tool install openoutreach && openoutreach for the bundled version)",
+      "rate_limits": "Provider-side; not published.",
+      "legal": "GPL-3.0: fine for internal use; if T2B distributes a derivative to customers it must offer source under GPL. The data comes from a licensed provider, so the provider's terms govern the output.",
+      "verdict": "adapt — steal the pipeline contract (intent -> keywords -> discover -> reason -> export) and the export column shape, and reject the paid discovery source. This is the most valuable single document in this track for what T2B's engine should look like.",
+      "integration": "Defines the new orchestration module in front of the current pipeline: customer free-text -> LLM keyword/intent extraction (reuse the criteria handling in ai_filter.py) -> our own source router -> ai_filter.filter_leads for keep/reject + reason -> exporter. Its `reason` field maps onto LeadFilterResult.reason at ai_filter.py:15-18."
+    },
+    {
+      "id": "S10-O7",
+      "name": "Nuclear-Marmalade/dataforge (README also cites ghealysr/forge)",
+      "url": "https://github.com/Nuclear-Marmalade/dataforge",
+      "license": "MIT",
+      "maintained": "52 stars, last push 2026-04-07, not archived (verified via api.github.com). CAUTION: the README's `pip install forge-enrichment` is NOT published — https://pypi.org/pypi/forge-enrichment/json returns no 'info' key (404).",
+      "what_it_gives": "Enrichment of a business database: 6-layer email extraction (mailto, regex, Cloudflare decode, JSON-LD, obfuscation decode, contact-page crawl), SMTP RCPT verification, 30+ tech-stack detection, SSL/site-speed, industry classification, and government importers for FCC ULS (~3M telecom licence holders), the NPI Registry (~7M healthcare providers, free API) and SAM.gov (~900K federal contractors, free API key). Optional local AI via Ollama.",
+      "coverage": "Website enrichment is global; the government importers are US-only but very high quality and free — and they are company/entity records, not consented contact data.",
+      "cost": {"free_tier": "software is MIT and $0; NPI Registry and SAM.gov APIs have free keys; FCC ULS bulk files are free downloads", "paid": "none required", "key_required": false},
+      "install": "git clone https://github.com/Nuclear-Marmalade/dataforge.git && cd dataforge && .venv/bin/pip install -e .   — but it REQUIRES PostgreSQL (FORGE_DB_HOST etc., README config table), and psql is not installed on this box, so treat the DB as a precondition, not a given. Extract the modules rather than running the app.",
+      "rate_limits": "Per-source; the README cites ~16K records/hr web enrichment with 4 workers and ~7-20K/day for the local-AI track.",
+      "legal": "MIT for the code. Government data importers use documented public APIs; the SMTP RCPT verification technique is the same one OpenLeads uses and is a deliverability probe, not a send.",
+      "verdict": "adapt — take the email-extraction layers, the SMTP verification design and the three government importer recipes; do not adopt it as an app because the install path is unpublished and it drags in PostgreSQL.",
+      "integration": "The extraction/verification module behind crawl4ai: given a company domain, produce candidate emails + a confidence tier, then feed the validated record into lead_sourcing.py:62-71."
+    },
+    {
+      "id": "S10-O8",
+      "name": "masteranime/enrichment-kit",
+      "url": "https://github.com/masteranime/enrichment-kit",
+      "license": "MIT (package.json \"license\": \"MIT\", LICENSE file confirms)",
+      "maintained": "39 stars, last push 2026-08-29, not archived; TypeScript, node bin 'enrichment-kit'",
+      "what_it_gives": "A BYO-API-key multi-vendor enrichment waterfall (Apollo/Hunter/SerpAPI-class providers tried in order until one hits) with a CLI — the Clay mechanic without Clay's price. It is TypeScript, so it is a pattern reference for a Python codebase, not a drop-in.",
+      "coverage": "Whatever the customer's own provider keys cover.",
+      "cost": {"free_tier": "the kit is free; the underlying vendors' keys are the customer's cost", "paid": "none to the kit's authors", "key_required": true},
+      "install": "git clone https://github.com/masteranime/enrichment-kit && npm install && npm run build && npx enrichment-kit   (needs the customer's own provider keys; not recommended for our Python venv)",
+      "rate_limits": "Vendor-side; the kit serialises the waterfall.",
+      "legal": "MIT code; each vendor's output terms still apply — which is exactly why a BYOK product must not resell the enriched result (see finding S10-F7).",
+      "verdict": "adapt (reference only) — keep it as the model for the eventual 'customer brings their own key' tier, which is the cleanest way to monetise a heavy customer without incurring vendor resale terms.",
+      "integration": "Not a dependency. Its waterfall ordering and per-hit cost accounting inform the metering design for the pricing proposal below."
+    }
+  ],
+  "recommended_stack": [
+    {
+      "role": "Acquisition — local business, any industry any country",
+      "pick": "gosom/google-maps-scraper",
+      "license": "MIT",
+      "install": "docker pull gosom/google-maps-scraper && docker run -v gmaps-playwright-cache:/opt -v \"$PWD/queries.txt:/queries.txt:ro\" -v \"$PWD/gmaps-output:/out\" gosom/google-maps-scraper -input /queries.txt -results /out/results.csv -depth 1 -email -browser-pool-size 2 -exit-on-inactivity 3m",
+      "why": "MIT, released 24 hours ago, Docker-only, no key, global category+geo coverage and it returns phone + website, which is what LeadSchema needs most.",
+      "fallback": "omkarcloud/google-maps-scraper (MIT, 3470 stars, last push 2026-09-12) if the Docker image cannot run here."
+    },
+    {
+      "role": "Acquisition — hiring / intent signal",
+      "pick": "speedyapply/JobSpy (python-jobspy)",
+      "license": "MIT",
+      "install": ".venv/bin/pip install python-jobspy && .venv/bin/python -c \"from jobspy import scrape_jobs; print(scrape_jobs(site_name=['indeed','linkedin'], search_term='SDR', location='Berlin', results_wanted=20).head())\"",
+      "why": "The only free source that answers 'SaaS companies hiring SDRs' — a company-level hiring signal that a maps adapter cannot produce.",
+      "fallback": "Google Jobs via a SERP adapter (S3 track), which costs per 1,000 SERPs on Apify ($2.50)."
+    },
+    {
+      "role": "Acquisition — open data / registry augmentation",
+      "pick": "OpenStreetMap Overpass + government registries (defer detail to the S1 and S2 tracks — this track did not test them)",
+      "license": "ODbL (OSM) / mixed public-record terms",
+      "install": "no install: plain HTTPS GET to the Overpass endpoint with a proper User-Agent; see research/s1-osm-overpass.json for the verified query shape",
+      "why": "Free, keyless, global, and the only acquisition path with an explicit open licence — the complement to Google Maps for anything Maps misses.",
+      "fallback": "dataforge's NPI / SAM.gov / FCC ULS importers (US-only, MIT code, free APIs)."
+    },
+    {
+      "role": "Enrichment + verification (email, tech signal)",
+      "pick": "patterns from Nuclear-Marmalade/dataforge (MIT) — 6-layer email extraction + SMTP RCPT verification, reimplemented in our venv",
+      "license": "MIT",
+      "install": "git clone https://github.com/Nuclear-Marmalade/dataforge.git /tmp/dataforge  # read forge/enrichment and forge/importers; do not run the app (PostgreSQL is not installed and `pip install forge-enrichment` is not on PyPI)",
+      "why": "Copies proven extraction and verification logic into the existing pipeline; MIT makes that safe.",
+      "fallback": "Findymail (already wired in lead_enrichment.py) only for rows the free path cannot resolve — it is paid, so it must never be the default."
+    },
+    {
+      "role": "Page fetch + structured extraction",
+      "pick": "crawl4ai (Apache-2.0), with httpx + selectolax as the cheap default",
+      "license": "Apache-2.0",
+      "install": ".venv/bin/pip install crawl4ai && .venv/bin/crawl4ai-setup",
+      "why": "LLM-ready markdown and structured extraction from any company site at $0; the browser is only needed for JS-rendered pages.",
+      "fallback": "Firecrawl managed free tier (1,000 credits/month, no card) or Firecrawl self-hosted (AGPL-3.0)."
+    },
+    {
+      "role": "Orchestration shape (design reference, NOT a dependency)",
+      "pick": "eracle/OpenOutFind's pipeline contract + Samyrrrrrr990/openleads' federated waterfall",
+      "license": "GPL-3.0 (OpenOutFind) / PolyForm-Noncommercial (OpenLeads) — read, do not import",
+      "install": "no install; reference only. Optionally run `uvx --from openoutfind outfind find 5` once to observe the flow, accepting its BetterContact key requirement.",
+      "why": "Gives the exact input (plain-English ICP), the intermediate (LLM keywords + per-lead reason) and the output (CSV with reason column) that the customer-facing product must expose.",
+      "fallback": "none needed — this is a specification, not a component."
+    },
+    {
+      "role": "LLM qualification / the 'why this lead'",
+      "pick": "existing ai_filter.filter_leads (deepseek-flash only)",
+      "license": "in-repo (our code)",
+      "install": "already present — ai_filter.py:15-18 defines LeadFilterResult(keep, reason) and ai_filter.py:31-44 builds the OpenRouter client from config KEYS",
+      "why": "The filtering verdict with a written reason is the single feature worth charging for and it already exists in the codebase; it just needs to run over the new sources and surface the reason in the export.",
+      "fallback": "none — do not add a second model; T2B is pinned to deepseek-flash."
+    },
+    {
+      "role": "Delivery (CSV/JSON/Markdown/PDF)",
+      "pick": "BUILD (does not exist anywhere in the repo)",
+      "license": "ours",
+      "install": "n/a — t2b/frontend/assets/js/consumer.js:36-47 shows submitForm() ends at a success state with no export and no POST, so the exporter is net-new work",
+      "why": "Every competitor's onboarding terminates in an export or a CRM push; without one there is no deliverable to sell.",
+      "fallback": "none."
+    }
+  ],
+  "recommended": "Ranked, and honest about what is and is not reusable. (1) ADOPT gosom/google-maps-scraper — MIT, 5823 stars, pushed 2026-09-13, Docker already up on this box, no key, and the only adapter that turns 'dentists in Berlin' and 'roofing contractors in Miami' into rows from the same binary; it is the single largest piece of the acquisition layer for free. (2) ADOPT python-jobspy — MIT, pip-installable into the existing venv, and the only free way to serve the hiring-signal intent ('SaaS companies hiring SDRs'). (3) ADOPT crawl4ai (Apache-2.0) as the page-fetch/extract layer, with httpx+selectolax as the cheap default and Firecrawl's free 1,000 credits/month as a fallback; do not make Firecrawl the primary path or its metering becomes our cost. (4) ADAPT, do not adopt, eracle/OpenOutFind (GPL-3.0): its pipeline contract (plain-English ICP -> LLM keywords -> discovery -> LLM qualification with a written reason -> CSV in importer-ready columns) is exactly what T2B should build, but its discovery source is the paid BetterContact licensed database at $49 per 1,000 credits, which would put a per-lead cost back into a product whose entire thesis is near-zero cost. (5) ADAPT Nuclear-Marmalade/dataforge (MIT) for its 6-layer email extraction, SMTP verification and free government importers, while noting its published install (`pip install forge-enrichment`) does not exist on PyPI and it requires PostgreSQL. (6) REJECT Samyrrrrrr990/openleads as a dependency even though it is the closest thing to the finished product: its LICENSE is PolyForm Noncommercial-1.0.0 and commercial use is sold separately (COMMERCIAL-LICENSE.md), so shipping it in a paid SaaS is a licence violation; buy the commercial licence or reimplement its federated-waterfall design over MIT components. (7) REJECT buying any incumbent's data to resell: Apollo's own pricing FAQ forbids exactly the 'power external products, share data with customers, or resell' use case T2B is. Bottom line: roughly $0 of the stack's runtime cost is paid, and the work to do is the glue — intent parsing, a source router, company->person resolution, an export layer — not a rewrite.",
+  "moat": {
+    "the_question": "If the tools are all open source and the data is all public, what stops a customer doing it themselves?",
+    "plain_answer": "Nothing technical stops them — and pretending otherwise is how this gets priced wrong. A motivated buyer can `docker pull gosom/google-maps-scraper`, run one query and get the same Google Maps rows for $0, and OpenLeads demonstrates a whole federated engine running keyless on a laptop. The incumbents already concede this in their own price sheets: data costs $0.007-$0.05 per lead (LeadMagic, Clay data credits, Snov, BetterContact) while the subscription is $49-$33,500/month. What is actually being sold is convenience, freshness, filtering and formatting — in that order.",
+    "what_is_actually_sold": [
+      "Convenience — no Docker, no rate-limit babysitting, no per-source query syntax, no company->person resolution. The customer types a sentence and receives rows. This is the bulk of the value and it is why $9-$29/month beats $0 plus an afternoon.",
+      "Freshness and de-duplication — a list regenerated on a schedule and de-duplicated against everything already delivered is worth more than the same list twice. lead_sourcing.py:50-59 already implements the dedupe key (company_domain, phone_number); what is missing is the schedule and the delivery history.",
+      "Filtering with a reason — the LLM keep/reject verdict plus a written 'why this lead' (ai_filter.py:15-18). OpenOutFind's README states the point exactly: 'reason is the point. Everybody exports rows; almost nobody exports why this lead.' That sentence is the product.",
+      "Formatting — delivered as CSV/JSON/Markdown/PDF in the customer's column names, ready to import into their tool without mapping. Cheap to build, disproportionately valued, and the whole reason CRM/sequencer integrations are paid tiers at Clay and Hunter.",
+      "Compliance hygiene — the buyer trusts we did not hand them something that will get their domain blacklisted: decided email tiers, CSV-injection sanitisation (lead_sourcing.py:11-33) and one-deletion-per-unsubscribe."
+    ],
+    "what_is_not_a_moat": [
+      "The data — public and free.",
+      "The scrapers — MIT and public.",
+      "The LLM filter — every competitor has the same API.",
+      "The database of leads — it can be regenerated."
+    ],
+    "the_durable_bit": "Source adapters that keep working as Google and the job boards change, plus the per-vertical query library — how you actually query for HVAC contractors in a country with no standard category term. That is operational knowledge accumulated over time and the only thing here that compounds, which argues for treating the adapter layer as maintained infrastructure (tests, health checks, a fallback per source) rather than one-off scripts. It also argues against selling raw volume.",
+    "business_consequence": "Because the moat is convenience rather than ownership, price near the cost of the buyer's own time, sell a recurring delivered list rather than a one-off export, and defend with service (freshness, formatting, support) rather than exclusivity. Never promise exclusivity of data — it cannot be enforced and the first technical buyer will discover it."
+  },
+  "pricing_proposal": {
+    "principle": "Never price a lead as if it were scarce. The incumbents' verified floors are $0.007/credit (LeadMagic, published), ~$0.009/credit (Snov Pro M, published as 'around 0.9c'), $0.0245/credit (Hunter Starter, $49 for 2,000), $0.05+/credit (Clay data credits) and $0.049/lead (BetterContact, the licensed source OpenOutFind uses). T2B's marginal cost is one deepseek-flash qualification call per lead (ai_filter.py:31-44) plus local compute — $0.001-$0.005/lead at most — so it can undercut every one of them without losing money, which is what finally makes 'dirt cheap' achievable rather than aspirational.",
+    "diagnosis_of_current_pricing": "pricing.py:48-74 prices a credit as a lead at $1.67 / $1.50 / $1.20 on Starter / Growth / Pro. Those are the highest per-lead prices in this entire comparison, attached to the least capable engine — a pricing bug, not a positioning choice.",
+    "metering_rule_to_adopt": "Adopt Snov's published sentence as the product rule: 'We don't charge for the search, we only charge for actual results provided.' Searching is unmetered; only delivered leads count; empty results cost nothing; failed enrichment is not charged (also Clay's and Firecrawl's rule). This removes the buyer's fear of experimenting, which is the acquisition channel at this price point.",
+    "proposed_tiers": [
+      {"tier": "Free", "price": "$0/mo, no card", "includes": "1 search/month, up to 50 delivered leads, CSV export, no AI filter", "why": "Matches Firecrawl's no-card free tier and beats a card-gated trial as an acquisition channel. At roughly $0.05 of LLM cost for 50 leads it is affordable to give away."},
+      {"tier": "Starter", "price": "$9/mo", "includes": "10 searches, 1,000 delivered leads (~$0.009/lead), CSV + JSON, AI keep/reject filter", "why": "Undercuts Hunter's Starter ($49 for 2,000 = $0.0245/lead) on cost per delivered lead while costing the customer less to try; LLM cost stays around $1-$5/month."},
+      {"tier": "Growth", "price": "$29/mo (most popular)", "includes": "50 searches, 10,000 leads (~$0.0029/lead), all formats (CSV/JSON/Markdown/PDF), saved searches with monthly refresh", "why": "The freshness/subscription tier — recurring refresh is what makes this revenue recurring rather than a one-off export."},
+      {"tier": "Pro", "price": "$79/mo", "includes": "250 searches, 100,000 leads (~$0.0008/lead), API access, scheduled refresh, priority support", "why": "Still an order of magnitude below Clay's entry tier ($185/mo) and below Apollo's effective seat+credit cost, while remaining profitable at our marginal cost."},
+      {"tier": "BYOK / Agency", "price": "$19/mo platform fee + the customer's own data keys", "includes": "T2B orchestration, filtering and formatting over the customer's provider keys, plus white-label export for agencies", "why": "The Clay mechanic, and the honest way to serve a heavy customer without ever reselling a vendor's data — which Apollo's pricing FAQ forbids."}
+    ],
+    "comparison_anchors": [
+      "Hunter.io: Free 50 credits/mo; Starter $49/mo for 2,000 credits ($0.0245/lead); Growth $149/mo for 10,000 ($0.0149); Scale $299/mo for 25,000 ($0.0120) — https://hunter.io/pricing",
+      "Snov.io: free trial tokens renew at 50/month; paid $39-$738/mo; ~$0.009/credit on Pro M — https://snov.io/pricing",
+      "LeadMagic: credits from $0.007; 1 credit/email, 5/mobile — https://leadmagic.io/pricing",
+      "Clay: Free 100 data credits + 500 actions; paid from $185/mo — https://www.clay.com/pricing",
+      "Apollo: free-forever Starter with a 10,000-credit/month fair-use cap on non-paying accounts; $0.025/credit effective overage — https://www.apollo.io/pricing",
+      "ZoomInfo: no public pricing; ~$32,000 median annual contract (Vendr) — https://pipeline.zoominfo.com/sales/how-much-does-zoominfo-cost",
+      "BetterContact: $15/mo for 200 credits, $49/mo for 1,000 — https://bettercontact.rocks/pricing"
+    ],
+    "honest_caveat": "Apollo's free tier is more generous in raw contact count (10,000 credits/month) than our proposed Starter tier, so raw volume is not the axis on which we win and advertising it as such will fail. We win on (a) breadth — any industry, any country, not just the records inside one vendor's database; (b) no seat pricing and no annual contract; (c) delivered, formatted output including a written reason per lead; and (d) no credit-crunch fear because search is unmetered. Price against the customer's time, not against Apollo's credit count.",
+    "guardrail": "Do not let the AI filter run unbounded on the Free and Starter tiers until the S7 track has produced a measured cost per qualification call; the filter belongs on delivered leads only, and the tier caps above are sized on that assumption."
+  },
+  "verification_plan": "Each step proves one adopted component end to end, with the command to run and the observable that must change. (1) SOURCING, google-maps-scraper: `docker pull gosom/google-maps-scraper`, put one query line such as 'dentists in Berlin' in /tmp/s10/queries.txt, then `mkdir -p /tmp/s10/gmaps-output && docker run -v gmaps-playwright-cache:/opt -v /tmp/s10/queries.txt:/queries.txt:ro -v /tmp/s10/gmaps-output:/out gosom/google-maps-scraper -input /queries.txt -results /out/results.csv -depth 1 -email -browser-pool-size 2 -exit-on-inactivity 3m`; PASS = /tmp/s10/gmaps-output/results.csv exists with a header and >=10 data rows carrying name, address, phone and website. Cost $0, no key. (2) HIRING SIGNAL, JobSpy: `.venv/bin/pip install python-jobspy && .venv/bin/python -c \"from jobspy import scrape_jobs; df=scrape_jobs(site_name=['indeed'], search_term='SDR', location='Berlin', results_wanted=20); print(len(df)); print(list(df.columns))\"`; PASS = a positive row count and a company/job_url column in the printed list. (3) CRAWL/EXTRACT, crawl4ai: `.venv/bin/pip install crawl4ai && .venv/bin/crawl4ai-setup`, then a five-line async script crawling one URL from step 1 and printing `result.markdown[:500]`; PASS = non-empty markdown containing the business's own text. If the Playwright download or the crawl exhausts RAM (watch `free -m`; only ~3.1GB was available during this audit), record it and fall back to httpx+selectolax, which is the S4 track's recommendation. (4) FALLBACK FETCH, Firecrawl free tier: create a free account at firecrawl.dev (1,000 credits/month, no card), `.venv/bin/pip install firecrawl-py`, scrape the same URL, print the markdown length; PASS = 200 response, non-empty markdown, and the credit counter drops by 1. Do not sign up for a paid plan. (5) EXPORT LAYER, the net-new piece: insert 3 rows through state_store.py and produce leads.csv, leads.json and leads.md; PASS = three files exist, each contains the same 3 rows, and the CSV headers match the requested column set — and confirm the current failure first via t2b/frontend/assets/js/consumer.js:36-47, where submitForm() ends at a success state with no POST and no export. (6) SCHEMA BRIDGE: run validate_leads() from lead_sourcing.py:62-71 against {'company': 'Dental Studio Berlin', 'company_domain': 'example.de', 'phone_number': '+4930123456'}; PASS = the missing first_name/last_name are logged, proving finding S10-F4 before any scraper is wired in. (7) LICENCE CHECK before shipping anything: `pip download openleads --no-deps -d /tmp/s10/` and read the licence from the downloaded wheel; PASS = the PolyForm Noncommercial text is confirmed, i.e. the S10-O5 decision is evidence-backed at ship time, not only at research time.",
+  "external_research": [
+    {"what": "apollo.io pricing page (fetched, HTTP 200)", "url": "https://www.apollo.io/pricing", "why": "Confirms the plan structure, the free Starter tier, the 10,000-credit/month fair-use cap and the $0.025/credit overage, and — critically — that reselling the data or powering an external product is forbidden without a partner agreement.", "license": "proprietary service", "verdict": "reject as a source (terms forbid resale); adopt the credit-as-abuse-control idea"},
+    {"what": "hunter.io pricing page (fetched, HTTP 200)", "url": "https://hunter.io/pricing", "why": "The cleanest fully published per-lead benchmark on the market: Free 50 credits/mo, $49/2,000, $149/10,000, $299/25,000 = $0.0245/$0.0149/$0.0120 per lead; also the auto-verification and unlimited-seats mechanics worth copying.", "license": "proprietary service", "verdict": "adopt as the pricing benchmark and the verification UX model"},
+    {"what": "clay.com pricing page (fetched, HTTP 200; rendered text extracted)", "url": "https://www.clay.com/pricing", "why": "Two-meter pricing (data credits + actions), unlimited seats, BYOK skipping data credits, and 'failed lookups are not charged'. The BYOK mechanic is directly reusable for our agency tier.", "license": "proprietary service", "verdict": "adapt — copy BYOK, the waterfall and the no-charge-on-miss rule"},
+    {"what": "snov.io pricing page (fetched, HTTP 200; rendered text extracted)", "url": "https://snov.io/pricing", "why": "The published sentence 'We don't charge for the search, we only charge for actual results provided', plus the ~$0.009-$0.02 per-credit range and the 50-renewing-token free tier.", "license": "proprietary service", "verdict": "adapt — adopt the pricing sentence as our metering rule"},
+    {"what": "leadmagic.io pricing page (fetched, HTTP 200; rendered text extracted)", "url": "https://leadmagic.io/pricing", "why": "The sub-cent anchor: 'credits from $0.007', 1 credit per valid email and 5 per mobile, searching free of credits, and 'credits only deducted on successful results'.", "license": "proprietary service", "verdict": "adapt — the number our pricing must sit near or under"},
+    {"what": "apify.com pricing page (fetched, HTTP 200)", "url": "https://apify.com/pricing", "why": "Free $5/month prepaid usage; CU $0.20; Google SERP $2.50/1,000; Unblocker $1.50/1,000; residential proxy $8/GB — the buy-side anchors if T2B ever outsources a difficult source.", "license": "proprietary service", "verdict": "adapt — a fallback for genuinely blocked sources only, never the core engine"},
+    {"what": "brightdata.com pricing page (fetched, HTTP 200; rendered text extracted)", "url": "https://brightdata.com/pricing", "why": "Proxy and dataset pricing ($1/1,000 requests, $5-$2.50/GB, ~$0.75-$1.00 per 1,000 dataset records, $1,500-$2,000/mo managed plans) — proof the market pays for the pipe, the dataset and the UI as three separate products.", "license": "proprietary service", "verdict": "reject as a cost line; useful only as evidence for how to tier our own offer"},
+    {"what": "firecrawl.dev pricing page (fetched, HTTP 200; rendered text extracted)", "url": "https://www.firecrawl.dev/pricing", "why": "Free 1,000 credits/month with no card, Hobby $19/mo for 5,000 credits, 1 credit per page, 'a scrape that returns no result is not charged' — a genuine free fallback for pages our own crawler cannot reach.", "license": "AGPL-3.0 core / proprietary managed service", "verdict": "adapt — fallback fetcher on the free tier; self-host only under AGPL obligations"},
+    {"what": "phantombuster.com pricing (page would not simplify server-side; figures are search-sourced from PhantomBuster's own support docs)", "url": "https://phantombuster.com/pricing", "why": "Execution-hours metering (Free 30 min/mo, Start $69/20hrs, Grow $159/80hrs, Scale $439/300hrs), no rollover, no top-ups, and the LinkedIn-ban exposure of session-based sourcing.", "license": "proprietary service", "verdict": "reject — both the session-automation source model and the compute-hour metering are things to avoid", "confidence": "low"},
+    {"what": "ZoomInfo cost analysis (no official pricing page exists; Vendr procurement data and buyer reports)", "url": "https://pipeline.zoominfo.com/sales/how-much-does-zoominfo-cost", "why": "Establishes the top of the market: ~$14,995/yr smallest deal, ~$32,000 median annual contract, ~$3 per revealed contact on the base allowance — the umbrella T2B sits under.", "license": "proprietary service", "verdict": "reject as a source; use only as the top-of-market anchor", "confidence": "low"},
+    {"what": "bettercontact.rocks pricing page (fetched, HTTP 200; rendered text extracted)", "url": "https://bettercontact.rocks/pricing", "why": "The licensed discovery + email provider OpenOutFind depends on; $15/mo for 200 credits, $49/mo for 1,000, 1 email = 1 credit — evidence that paid sourcing breaks the dirt-cheap thesis.", "license": "proprietary service", "verdict": "reject — $0.049/lead is 5-7x the market floor"},
+    {"what": "gosom/google-maps-scraper (GitHub API + README)", "url": "https://github.com/gosom/google-maps-scraper", "why": "MIT, 5823 stars, pushed 2026-09-13, release v1.18.0; Docker CLI, REST API and Web UI; exact flags and the guidance to lower concurrency on a smaller machine.", "license": "MIT", "verdict": "adopt — primary free acquisition adapter"},
+    {"what": "speedyapply/JobSpy (GitHub API + PyPI JSON)", "url": "https://github.com/speedyapply/JobSpy", "why": "MIT, 4283 stars, pushed 2026-02-18; PyPI python-jobspy 1.1.82 covering LinkedIn/Indeed/Glassdoor/Google/ZipRecruiter/Bayt — the hiring-signal source.", "license": "MIT", "verdict": "adopt — second acquisition adapter"},
+    {"what": "unclecode/crawl4ai (GitHub API + PyPI JSON)", "url": "https://github.com/unclecode/crawl4ai", "why": "Apache-2.0, 83468 stars, pushed 2026-09-14, v0.9.3 requiring Python >=3.10; the self-hosted LLM-ready crawler that removes Firecrawl's per-page cost.", "license": "Apache-2.0", "verdict": "adopt as the crawl/extract layer, RAM permitting"},
+    {"what": "mendableai/firecrawl (GitHub API)", "url": "https://github.com/mendableai/firecrawl", "why": "AGPL-3.0, 180,321 stars, pushed 2026-09-14, v2.11.0 — the most actively maintained crawling project in this comparison; the licence is the catch for a closed SaaS.", "license": "AGPL-3.0", "verdict": "adapt — free-tier fallback; self-host only if we accept AGPL network-copyleft"},
+    {"what": "eracle/OpenOutFind and eracle/OpenOutreach (GitHub API + READMEs)", "url": "https://github.com/eracle/OpenOutFind", "why": "GPL-3.0, parent 2987 stars, pushed 2026-09-07; the full orchestration contract (ICP -> keywords -> discover -> LLM reason -> CSV) and importer-ready export columns.", "license": "GPL-3.0", "verdict": "adapt the pipeline shape; reject the paid BetterContact discovery source"},
+    {"what": "Samyrrrrrr990/openleads (GitHub API + PyPI + LICENSE file)", "url": "https://github.com/Samyrrrrrr990/openleads", "why": "The closest project to the finished product — keyless federated free sources, company->person expansion, 7-signal email waterfall, CSV/dashboard — and the one whose licence blocks us: PolyForm Noncommercial 1.0.0, commercial licence sold separately.", "license": "PolyForm-Noncommercial-1.0.0", "verdict": "reject as a dependency; adapt as the design reference or negotiate a commercial licence"},
+    {"what": "Nuclear-Marmalade/dataforge (GitHub API + README)", "url": "https://github.com/Nuclear-Marmalade/dataforge", "why": "MIT, 52 stars, pushed 2026-04-07; 6-layer email extraction, SMTP RCPT verification and free government importers (FCC ULS, NPI Registry ~7M records, SAM.gov). Its published install is missing from PyPI and it needs PostgreSQL.", "license": "MIT", "verdict": "adapt the modules; do not adopt the app"},
+    {"what": "masteranime/enrichment-kit (GitHub API + package.json)", "url": "https://github.com/masteranime/enrichment-kit", "why": "MIT, 39 stars, pushed 2026-08-29; BYO-key multi-vendor enrichment waterfall — the Clay mechanic without Clay's price, and the model for a BYOK tier.", "license": "MIT", "verdict": "adapt as a reference for waterfall + metering design"},
+    {"what": "Atum246/keelead (GitHub API + README)", "url": "https://github.com/Atum246/keelead", "why": "MIT, 27 stars, pushed 2026-04-28; a Next.js/CrewAI lead-generation engine claiming 62 sources, Docker, Prisma and an MCP server, needing Ollama for local AI. A competitive signal that this exact product shape is being built elsewhere.", "license": "MIT", "verdict": "reject for our Python venv — too heavy a stack to graft on"},
+    {"what": "omkarcloud/google-maps-scraper (GitHub API)", "url": "https://github.com/omkarcloud/google-maps-scraper", "why": "MIT, 3470 stars, pushed 2026-09-12; a Botasaurus/Chrome-based alternative advertising email, phone and social extraction with no recurring fees.", "license": "MIT", "verdict": "adapt — the fallback if the gosom Docker image will not run on this box"}
+  ],
+  "open_questions": [
+    "What is the measured cost of one deepseek-flash qualification call in this pipeline? The pricing proposal assumes $0.001-$0.005/lead for the AI filter; the S7 (AI extraction) track owns that measurement and the tier caps must be re-checked against it.",
+    "Can gosom/google-maps-scraper actually run under this machine's RAM ceiling? Only ~3.1GB was available during this audit and the watchdog kills at 85% RAM; the documented mitigation is -browser-pool-size 2, but that has not been measured here.",
+    "Does the company->person bridge need a schema change or a relaxed validator? validator.py:4-19 requires first_name/last_name/phone_number while every free source returns companies. The decision (add a CompanyLead model vs infer people) is not made by this track and blocks the acquisition wiring.",
+    "What is OpenLeads' commercial licence price? If the author sells one cheaply enough, buying it may beat reimplementing the federated waterfall; the repo ships COMMERCIAL-LICENSE.md but no public price.",
+    "Is free-source data legally deliverable as a paid list in the EU/UK (GDPR legitimate interest, database rights), or does T2B need a per-jurisdiction policy and a suppression file from day one? This track confirmed the tools' licences but does not give legal advice on the output's data-protection posture.",
+    "PhantomBuster's tier prices could not be read from its own pricing page (it would not render server-side); those figures are second-hand. Verify directly on phantombuster.com before using them in any pricing decision.",
+    "Firecrawl's higher-tier prices were read from a page showing two generations of packaging at once; only the free tier (1,000 credits/month, no card) and Hobby ($19/mo, 5,000 credits) are high confidence.",
+    "Will T2B ever expose an API, or only delivered files? The pricing proposal assumes delivered files first; an API tier changes both the abuse surface and the metering design."
+  ]
+}
