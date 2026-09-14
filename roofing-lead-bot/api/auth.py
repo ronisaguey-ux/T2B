@@ -58,7 +58,7 @@ def register():
 
     # L-06: Check disposable email domains to prevent trial farming
     domain = email.split("@")[-1].strip().lower()
-    from email_validator import DISPOSABLE_DOMAINS
+    from disposable_domains import DISPOSABLE_DOMAINS
     if domain in DISPOSABLE_DOMAINS:
         return jsonify({"error": "Disposable email addresses are not allowed for registration"}), 400
 

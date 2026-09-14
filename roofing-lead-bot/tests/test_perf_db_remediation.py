@@ -41,8 +41,15 @@ def _insert_lead(conn, lead_id, data, created_at="datetime('now')", tenant="tena
 
 def _legacy_fuzzy(name, zip_code, days=30):
     """Exact copy of the pre-fix algorithm (full-window scan + rapidfuzz) used as
-    the reference for the equivalence contract."""
+    the reference for the equivalence contract.
+
+    Nickname canonicalization is explicit here because it used to be a hidden
+    behavior of a vendored rapidfuzz shim; the real library does not map
+    nicknames, and both this reference and the production path now normalize
+    through name_normalize.
+    """
     from rapidfuzz import fuzz as _rfuzz
+    from name_normalize import canonical_text
 
     conn = _get_conn()
     rows = conn.execute(
@@ -57,7 +64,9 @@ def _legacy_fuzzy(name, zip_code, days=30):
             lead_name = (data.get("name") or f"{data.get('first_name', '')} {data.get('last_name', '')}").strip()
             lead_zip = str(data.get("zip") or data.get("zip_code") or "").strip()
             if clean_zip and lead_zip and clean_zip == lead_zip:
-                sim = _rfuzz.token_sort_ratio(clean_name, lead_name)
+                sim = _rfuzz.token_sort_ratio(
+                    canonical_text(clean_name), canonical_text(lead_name)
+                )
                 if sim >= 80.0:
                     return {"lead_id": lead_id, "matched_name": lead_name, "similarity": sim, "created_at": created_at}
         except Exception:

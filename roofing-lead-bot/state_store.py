@@ -241,13 +241,14 @@ def _lead_name_from_data(data: Dict[str, Any]) -> str:
 
 
 def _dedup_canonical_tokens(name_text: str) -> List[str]:
-    """Lowercase \\w+ tokens with nickname canonicalization — mirrors the vendored
-    rapidfuzz.fuzz._normalize that token_sort_ratio applies, so the persisted
-    prefix matches scoring semantics (e.g. 'bob smith' canonicalizes to 'robert
-    smith', exactly like the scorer)."""
-    from rapidfuzz import fuzz as _rfuzz
-    nickname_map = getattr(_rfuzz, "NICKNAME_MAP", None) or {}
-    return [nickname_map.get(t, t) for t in re.findall(r"\w+", (name_text or "").lower())]
+    """Lowercase \\w+ tokens with nickname canonicalization.
+
+    Shares one definition with the scorer (see name_normalize) so the persisted
+    pre-filter key and the fuzzy comparison can never disagree — 'bob smith'
+    canonicalizes to 'robert smith' on both sides.
+    """
+    from name_normalize import canonical_tokens
+    return canonical_tokens(name_text)
 
 
 def _normalize_lead_name_for_dedup(lead_data_json) -> Optional[tuple]:
@@ -1146,6 +1147,7 @@ def find_fuzzy_duplicate_lead(name: str, zip_code: str, days: int = 30) -> Optio
     (bob/robert smith, smith/smit, susan/suzanne smith) fully recalled.
     """
     from rapidfuzz import fuzz
+    from name_normalize import canonical_text
     import json
 
     conn = _get_conn()
@@ -1190,7 +1192,14 @@ def find_fuzzy_duplicate_lead(name: str, zip_code: str, days: int = 30) -> Optio
             lead_zip = str(data.get("zip") or data.get("zip_code") or "").strip()
 
             if clean_zip and lead_zip and clean_zip == lead_zip:
-                sim = fuzz.token_sort_ratio(clean_name, lead_name)
+                # Normalize both sides through the shared canonicalizer, then
+                # score with the real rapidfuzz. The vendored shim used to do the
+                # nickname mapping inside token_sort_ratio; doing it explicitly
+                # keeps the recall documented above while letting a maintained
+                # library own the string metric.
+                sim = fuzz.token_sort_ratio(
+                    canonical_text(clean_name), canonical_text(lead_name)
+                )
                 if sim >= 80.0:
                     logger.info(f"Fuzzy duplicate detected for '{name} {zip_code}' matching lead {lead_id} ('{lead_name} {lead_zip}', sim={sim:.1f}%)")
                     return {

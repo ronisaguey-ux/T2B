@@ -120,11 +120,16 @@ def _reset_limiter_state():
 def _reference_fuzzy_dedupe(name: str, zip_code: str, days: int = 30):
     """ORACLE: inlined pre-fix semantics of find_fuzzy_duplicate_lead.
 
-    Full 30-day scan, per-row json parse, exact zip equality, rapidfuzz
-    token_sort_ratio >= 80, FIRST match in scan (rowid) order wins.
+    Full 30-day scan, per-row json parse, exact zip equality, nickname-canonical
+    rapidfuzz token_sort_ratio >= 80, FIRST match in scan (rowid) order wins.
     Fixers may speed the SQL up but must keep this observable behavior.
+
+    Canonicalization is explicit because it used to be hidden inside a vendored
+    rapidfuzz shim; the real library does not map nicknames, so the oracle and
+    the production path both normalize through name_normalize.
     """
     from rapidfuzz import fuzz
+    from name_normalize import canonical_text
 
     conn = _get_conn()
     rows = conn.execute(
@@ -143,7 +148,9 @@ def _reference_fuzzy_dedupe(name: str, zip_code: str, days: int = 30):
             lead_zip = str(data.get("zip") or data.get("zip_code") or "").strip()
 
             if clean_zip and lead_zip and clean_zip == lead_zip:
-                sim = fuzz.token_sort_ratio(clean_name, lead_name)
+                sim = fuzz.token_sort_ratio(
+                    canonical_text(clean_name), canonical_text(lead_name)
+                )
                 if sim >= 80.0:
                     return {
                         "lead_id": lead_id,

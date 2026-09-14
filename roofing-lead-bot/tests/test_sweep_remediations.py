@@ -103,8 +103,12 @@ def test_h03_and_l01_consent_validation_and_optout_refusal(client):
     assert res_type.status_code == 400
     assert "string" in res_type.get_json().get("error", "").lower()
 
-    # Opted-out number refusal
-    optout_phone = "+19995550199"
+    # Opted-out number refusal.
+    # 202-555-0199 is a valid NANP number (202 is a real area code, 555-01xx is
+    # reserved for fiction). The previous value, +19995550199, is not valid —
+    # area code 999 does not exist — and only passed because a repo-root
+    # phonenumbers shim accepted any digit string.
+    optout_phone = "+12025550199"
     record_optout("sms", optout_phone, evidence="STOP")
 
     res_optout = client.post("/api/consent", json={"checkbox": True, "phone": optout_phone})

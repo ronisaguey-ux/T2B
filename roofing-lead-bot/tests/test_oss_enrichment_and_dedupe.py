@@ -6,8 +6,43 @@ from state_store import _get_conn, find_fuzzy_duplicate_lead
 from lead_enrichment import enrich_lead_oss, probe_domain_mx, generate_email_permutations
 
 
-def test_oss_enrichment_dns_probe_valid_mx():
+def _patch_enrichment_network(monkeypatch, mx_ok=True):
+    """Make enrich_lead_oss offline and deterministic.
+
+    Two separate live lookups have to be neutralised: our own MX probe, and
+    email-validator's `check_deliverability=True`, which does its own DNS query
+    per candidate. Tests here previously passed only because a repo-root `dns/`
+    shim fabricated an MX for every domain — so they asserted success without
+    ever exercising a real lookup.
+    """
+    import lead_enrichment
+
+    if mx_ok:
+        monkeypatch.setattr(
+            lead_enrichment, "probe_domain_mx",
+            lambda domain: (True, f"MX found: mail.{domain}"),
+        )
+    else:
+        monkeypatch.setattr(
+            lead_enrichment, "probe_domain_mx",
+            lambda domain: (False, "Null MX: no mail exchanger"),
+        )
+
+    class _Validated:
+        def __init__(self, email):
+            self.normalized = email
+            self.email = email
+
+    monkeypatch.setattr(
+        lead_enrichment, "validate_email",
+        lambda cand, check_deliverability=True: _Validated(cand.lower()),
+    )
+    lead_enrichment._domain_mx_cache.clear()
+
+
+def test_oss_enrichment_dns_probe_valid_mx(monkeypatch):
     """B8-T1: Valid domain MX results in valid email status."""
+    _patch_enrichment_network(monkeypatch, mx_ok=True)
     lead = {
         "first_name": "Carlos",
         "last_name": "Mendez",
@@ -20,8 +55,9 @@ def test_oss_enrichment_dns_probe_valid_mx():
     assert "MX found" in enriched["evidence"]
 
 
-def test_oss_enrichment_dns_probe_null_mx():
+def test_oss_enrichment_dns_probe_null_mx(monkeypatch):
     """B8-T1: Null / nonexistent MX records results in invalid email status."""
+    _patch_enrichment_network(monkeypatch, mx_ok=False)
     lead = {
         "first_name": "Test",
         "last_name": "User",
@@ -34,8 +70,31 @@ def test_oss_enrichment_dns_probe_null_mx():
     assert enriched["enrichment_status"] == "no_mx"
 
 
-def test_oss_enrichment_score_gate():
+def test_dns_probe_reports_failure_for_a_domain_with_no_mx(monkeypatch):
+    """The MX probe must be able to FAIL.
+
+    This is the regression guard for the removed shim: it returned a fabricated
+    MX record for every domain that was not one of five hard-coded strings, so
+    probe_domain_mx could never reject anything and bad leads were enriched as
+    if valid.
+    """
+    import dns.resolver
+    import lead_enrichment
+
+    def _nxdomain(*a, **k):
+        raise dns.resolver.NXDOMAIN("no such domain")
+
+    monkeypatch.setattr(dns.resolver, "resolve", _nxdomain)
+    lead_enrichment._domain_mx_cache.clear()
+
+    has_mx, evidence = probe_domain_mx("this-domain-does-not-exist-xyz123.com")
+    assert has_mx is False
+    assert "error" in evidence.lower()
+
+
+def test_oss_enrichment_score_gate(monkeypatch):
     """B8-T1: Enrichment is gated to score >= 45."""
+    _patch_enrichment_network(monkeypatch, mx_ok=True)
     lead_low = {
         "first_name": "Low",
         "last_name": "Score",
