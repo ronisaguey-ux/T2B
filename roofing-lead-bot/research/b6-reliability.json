@@ -1,0 +1,472 @@
+{
+  "track": "B6",
+  "agent": "reliability-ops-observability",
+  "summary": "T2B has no working deployment and no working alarm. Port 5000 is held by helpotron's uvicorn (pid 2392946, cwd /home/roni/Roni_workspace/helpotron), T2B runs nowhere on this box, and the Cloudflare route t2b.helpotron.dpdns.org points at that same :5000 — so the public T2B hostname serves another product and every T2B webhook fails. The only alert path is a cron entry whose log redirect targets /home/roni/Roni_workspace/t2b/backups/, a directory that does not exist (measured: bash redirect exits 1), so neither the down-alert nor the nightly backup has ever run; and even if it ran, T2B_ALERT_WEBHOOK is unset (t2b_alert.sh:18 becomes log-only) and the probe accepts helpotron's 200, so it could never fire. The circuit breaker is real code but in-memory only with no persistence, admits every concurrent caller in HALF_OPEN (measured 10/10) instead of one probe, has no sliding window or minimum-call guard, and /health reports a shadow findymail breaker that carries no traffic. Retries are either dead (closing.py:21 wraps a function that swallows all exceptions and returns None — measured 1 Stripe attempt, not 3) or uncapped against a paid provider (enrichment: up to 4 billable Findymail calls per lead), and nurture steps are written to sequence_event as 'sent' before the send, so a provider 5xx silently drops the touch forever. There is no correlation id in practice (set_trace_id is imported and never called), no log file, no /health that can go red, and no graceful shutdown — if this broke at 3am, nobody would know and the evidence would not survive the process. The one positive: backup_db.py produces a verified, restorable SQLite copy (integrity ok, 23 tables, row counts match), but nothing schedules it and it has never left the machine.",
+  "severity": "blocker",
+  "verification_plan": "Run these in order from /home/roni/Roni_workspace/t2b/roofing-lead-bot unless a path says otherwise. (1) Suite baseline: `.venv/bin/python -m pytest tests/ -q` -> 239 passed in ~17-31s (measured twice: 17.35s and 31.43s). (2) Deployment truth: `ss -ltnp | grep -E '5000|5001'`, `readlink /proc/$(ss -ltnp | grep 5000 | grep -oP 'pid=\\K[0-9]+' | head -1)/cwd` -> /home/roni/Roni_workspace/helpotron, `curl -s http://127.0.0.1:5000/health` -> {\"status\":\"ok\"} which is NOT T2B's payload; `ps aux | grep -E 'roofing|waitress|main.py serve'` -> nothing; `docker ps` -> empty; `systemctl --user list-units | grep -i t2b` -> only the tunnel. (3) Alerting truth: `crontab -l`; `ls -d /home/roni/Roni_workspace/t2b/backups` -> missing; `bash -c 'true >> /home/roni/Roni_workspace/t2b/backups/backup.log'; echo $?` -> 1; `T2B_ALERT_STATE=/tmp/x T2B_HEALTH_URL=http://127.0.0.1:59999/health bash /home/roni/Roni_workspace/t2b/scripts/t2b_alert.sh` -> prints DOWN detected and exits 0 without sending (no webhook). (4) Breaker truth: run the stampede probe (trip a threshold=1 breaker, spawn 10 threads) -> admitted count must be 1 after the fix, 10 today; `python -c \"import circuit_breaker as c, lead_enrichment as le; print(c.findymail_breaker is le.findymail_breaker)\"` -> False today, True after T6-X11; start a NEW process after tripping a breaker -> state CLOSED today (no persistence), OPEN after T6-X6. (5) Retry truth: patch stripe.checkout.Session.create to raise and count calls -> 1 today, 3 after T6-X5. (6) Sequence truth: on a COPY of user_state.db (never the live file), patch sequences.get_channel to raise, call execute_sequence_step -> sequence_event row status 'sent' today, 'failed' after T6-X3; then tick_sequences() -> 0 dispatched today because the event exists. (7) Backup truth: `cp user_state.db /tmp/verify.db && python backup_db.py /tmp/verify.db /tmp/b6backups` then open the target and assert `PRAGMA integrity_check`='ok' and row counts match (measured: 23 tables, contractor_account 20=20, outbound_messages 2=2); `ls -la backups/` shows the newest file dated 2026-09-02 today. (8) Logging truth: `curl -si -H 'X-Request-ID: cid-1' http://127.0.0.1:5001/health | grep -i x-request-id` -> empty today; `grep -rn 'set_trace_id' roofing-lead-bot --include=*.py` -> only the definition and the unused import. (9) Shutdown truth: by pid only, `kill -TERM <t2b pid>` and `grep -E 'worker stopped|scheduler loop stopped' $T2B_LOG` -> absent today, present after T6-X8. Every 'today' number above is what a reviewer should reproduce first; every 'after' number is the acceptance test for the corresponding fix.",
+  "external_research": [
+    {
+      "what": "resilience4j CircuitBreakerConfig defaults and the sliding-window/minimum-calls model",
+      "url": "https://github.com/resilience4j/resilience4j/blob/master/resilience4j-circuitbreaker/src/main/java/io/github/resilience4j/circuitbreaker/CircuitBreakerConfig.java",
+      "why": "Defines the canonical parameter set T2B's breaker lacks: slidingWindowSize, minimumNumberOfCalls, failureRateThreshold, permittedNumberOfCallsInHalfOpenState, waitDurationInOpenState. T2B has only a bare consecutive-failure counter, which is the false-trip bug in T6-F6.",
+      "license": "Apache-2.0",
+      "verdict": "adopt - mirror the parameter names so the breaker is tunable from config rather than hardcoded at circuit_breaker.py:121-143"
+    },
+    {
+      "what": "resilience4j circuit-breaker configuration reference (defaults: failureRateThreshold 50%, slidingWindowSize 100, minimumNumberOfCalls 100, permittedNumberOfCallsInHalfOpenState 10, waitDurationInOpenState 60s)",
+      "url": "https://deepwiki.com/resilience4j/resilience4j/2.2-circuit-breaker-configuration",
+      "why": "Gives concrete starting numbers and the explicit warning that minimumNumberOfCalls > slidingWindowSize means the breaker can never open. Useful for setting T2B defaults (minimumNumberOfCalls=10, window=50, rate 0.5) so low-traffic T2B does not trip on noise.",
+      "license": "documentation (DeepWiki, Apache-2.0 project)",
+      "verdict": "adapt - use the shapes and guard rails, not the 100-call default which is wrong for T2B's traffic volume"
+    },
+    {
+      "what": "Polly single-probe HALF_OPEN guarantee (5.0.5 changelog and CircuitBreakerSpecs)",
+      "url": "https://github.com/App-vNext/Polly/blob/1b4faedbdbfc6290071f0800d6c6c15f8119ece6/src/Polly.Specs/CircuitBreaker/CircuitBreakerSpecs.cs",
+      "why": "The spec tests secondDelegateExecutedInHalfOpenState/RejectedInHalfOpenState codify exactly what T2B's circuit_breaker.py gets wrong: one trial call per break duration, losers rejected fast. This is the fix for T6-F5 (measured 10/10 admitted).",
+      "license": "BSD-3-Clause",
+      "verdict": "adopt - implement a _probe_in_flight token as described in T6-X6"
+    },
+    {
+      "what": "Polly v8 retry + circuit breaker nesting pitfall (predicate mismatch, retries stopping early)",
+      "url": "https://www.weblineglobal.com/blog/polly-v8-retry-circuit-breaker-retries-stop-early/",
+      "why": "Explains the failure mode T2B has twice: a resilience layer that never sees the outcome it is supposed to handle. T2B's closing.py retry never sees the exception (T6-F9) and @timed swallows it (T6-F8). The article's rule - outer policy dictates completion and predicates must be shared - is directly applicable to error_handler.py + monitor.py.",
+      "license": "article (vendor blog)",
+      "verdict": "adapt - align the retry/observability layers so an exception reaches the retry and a failure cannot be reported as success"
+    },
+    {
+      "what": "structlog framework integration and contextvars-based correlation ids (merge_contextvars first, bind at request boundary, reset the token in teardown)",
+      "url": "https://www.structlog.org/en/25.5.0/_sources/frameworks.md",
+      "why": "T2B already has the plumbing (monitor.py contextvars) but never binds or logs it. This gives the minimal correct shape for Flask: configure logging before the app, bind X-Request-ID in before_request, echo it, reset in teardown, never generate ids inside a Formatter.",
+      "license": "Apache-2.0 / MIT (structlog docs)",
+      "verdict": "adapt - no new dependency needed; wire the existing monitor contextvar into a logging Filter (T6-X9)"
+    },
+    {
+      "what": "Python contextvars standard library semantics (propagation into asyncio tasks and threads)",
+      "url": "https://docs.python.org/3/library/contextvars.html",
+      "why": "T2B runs four kinds of execution context (waitress request threads, the worker thread, the scheduler thread, asyncio loop threads). Explains why the current per-thread lazy id in monitor.get_trace_id produces several unrelated ids for one lead, and what must be copied explicitly across threads.",
+      "license": "PSF-2.0 (Python docs)",
+      "verdict": "adopt - store the id once at the request boundary and copy it into worker/scheduler work items"
+    },
+    {
+      "what": "Docker Compose service restart policy and stop grace period reference (restart: unless-stopped, stop_grace_period, healthcheck semantics)",
+      "url": "https://docs.docker.com/reference/compose-file/services/",
+      "why": "T2B's compose already sets restart:unless-stopped (docker-compose.yml:17), which is exactly why the in-memory breaker (T6-F4) is defeated by restarts; and it defines no stop_grace_period, which is why SIGTERM severs in-flight work (T6-F15). This is the canonical behaviour reference for both fixes.",
+      "license": "documentation (Docker, Apache-2.0)",
+      "verdict": "adopt - keep restart:unless-stopped but add stop_grace_period: 30s and persist breaker state so a restart is not a clean slate"
+    },
+    {
+      "what": "SQLite online backup API semantics (source.backup(dest) and WAL checkpoint) plus integrity_check",
+      "url": "https://www.sqlite.org/backup.html",
+      "why": "backup_db.py:26-37 already uses the correct API. The missing pieces versus the canonical recipe are verification and retention, which is what T6-X10 adds. Confirms that a copied DB must be opened and integrity_check'd rather than assumed good.",
+      "license": "public domain (SQLite)",
+      "verdict": "adopt - keep the .backup call, add PRAGMA integrity_check plus row-count comparison and a scheduled restore test"
+    },
+    {
+      "what": "Findymail credit pricing (1 email found = 1 credit; plan-dependent ~$0.0085-$0.049 per email) - cross-referenced from research/b1-economics.json for the retry cost math",
+      "url": "https://fullenrich.com/content/findymail-pricing",
+      "why": "Supplies the per-attempt price needed to turn T6-F11's '4x retry' into a dollar figure: worst case $0.196 per lead against a $1.20-$1.67 per-lead sale price (pricing.py:48-75).",
+      "license": "third-party pricing page",
+      "verdict": "adapt - use as the cost constant for the retry budget; re-check the rate card before pricing decisions"
+    }
+  ],
+  "open_questions": [
+    "Was T2B ever intentionally deployed on this box, and is the t2b.helpotron.dpdns.org ingress pointing at :5000 a copy-paste error or a deliberate temporary proxy to helpotron? Nothing in the repo, crontab or systemd answers this; the owner can settle it in one line, and it decides whether T6-F2 is a misconfiguration or an abandoned deployment.",
+    "Are the Twilio/Telegram/Stripe webhooks currently registered against the t2b hostname or the helpotron one? I could not check the provider dashboards without credentials, and that determines how much lead traffic is being delivered to the wrong app right now.",
+    "Does the production process run under docker-compose, a bare `main.py serve`, or something else? The Dockerfile and compose file exist, no container is running, and no unit file exists, so 'cold boot' behaviour is unverifiable from here. Settle it by finding the process that starts T2B on a real cold boot (or by observing that none does).",
+    "Was /home/roni/Roni_workspace/t2b/backups deleted after the crontab was installed, or was the crontab written with a path that never existed? Either way the jobs have not run since at least 2026-09-02; the owner's shell history would date the deletion.",
+    "Is enrichment (lead_enrichment.enrich_emails / enrich_emails_async) actually invoked by any pipeline path in a fuller build? In this tree it has no caller, which makes the 4x retry cost latent. If another track finds a caller, T6-F11 rises from latent cost bug to active one.",
+    "Do the paid-provider accounts (DeepSeek, Findymail, OpenRouter, Twilio) have spending caps set at the provider? That, not application code, is the last line of defence against a crash-loop or retry storm multiplying cost, and I cannot read provider dashboards from here."
+  ],
+  "findings": [
+    {
+      "id": "T6-F1",
+      "title": "The alert cron cannot run: it redirects its log into a directory that does not exist",
+      "symptom": "Operator receives no Telegram or email alert for any failure, ever; cron fails silently every 2 minutes.",
+      "root_cause": "The installed crontab writes both jobs' output to /home/roni/Roni_workspace/t2b/backups/. That directory does not exist, so the shell cannot open the redirect and the command never executes (dash/bash fail the whole simple command).",
+      "evidence": [
+        "crontab -l -> '33 3 * * * /home/roni/Roni_workspace/t2b/scripts/t2b_backup.sh >> /home/roni/Roni_workspace/t2b/backups/backup.log 2>&1' and '*/2 * * * * /home/roni/Roni_workspace/t2b/scripts/t2b_alert.sh >> /home/roni/Roni_workspace/t2b/backups/alert.log 2>&1'",
+        "ls -d /home/roni/Roni_workspace/t2b/backups -> No such file or directory",
+        "measured: bash -c 'true >> /home/roni/Roni_workspace/t2b/backups/backup.log' -> exit=1, stderr 'No such file or directory'",
+        "ls /home/roni/Roni_workspace/t2b/scripts/ -> only t2b_alert.sh and t2b_backup.sh; t2b_metrics_alert.sh lives in roofing-lead-bot/scripts/ and is in no crontab"
+      ],
+      "confidence": "high",
+      "impact": "Every failure-detection and backup promise in the repo is inert: no downtime alert, no nightly DB backup, no cost/latency alert. Money is lost while nobody is looking, which is exactly the failure this track exists to catch."
+    },
+    {
+      "id": "T6-F2",
+      "title": "T2B is not running, and its public hostname is routed to a different application",
+      "symptom": "t2b.helpotron.dpdns.org answers with another product's API; no T2B process exists on the box.",
+      "root_cause": "cloudflared routes the t2b hostname to localhost:5000, but port 5000 is held by the helpotron uvicorn started on Sep 12. Nothing starts T2B: no systemd unit, no running container, no supervisor entry.",
+      "evidence": [
+        "ss -ltnp | grep 5000 -> users:((\"uvicorn\",pid=2392946,fd=15))",
+        "readlink /proc/2392946/cwd -> /home/roni/Roni_workspace/helpotron ; cmdline -> uvicorn server.main:app --host 0.0.0.0 --port 5000",
+        "curl -s http://127.0.0.1:5000/health -> {\"status\":\"ok\"} (T2B returns {\"status\":\"healthy\",\"service\":\"t2b-engine\",\"circuit\":{...}} at app.py:589-602)",
+        "grep hostname/service /home/roni-saguey/.cloudflared/helpotron.yml -> 't2b.helpotron.dpdns.org' service: http://localhost:5000",
+        "ps aux | grep -E 'roofing|waitress|main.py serve' -> no output; docker ps -> no containers; systemctl --user | grep -i t2b -> only helpotron-tunnel.service"
+      ],
+      "confidence": "high",
+      "impact": "The product is 100% down right now and the URL a contractor would use serves an unrelated app. Every T2B webhook and every lead is lost. This is the single largest reliability defect on the board."
+    },
+    {
+      "id": "T6-F3",
+      "title": "The down-alert probes only for HTTP 200 and has no webhook configured, so it cannot fire",
+      "symptom": "Even with cron repaired, T2B going down produces no notification; helpotron answering :5000 makes the check read 'up'.",
+      "root_cause": "t2b_alert.sh:24 tests only curl success and never inspects the body; the T2B payload is distinguishable (service=t2b-engine) but unchecked. Line 18 turns the script into log-only mode when T2B_ALERT_WEBHOOK is unset, and the crontab line does not set it.",
+      "evidence": [
+        "scripts/t2b_alert.sh:11 HEALTH_URL defaults to http://localhost:5000/health",
+        "scripts/t2b_alert.sh:24 `if curl -fsS -m 10 \"$HEALTH_URL\" >/dev/null 2>&1; then ... exit 0`",
+        "scripts/t2b_alert.sh:18 `[ -z \"$ALERT_WEBHOOK\" ] && return 0   # no webhook configured -> log-only mode`",
+        "crontab -l line has no T2B_ALERT_WEBHOOK= prefix",
+        "measured: T2B_ALERT_STATE=/tmp/opencode/b6/alertstate T2B_HEALTH_URL=http://127.0.0.1:59999/health bash scripts/t2b_alert.sh -> exit=0, stderr 'DOWN detected', zero network calls (state file created, no send attempted)"
+      ],
+      "confidence": "high",
+      "impact": "The only mechanism that could tell the owner about a 3am outage never sends, and cannot tell T2B apart from the app squatting on its port. Mean time to detection is effectively infinite."
+    },
+    {
+      "id": "T6-F4",
+      "title": "Circuit breaker state is in-process only and is lost on every restart, so a crash loop is never short-circuited",
+      "symptom": "A provider outage plus process restarts = the breaker reopens from zero and hammers the failing dependency again on every boot.",
+      "root_cause": "CircuitBreaker keeps failure_count/last_failure_time/state as plain instance attributes (circuit_breaker.py:36-41) with no persistence API. record_event is written when a breaker opens (circuit_breaker.py:51-56) but nothing ever reads breaker history back. The module-level breakers are constructed fresh at import (circuit_breaker.py:121-143).",
+      "evidence": [
+        "circuit_breaker.py:36-41 — failure_count/last_failure_time/state assigned in __init__, no load()",
+        "circuit_breaker.py:51-56 — on OPEN, record_event('breaker_open') is written; no read/restore anywhere in the repo",
+        "measured: [m for m in dir(breaker) if 'save'/'load'/'serial'/'dump' in m] -> []",
+        "measured module-level breakers -> {'openrouter_breaker': 5, 'findymail_breaker': 3, 'deepseek_breaker': 3, 'gemini_breaker': 3} (hardcoded, not config-driven)"
+      ],
+      "confidence": "high",
+      "impact": "The breaker's stated purpose is defeated by the deployment model it runs under (docker-compose restart:unless-stopped restarts a crashing app every few seconds; each boot is a fresh failure budget). A dependency outage becomes a restart storm against it. Thresholds are code constants, so tuning needs a deploy."
+    },
+    {
+      "id": "T6-F5",
+      "title": "HALF_OPEN is a stampede: every concurrent caller is admitted, not one probe",
+      "symptom": "When a degraded provider starts recovering, the full in-flight load hits it at once and re-trips the breaker, causing flapping.",
+      "root_cause": "call()/async_call() transition OPEN->HALF_OPEN under the lock, then release the lock before executing (circuit_breaker.py:68-84 and :95-110). No permit counter, no probe token, no max time in HALF_OPEN. Every waiting thread that observes HALF_OPEN proceeds.",
+      "evidence": [
+        "circuit_breaker.py:68-75 — lock held only for the state check; released before func(*args, **kwargs) at :78",
+        "circuit_breaker.py:79-83 — success path closes the circuit; there is no single-probe gate",
+        "measured: breaker threshold=1 tripped, then 10 threads called through it -> 'concurrent callers admitted through HALF_OPEN = 10'",
+        "Polly 5.0.5 changelog: 'Prevent request stampede during half-open state... Enforce only one new trial call per break duration'; resilience4j bounds it with permittedNumberOfCallsInHalfOpenState"
+      ],
+      "confidence": "high",
+      "impact": "Recovery is the moment of peak load on a just-recovered dependency. Flapping keeps the app degraded longer and burns retries/money against a sick provider. With waitress threads=24 (main.py:30) up to 24 simultaneous probes."
+    },
+    {
+      "id": "T6-F6",
+      "title": "Failure counting has no sliding window and no minimum-throughput guard, so old unrelated failures trip the breaker",
+      "symptom": "The app stops calling a healthy provider after a handful of failures spread over days or weeks.",
+      "root_cause": "failure_count only ever increments (circuit_breaker.py:87, :113) and only resets after a successful HALF_OPEN probe (:83, :109). Successes while CLOSED do not decay it. There is no time window and no minimum call count, so 3 failures among 10,000 successes still opens the circuit.",
+      "evidence": [
+        "circuit_breaker.py:87 `self.failure_count += 1` on every exception (same at :113 in async_call)",
+        "circuit_breaker.py:79-83 — reset only inside the HALF_OPEN success branch; the CLOSED success path leaves failure_count untouched",
+        "no window/minimum-calls parameters exist in __init__ (circuit_breaker.py:29-41)",
+        "resilience4j failureRateThreshold uses a sliding window plus minimumNumberOfCalls specifically to prevent this false-trip class"
+      ],
+      "confidence": "high",
+      "impact": "Silent false outages: enrichment/LLM paths return circuit_open against a healthy provider, so leads get canned fallback replies and enrichment is skipped. The state is invisible outside /health, so quality drops with no diagnosable cause."
+    },
+    {
+      "id": "T6-F7",
+      "title": "/health reports a findymail breaker that no request path uses; real traffic is governed by a different, differently-tuned breaker",
+      "symptom": "The alert/dashboard says findymail is CLOSED while enrichment is actually tripping a second breaker with a different threshold.",
+      "root_cause": "circuit_breaker.py:127-131 defines findymail_breaker (threshold 3, 60s). lead_enrichment.py:21 shadows it with a second CircuitBreaker(name='findymail', failure_threshold=5, 60s) and all real calls go through the local one (lead_enrichment.py:169, :276). app.py:593 imports the unused one for /health.",
+      "evidence": [
+        "measured: circuit_breaker.findymail_breaker is lead_enrichment.findymail_breaker -> False",
+        "measured: cb findymail threshold/timeout: 3 60.0 ; le findymail threshold/timeout: 5 60.0",
+        "lead_enrichment.py:21 defines the local breaker; :169 and :276 call it",
+        "app.py:593 `from circuit_breaker import deepseek_breaker, gemini_breaker, findymail_breaker`; app.py:600 serialises its state into /health"
+      ],
+      "confidence": "high",
+      "impact": "The one observability surface for breaker state lies about the dependency that actually costs money. Two thresholds for one dependency also means the documented tuning is not the enforced tuning."
+    },
+    {
+      "id": "T6-F8",
+      "title": "@timed swallows every exception and returns None, hiding failures and defeating the retry decorator above/below it",
+      "symptom": "A function that raises reports success to its caller as None; retries never run; callers dereference None or show a blank result.",
+      "root_cause": "monitor.timed catches Exception, logs the PERF line, then falls off the end of the wrapper without re-raising (monitor.py:49-55). The only decorated functions are closing.create_stripe_payment_link (closing.py:22) and lead_enrichment.enrich_emails (lead_enrichment.py:209).",
+      "evidence": [
+        "monitor.py:49-54 `except Exception as e: logger.error(...)` then end of function — no `raise`",
+        "measured: @timed def boom(): raise ValueError -> caller received None, log line 'PERF trace=b235cb71 fn=boom ms=0.0 error=ValueError: real failure'",
+        "grep -rn '@timed' -> exactly closing.py:22 and lead_enrichment.py:209"
+      ],
+      "confidence": "high",
+      "impact": "Errors on the payment-link path and the enrichment-batch path become a silent None. This is the mechanism that makes the outer retry dead code (T6-F9) and lets a failed Stripe session look like a successful call. In lead_enrichment a failed batch returns None instead of a list."
+    },
+    {
+      "id": "T6-F9",
+      "title": "The Stripe retry is dead code: the decorated function catches everything and returns None",
+      "symptom": "A transient Stripe network blip permanently loses the checkout link; the log shows a single attempt.",
+      "root_cause": "closing.py:21 applies @retry_with_backoff(max_retries=2), but the body wraps the Stripe call in try/except Exception -> log and return None (closing.py:52-73). retry_with_backoff only fires when retryable exceptions propagate (error_handler.py:38-44); they never do.",
+      "evidence": [
+        "closing.py:21 `@retry_with_backoff(max_retries=2, base_delay=1.0)`",
+        "closing.py:71-73 `except Exception as e: logger.error(...); return None`",
+        "error_handler.py:38 `except retryable_exceptions as e:` — the decorator can only act on a raised exception",
+        "measured: with stripe.checkout.Session.create patched to raise ConnectionError, create_stripe_payment_link() returned None and Session.create was called 1 time (max_retries=2 implies 3 attempts)"
+      ],
+      "confidence": "high",
+      "impact": "Transient failures — exactly what the retry exists for — are not retried on the only revenue path. A failed link creation is indistinguishable from success-with-no-URL, so the sale is lost silently."
+    },
+    {
+      "id": "T6-F10",
+      "title": "The Stripe idempotency key is fresh per invocation, so enabling the retry would create duplicate checkout sessions",
+      "symptom": "If T6-F9 is fixed without changing the key, a retried payment-link creation can produce two live Stripe sessions for one purchase intent.",
+      "root_cause": "_make_idempotency_key mixes in str(uuid.uuid4()) on every call (closing.py:15-18), so each attempt gets a different key and Stripe cannot deduplicate. The key is reused only if the caller passes idempotency_key; no caller does.",
+      "evidence": [
+        "closing.py:15-18 `unique = str(uuid.uuid4()); raw = f\"{plan_id}:{amount}:{contractor_id}:{unique}\"`",
+        "closing.py:50 `idem_key = idempotency_key or _make_idempotency_key(plan.id, amount, contractor_id)`",
+        "grep for production callers passing idempotency_key -> none (app.py passes plan/contractor/metadata only)"
+      ],
+      "confidence": "high",
+      "impact": "Money risk: duplicate $15/$30 checkout sessions, each of which can be paid — a contractor charged twice. The retry must be made idempotent before it is enabled."
+    },
+    {
+      "id": "T6-F11",
+      "title": "Enrichment retry multiplies billable Findymail calls 4x per lead with no cost cap of its own",
+      "symptom": "During partial Findymail degradation (429/5xx on some calls but not all) each affected lead is billed for up to four provider calls instead of one.",
+      "root_cause": "lead_enrichment.py:147 sets max_retries=3 with backoff_factor=3.0; a transient HTTP status is converted into ConnectionError (:194-196) and retried for 4 total billable attempts per lead, sleeping 2s/6s/18s plus jitter. The only bound is the co-located breaker tripping after 5 failures, which is incidental. The async path (:245-304) has no retry at all, so behaviour differs by call site.",
+      "evidence": [
+        "lead_enrichment.py:147 `@retry_with_backoff(max_retries=3, base_delay=2.0, backoff_factor=3.0)`",
+        "lead_enrichment.py:181-183 `if resp.status_code in (429, 502, 503, 504): resp.raise_for_status()`",
+        "lead_enrichment.py:194-196 converts a transient HTTPError into ConnectionError, which is in DEFAULT_RETRYABLE (error_handler.py:9-12) and therefore retried",
+        "error_handler.py:34 `total_attempts = max_retries + 1  # 1 initial + N retries`",
+        "cost basis cross-referenced from research/b1-economics.json external_research[5]: Findymail 1 credit/email, ~$0.0085-$0.049 per verified email (fullenrich.com/content/findymail-pricing), against $1.20-$1.67 per lead (pricing.py:48-75)",
+        "no production caller of enrich_emails today: grep -rn 'enrich_emails' -> only lead_enrichment.py:210 and :215"
+      ],
+      "confidence": "high",
+      "impact": "Worst case 4 x $0.049 = $0.196 of Findymail spend per lead against a $1.20 Pro lead (16% of revenue, ~5x the expected enrichment cost). Latent today because the stage has no caller — which is exactly why it will be wired in later and forgotten. No cost counter, no per-run budget, no alert on enrichment cost."
+    },
+    {
+      "id": "T6-F12",
+      "title": "Nurture sequence steps are marked 'sent' before the send, so a provider failure permanently loses the touch",
+      "symptom": "A lead silently stops receiving follow-ups; the database says every step was sent.",
+      "root_cause": "execute_sequence_step inserts sequence_event with status 'sent' (sequences.py:164-170) BEFORE calling adapter.send_text (sequences.py:178). On failure it logs and returns False (:190-192) but leaves the event row; tick_sequences skips any step that already has an event (scheduler.py:48-52).",
+      "evidence": [
+        "sequences.py:166-170 — INSERT sequence_event ... status 'sent', comment 'Crash-safe insert: UNIQUE(run_id, step)'",
+        "sequences.py:175-178 — dispatch happens after the insert; :190-192 logs the failure and returns False without deleting or updating the event",
+        "scheduler.py:48-52 — `SELECT 1 FROM sequence_event WHERE run_id=? AND step=?`; if found, the step is skipped",
+        "measured on a copy of user_state.db: with get_channel patched to raise, execute_sequence_step returned False but sequence_event held (1,'S1','sent'); tick_sequences() then dispatched 0 and the row persisted; sequence_run stayed status='active', current_step=0"
+      ],
+      "confidence": "high",
+      "impact": "An SMS/Telegram provider 5xx silently drops the highest-value touches in the funnel, and the only record of it lies. A contractor-visible lead-quality drop has no diagnosable cause. Failed steps are lost forever, not deferred."
+    },
+    {
+      "id": "T6-F13",
+      "title": "The scheduler is a bare daemon thread that only starts under `main.py serve`, catches up one step per minute, and has no ownership lock",
+      "symptom": "An alternate launch method silently stops all sequences; after long downtime the follow-up sequence replays stale messages minutes apart.",
+      "root_cause": "start_scheduler() is called only from main.py:27 (cmd_serve). It is a daemon thread with a 60s tick (scheduler.py:63-71). tick_sequences advances at most one step per run (scheduler.py:56 `break`), so a 45-day outage replays S0..d45 one per minute instead of at their scheduled times. There is no advisory lock or instance lease; duplicate sends are prevented only by UNIQUE(run_id, step).",
+      "evidence": [
+        "main.py:24-27 — `from worker import start_worker; from src.core.scheduler import start_scheduler; start_worker(); start_scheduler()` — only inside cmd_serve",
+        "grep 'start_scheduler' -> only main.py:27; no app import, no systemd unit, no atexit registration",
+        "scheduler.py:63-71 — daemon thread, `_stop_event.wait(60.0)`",
+        "scheduler.py:32-56 — computes elapsed_days from sequence_run.started_at and `break`s after the first executed step",
+        "scheduler.py:74-80 — start_scheduler is idempotent within a process but has no cross-process guard",
+        "state is durable: sequence_run/sequence_event live in SQLite (state_store.py:1022-1042), so a restart does not reset progress; only the driver thread is lost"
+      ],
+      "confidence": "high",
+      "impact": "Sequences are the retention engine; they either stop entirely (alternate launch, or thread death) or replay out-of-date messaging in a burst. Nothing alerts on 'scheduler has not ticked'. Combined with T6-F12, an outage plus a provider blip can produce a sequence that is individually stale and collectively wrong."
+    },
+    {
+      "id": "T6-F14",
+      "title": "There is no end-to-end correlation id and no log sink: a single lead cannot be traced and logs die with the process",
+      "symptom": "Debugging one bad conversation means grepping an interleaved stream across webhook, worker, scheduler and LLM threads, with nothing to filter on.",
+      "root_cause": "monitor.set_trace_id is imported by app.py:20 but never called; app.py:169 actively clears the id per inbound message. There is no before_request/after_request reading or echoing X-Request-ID, and no logging format carries a trace field. Logging is f-string prose with no structured fields, and there is no FileHandler/RotatingFileHandler, so output only goes to the terminal or docker log.",
+      "evidence": [
+        "grep -rn 'set_trace_id' -> monitor.py:13 (definition) and app.py:20 (import) only; never called",
+        "app.py:169 `clear_trace_id()`",
+        "monitor.py:42 get_trace_id() generates a fresh 8-char uuid when empty, so each @timed call in a different thread (worker.py, scheduler.py, ai_conversation loop threads) gets an unrelated id",
+        "grep -rn 'FileHandler|RotatingFileHandler|StreamHandler' non-test -> no matches",
+        "grep -rnE '\\bprint\\(' non-test -> 0 (stdlib logging is used, but unstructured)",
+        "no T2B log file exists: ls /tmp/*t2b* /var/log/*t2b* -> only audit scratch files created today"
+      ],
+      "confidence": "high",
+      "impact": "Incident response is guesswork: you cannot follow one lead through webhook -> worker turn -> LLM call -> outbound send, nor correlate a Telegram complaint to a DB row. With no alerting (T6-F1) and no log file, the evidence for any 3am failure does not survive the process."
+    },
+    {
+      "id": "T6-F15",
+      "title": "No graceful shutdown: in-flight turns are dropped on SIGTERM, and a crash between send and status-update duplicates outbound replies",
+      "symptom": "On deploy/restart a lead waiting for a reply gets nothing for ~5 minutes, or gets the same reply twice.",
+      "root_cause": "main.py cmd_serve calls waitress serve() directly with no signal handler; stop_worker()/stop_scheduler() exist but have no callers. waitress 3.0.2 registers no SIGTERM handler, so SIGTERM kills the process immediately. A row left in 'processing' is only requeued after 300s by the next drain_queue. In process_one_turn the outbound send (worker.py:136) precedes the status update (worker.py:139-143), so a crash in that window re-sends on requeue.",
+      "evidence": [
+        "main.py:32 `serve(app, host=host, port=port, threads=threads, channel_timeout=120)` — nothing after it",
+        "worker.py:245-249 stop_worker() and scheduler.py:83-86 stop_scheduler() exist; grep shows no call sites",
+        "waitress 3.0.2 installed (importlib.metadata); grep -rn 'SIGTERM|SIGINT|signal' .venv/lib/python3.12/site-packages/waitress/ -> no signal registration",
+        "worker.py:190-205 — `stale_ts = now_ts - 300.0` requeues rows stuck in 'processing' older than 5 minutes",
+        "worker.py:136 adapter.send_text(...) then :139-143 UPDATE outbound_messages SET status='sent' — non-atomic send-then-record",
+        "Dockerfile:34 uses dumb-init (correct) but docker-compose.yml defines no STOPSIGNAL/stop_grace_period"
+      ],
+      "confidence": "high",
+      "impact": "Every deploy or crash risks a duplicate SMS/Telegram message to a lead (brand damage plus carrier cost) and a 5-minute reply gap exactly when the system is unstable. No drain window, no 'shutting down' state, no count of lost turns."
+    },
+    {
+      "id": "T6-F16",
+      "title": "Backups exist and restore cleanly, but they are local-only, unverified, and the automated path is dead",
+      "symptom": "The newest automated backup is 12 days old; there is no off-machine copy; no restore is ever tested by the pipeline.",
+      "root_cause": "backup_db.py is a correct sqlite .backup implementation but has no retention logic of its own (KEEP lives only in the t2b_backup.sh wrapper) and no verification step. The wrapper's cron entry cannot run (T6-F1). The backup directory is a subdirectory of the repo on the same disk, so it is not off-machine and shares the source's loss event.",
+      "evidence": [
+        "backup_db.py:15-39 — timestamped copy to backup_dir; no retention, no integrity check, no offsite upload, no restore test",
+        "measured restore proof: backup_db.backup_db('copy of user_state.db', '/tmp/opencode/b6/backups') -> target created; PRAGMA integrity_check -> ok; 23 tables; lead 0=0, contractor_account 20=20, outbound_messages 2=2",
+        "ls roofing-lead-bot/backups/ -> newest user_state_backup_20260902_025448.db (2026-09-02), 12 days stale at audit time, with .db-shm/.db-wal companions",
+        "scripts/t2b_backup.sh:10 BACKUP_DIR defaults to $BOT_DIR/backups (same disk); :31 retention KEEP=14 exists here but the script never runs",
+        "no restore test anywhere in the repo; no off-machine destination configured"
+      ],
+      "confidence": "high",
+      "impact": "Data loss is unrecoverable beyond one local disk. If the disk fails, or an accidental DELETE happens today, the fallback is a Sep-2 snapshot — up to 12 days of leads, conversations, credits and payments gone. A backup nobody restores and no scheduler runs is a hope, not a control."
+    },
+    {
+      "id": "T6-F17",
+      "title": "/health is a constant 200 that checks no dependency, so it cannot detect any failure above",
+      "symptom": "Docker, the LB and the alert script all report healthy while the DB is locked, the worker thread is dead, or every breaker is OPEN.",
+      "root_cause": "health_check() returns a hardcoded {status: 'healthy'} plus three breaker states (app.py:589-602); it performs no DB query, no worker/scheduler liveness check, no queue-depth check, and never returns non-200. The Docker HEALTHCHECK and compose healthcheck depend on it.",
+      "evidence": [
+        "app.py:589-602 — response constructed unconditionally; no try/except, no DB touch, no thread liveness check",
+        "Dockerfile:31-32 `HEALTHCHECK ... curl -f http://localhost:5000/health || exit 1`",
+        "docker-compose.yml:18-23 same endpoint",
+        "scripts/smoke.sh:107-114 only asserts status=='healthy' and presence of the circuit object",
+        "the circuit values it surfaces are partly the wrong objects (T6-F7)"
+      ],
+      "confidence": "high",
+      "impact": "The health signal used by Docker, any future load balancer and the alert script is structurally incapable of going red for the failures that matter (dead worker, dead scheduler, unreachable DB, open breakers). It converts 'unknown' into 'healthy' — worse than no healthcheck."
+    },
+    {
+      "id": "T6-F18",
+      "title": "Failed worker turns are counted then abandoned, and the only conversion metrics are in-memory and reset on restart",
+      "symptom": "A turn that fails in both the v2 pipeline and the legacy fallback is marked 'failed' with retry_count=1 and never retried; queue/conversion counters vanish on restart.",
+      "root_cause": "process_one_turn increments retry_count and sets status='failed' (worker.py:182-187), but drain_queue only selects status='pending' (worker.py:207-211), so failed rows are terminal. monitor._counters is a plain in-process dict (monitor.py:59-68).",
+      "evidence": [
+        "worker.py:184 `UPDATE outbound_messages SET status='failed', error_message=?, retry_count=retry_count+1 WHERE id=?`",
+        "worker.py:207-211 `... WHERE status='pending' ORDER BY id ASC LIMIT ?` — 'failed' is never selected",
+        "monitor.py:58-68 — `_counters = {'sms_sent': 0, 'telegram_upgraded': 0}` guarded by a lock, no persistence",
+        "requirements.txt:9 lists APScheduler>=3.10,<4.0 but no module imports it (grep apscheduler -> no non-venv matches); the scheduler is hand-rolled, so the dependency is misleading"
+      ],
+      "confidence": "high",
+      "impact": "A transient send failure permanently downgrades a real reply to FALLBACK_REPLY with no retry and no alert, and the retry_count column gives a false impression of a retry policy. Conversion-rate metrics are non-comparable across restarts, so trend reporting is worthless."
+    }
+  ],
+  "fixes": [
+    {
+      "id": "T6-X1",
+      "finding": "T6-F1",
+      "file": "crontab (installed) + /home/roni/Roni_workspace/t2b/scripts/t2b_alert.sh",
+      "lines": "crontab crontab -l lines 2-3; t2b_alert.sh:11-24",
+      "change": "Make the scheduled jobs survivable and loud. (1) Create the log directory the cron redirect needs: `mkdir -p /home/roni/Roni_workspace/t2b/logs` (or change both cron redirects to `>> /var/log/t2b_alert.log` and `>> /var/log/t2b_backup.log`, which cron will create as the user owns /var/log? no — use $HOME/t2b/logs). (2) Reinstall the crontab with absolute log paths that exist BEFORE the redirect: `*/2 * * * * /home/roni/Roni_workspace/t2b/scripts/t2b_alert.sh >> /home/roni/Roni_workspace/t2b/logs/alert.log 2>&1` and `33 3 * * * /home/roni/Roni_workspace/t2b/scripts/t2b_backup.sh >> /home/roni/Roni_workspace/t2b/logs/backup.log 2>&1`. (3) In t2b_alert.sh replace the body-only HTTP test with a payload test: `body=$(curl -fsS -m 10 \"$HEALTH_URL\" 2>/dev/null) || body=\"\"; if printf '%s' \"$body\" | grep -q '\"service\":\"t2b-engine\"'; then ... healthy ...`. (4) Set the webhook in the crontab line itself so the script is never in log-only mode: prefix `T2B_ALERT_WEBHOOK=\"$(bash /home/roni/Roni_workspace/telebridge/tg_send.sh --url-only 2>/dev/null)\"` is not supported, so instead change t2b_alert.sh to call tg_send.sh directly when ALERT_WEBHOOK is empty: `if [ -z \"$ALERT_WEBHOOK\" ] && [ -x /home/roni/Roni_workspace/telebridge/tg_send.sh ]; then /home/roni/Roni_workspace/telebridge/tg_send.sh \"$text\"; return 0; fi`. (5) Schedule the richer metrics alert that already exists by adding `*/10 * * * * /home/roni/Roni_workspace/t2b/roofing-lead-bot/scripts/t2b_metrics_alert.sh >> /home/roni/Roni_workspace/t2b/logs/metrics_alert.log 2>&1`.",
+      "risk": "tg_send.sh depends on /home/roni/Roni_workspace/telebridge/bot.env and its chat id; if bot.env is missing the alert falls back to stderr and is still invisible, so add a startup self-test that fires a one-off 'alerts online' message. The metrics alert also needs a valid admin session token (it mints one via security.sessions) and /api/metrics to answer 200, which will not be true until T6-X2 is done.",
+      "verify": "`crontab -l` shows log paths under an existing directory; `bash -c 'true >> /home/roni/Roni_workspace/t2b/logs/alert.log'` exits 0; stop the app (or point T2B_HEALTH_URL at a dead port) and confirm within 2 minutes that (a) $HOME/t2b/logs/alert.log gains a DOWN line and (b) a Telegram message arrives; restart and confirm a BACK UP message. Count must be: 1 DOWN and 1 UP message per incident, not repeated spam."
+    },
+    {
+      "id": "T6-X2",
+      "finding": "T6-F2",
+      "file": "/home/roni/Roni_workspace/t2b/docker-compose.yml + .cloudflared/helpotron.yml (or a new systemd unit)",
+      "lines": "docker-compose.yml:8-17; tunnel ingress lines 7-8",
+      "change": "Get T2B on its own port so it cannot be confused with helpotron and can actually be started. (1) In docker-compose.yml change the published port mapping from `\"5000:5000\"` to `\"5001:5000\"` (or add `ports: - \"5001:5000\"` if the app must coexist), keeping T2B_DB_PATH=/app/data/user_state.db. (2) Point the tunnel at T2B's real port: in /home/roni-saguey/.cloudflared/helpotron.yml change the t2b ingress `service: http://localhost:5000` to `service: http://localhost:5001` — or, if T2B is not being containerised, add a user unit `~/.config/systemd/user/t2b.service` with `WorkingDirectory=/home/roni/Roni_workspace/t2b/roofing-lead-bot`, `ExecStart=/home/roni/Roni_workspace/t2b/roofing-lead-bot/.venv/bin/python main.py serve --host 127.0.0.1 --port 5001`, `Restart=always`, `RestartSec=3`, `Environment=ENVIRONMENT=production`, `StandardOutput=append:/home/roni/Roni_workspace/t2b/logs/t2b.log`, `StandardError=append:/home/roni/Roni_workspace/t2b/logs/t2b.log`, then `systemctl --user enable --now t2b.service` and `systemctl --user restart helpotron-tunnel.service`. (3) Never bind T2B to 0.0.0.0 behind the tunnel; 127.0.0.1 is enough and shrinks the attack surface.",
+      "risk": "Two apps claiming :5000 is why this happened; moving ports will break any existing bookmark or webhook (Twilio/Telegram/Stripe) still pointing at the old public URL, so the tunnel hostname and the webhook registrations must move together. Ensure production env vars exist (config.py:77-86 raises RuntimeError if any REQUIRED_PROD_KEYS is empty) or the service will crash-loop — which T6-X1 will now alert on, by design.",
+      "verify": "`ss -ltnp | grep 5001` shows the T2B python process; `curl -s http://127.0.0.1:5001/health` returns JSON containing `\"service\":\"t2b-engine\"` and a `circuit` object; `curl -s https://t2b.helpotron.dpdns.org/health` returns the same; `systemctl --user status t2b.service` shows active (running); `pkill -f 'main.py serve'; sleep 5; curl -s http://127.0.0.1:5001/health` returns 200 again (Restart=always proven)."
+    },
+    {
+      "id": "T6-X3",
+      "finding": "T6-F12",
+      "file": "roofing-lead-bot/src/core/sequences.py",
+      "lines": "160-192",
+      "change": "Record the send only after it succeeds, and make the row represent reality. Replace the block at :163-178 so the INSERT happens after a successful send: move `event_id`/`step_num` computation (:160-161) up, dispatch first (`adapter = get_channel(channel); adapter.send_text(phone, step_info[\"content\"])`), and only on success execute the INSERT with status 'sent'. On failure use a distinct status and allow retry: wrap the send and on exception execute `INSERT OR IGNORE INTO sequence_event (event_id, run_id, step, action, status, executed_at) VALUES (?,?,?,?, 'failed', datetime('now'))` only if you also change the scheduler's skip query to `... AND status='sent'` (scheduler.py:48-52). Simplest correct form: keep the UNIQUE(run_id, step) insert as the claim, insert with status='in_flight' BEFORE the send, and `UPDATE sequence_event SET status='sent' WHERE run_id=? AND step=?` after success; on failure `UPDATE sequence_event SET status='failed'` and change scheduler.py:48-52 to `SELECT 1 FROM sequence_event WHERE run_id=? AND step=? AND status IN ('sent','in_flight')`. Failed rows are then re-attempted on the next tick, and the DB no longer claims an unsent step was sent.",
+      "risk": "A failed-then-retried step can double-send if the failure happened after the provider accepted the message (timeout on the response). Mitigate by treating any retry window below the provider's dedupe limit as acceptable and by logging the attempt; do NOT retry more than 3 times per step or a permanently dead number will loop. The scheduler's skip query must be updated in the same change or nothing retries.",
+      "verify": "On a DB copy: patch get_channel to raise, call execute_sequence_step('b6_run','S1') -> sequence_event row now has status='failed', not 'sent'; call scheduler.tick_sequences() -> the step is re-attempted (row goes 'failed' again or 'sent' when the patch is removed); with the patch removed the step reaches status='sent' and current_step advances to 1. Existing test file to extend: tests/test_sequences_and_speed.py."
+    },
+    {
+      "id": "T6-X4",
+      "finding": "T6-F8",
+      "file": "roofing-lead-bot/monitor.py",
+      "lines": "40-55",
+      "change": "Make @timed re-raise. In the `except Exception as e:` block after `logger.error(...)` add `raise`. Optionally preserve functools.wraps and add `elapsed` to the exception log (already there). This restores exception propagation for closing.create_stripe_payment_link and lead_enrichment.enrich_emails, so the retry decorators above them can function and callers stop receiving a silent None.",
+      "risk": "Functions that previously returned None on error will now raise, which changes caller behaviour. The only two decorated call sites must be checked: app.py's payment-link usage must handle the exception (it currently expects a URL or None), and enrich_emails callers must handle a raised batch error. Add the re-raise together with T6-X5 so the Stripe path degrades to a retried failure that still returns None at the outer boundary rather than a silent one.",
+      "verify": "`python -c \"from monitor import timed; @timed\\ndef f(): raise ValueError('x')\\ntry: f()\\nexcept ValueError: print('PROPAGATED')\"` prints PROPAGATED; then `pytest tests/ -q` still reports 239 passed (baseline measured 239 passed in 17.35s)."
+    },
+    {
+      "id": "T6-X5",
+      "finding": "T6-F9",
+      "file": "roofing-lead-bot/closing.py",
+      "lines": "15-18 and 21-73",
+      "change": "Separate the network call from the error policy, and make the retry idempotent. (1) Make the idempotency key deterministic and caller-scoped: replace `unique = str(uuid.uuid4())` at :16 with a stable value derived from the purchase intent, e.g. `raw = f\"{plan_id}:{amount}:{contractor_id}:{metadata.get('purchase_ref','') if metadata else ''}\"` and drop the uuid import if unused; keep the sha256[:32]. (2) Extract the Stripe call into an inner function `_create_session()` that does not catch, decorate THAT with `@retry_with_backoff(max_retries=2, base_delay=1.0)` (or apply the decorator to a new `_stripe_create_with_retry` helper), and let `create_stripe_payment_link` catch around the decorated call only to log and return None. Because the idempotency key is now stable, the client library's automatic retries and ours both collapse to one Stripe session. (3) If callers need to distinguish failure from success, return a sentinel or raise a `PaymentLinkError` instead of None.",
+      "risk": "A deterministic key must be unique per purchase intent; if a contractor legitimately buys the same plan twice, reuse of the same key would return the FIRST session and silently swallow the second purchase. Therefore derive the stable part from a caller-supplied intent id (order id / attempt id), not from plan+contractor alone. Stripe only honours idempotency keys for 24h.",
+      "verify": "With stripe.checkout.Session.create patched to raise ConnectionError once then return a stub, `create_stripe_payment_link('growth','c1', metadata={'purchase_ref':'order-1'})` calls Session.create exactly 2 times (initial + retry) — measured baseline today is 1 call, so the number must change from 1 to 2. With it raising always, count must be 3 (max_retries=2) and the return must be None; with two calls at the same purchase_ref, the idempotency_key passed to Stripe must be byte-identical (assert in the mock)."
+    },
+    {
+      "id": "T6-X6",
+      "finding": "T6-F5",
+      "file": "roofing-lead-bot/circuit_breaker.py",
+      "lines": "29-41, 58-117",
+      "change": "Harden the breaker state machine in three steps. (a) Single probe in HALF_OPEN: add `self._probe_in_flight = False`; inside the locked OPEN check, when the recovery timeout has elapsed, transition to HALF_OPEN and set `self._probe_in_flight = True`; when already HALF_OPEN and `_probe_in_flight` is True, raise CircuitBreakerOpenError instead of executing. Clear the flag in the success path and in the exception path (both under lock). (b) Sliding window: replace the bare counter with a deque of recent outcomes and open when `len(window) >= minimum_calls and failures/len(window) >= failure_rate_threshold`, with `minimum_calls=10`, `window=50`, `failure_rate_threshold=0.5` as defaults; keep `failure_threshold` as a deprecated alias that sets window=threshold and rate=1.0 so existing tests (tests/test_latency_remediation.py:125, tests/test_lead_enrichment.py) still pass. (c) Persistence: add `dumps()/loads()` returning `{'name','state','failure_count','last_failure_ts','window'}` and have the module-level breakers save on every transition and load at import from the existing events table (state_store.record_event already writes 'breaker_open'); store one row per breaker name and read the most recent on startup. Wrap all of it in try/except so a DB problem never breaks the breaker.",
+      "risk": "Changing the counting semantics can make existing tests fail — the alias in (b) is there specifically to keep `failure_threshold=3` tripping after 3 consecutive failures. Persisting to SQLite adds a DB write on the failure path of a degraded system; use a fire-and-forget write guarded by try/except, or persist only on state TRANSITIONS (not every failure) to bound write amplification. A restored OPEN state from a previous boot is intentional but must respect a max age (e.g. ignore state older than the recovery timeout x 4).",
+      "verify": "`pytest tests/ -q` -> 239 passed (baseline). Then the stampede script: trip a breaker with threshold=1, spawn 10 threads -> the measured count of admitted callers must drop from 10 (today) to exactly 1, with the other 9 raising CircuitBreakerOpenError. Persistence: `python -c \"import circuit_breaker as c; c.deepseek_breaker.call(...)\"` to trip it, confirm a 'breaker_open' row exists in the events table, then in a NEW python process assert `c.deepseek_breaker.state == CircuitState.OPEN` (today it is always CLOSED on import)."
+    },
+    {
+      "id": "T6-X7",
+      "finding": "T6-F17",
+      "file": "roofing-lead-bot/app.py",
+      "lines": "589-602",
+      "change": "Make /health mean something without breaking the existing 200 contract for the current smoke test. Keep the route returning 200 with `status: healthy` only when checks pass; otherwise return 503 with `status: degraded` plus a `checks` object. Add: (1) DB check — `state_store._get_conn().execute('SELECT 1')` inside try/except; (2) worker liveness — `worker._worker_thread is not None and worker._worker_thread.is_alive()`; (3) scheduler liveness — `src.core.scheduler._scheduler_thread is not None and ...is_alive()`; (4) queue depth — `SELECT COUNT(*) FROM outbound_messages WHERE status='pending'` and flag if it grows past a threshold (it cannot distinguish a healthy burst from a stuck drainer on its own, so report the number, not a pass/fail); (5) breaker states from the corrected objects (see T6-X11). Note that importing worker/scheduler inside the health route is safe (no side effects).",
+      "risk": "Docker HEALTHCHECK and scripts/smoke.sh:107-121 assert 200 plus a 'circuit' key; a 503 when the worker thread is dead will (correctly) mark the container unhealthy and the smoke test failed. Update smoke.sh to accept 200-with-checks-passed and to print the failing check. The liveness checks import modules that start threads on import? They do not — start_worker/start_scheduler are the only starters — but importing app from the health route's module scope is already done.",
+      "verify": "`curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:5001/health` -> 200 while all checks pass and the JSON contains `\"checks\"`; simulate worker death (`python -c \"import worker; worker._worker_thread=None\"` is not reachable over HTTP, so instead stop the worker by calling stop_worker() in a one-off shell inside the served process is not possible — use the test client: `pytest tests/test_analytics_and_metrics.py -q` after adding a test that monkeypatches `worker._worker_thread=None` and asserts 503). Unplug the DB by monkeypatching state_store.DB_FILE to '/nonexistent/x.db' and assert 503."
+    },
+    {
+      "id": "T6-X8",
+      "finding": "T6-F15",
+      "file": "roofing-lead-bot/main.py",
+      "lines": "20-32",
+      "change": "Add a signal-driven drain to cmd_serve. Before calling serve(), install handlers: `import signal; def _shutdown(signum, frame): logger.info('shutdown signal %s — draining', signum); stop_worker(); stop_scheduler(); raise SystemExit(0)` and register for SIGTERM and SIGINT via `signal.signal(signal.SIGTERM, _shutdown)`. Import `stop_worker` from worker and `stop_scheduler` from src.core.scheduler alongside the existing starters at :24-27. Also add `atexit.register(state_store.cleanup_connections)` (state_store.py:498 exposes it) so the WAL is checkpointed on the way down. Complement in docker-compose.yml with `stop_grace_period: 30s` and `stop_signal: SIGTERM`.",
+      "risk": "SystemExit raised inside a signal handler can interrupt a request mid-write; waitress will not drain in-flight HTTP requests itself (it has no signal handling), so the grace period must be long enough for a worker turn (the LLM client timeout is 20s per ai_conversation.py:30) — 30s is a reasonable floor. More importantly, a drain only helps the worker thread; it does not make the send-then-record step atomic, so also apply T6-X15's fix if duplicate replies matter.",
+      "verify": "Start `python main.py serve --port 5001` under `timeout`, send SIGTERM (`kill -TERM <pid>` by pid only — never pkill), and confirm the log contains 'Outbound message worker stopped' and 'Sequence background scheduler loop stopped' before the process exits, and that `outbound_messages` has no row left in status='processing'. Without the fix, no such lines appear and rows stay 'processing'."
+    },
+    {
+      "id": "T6-X9",
+      "finding": "T6-F14",
+      "file": "roofing-lead-bot/app.py + monitor.py + main.py",
+      "lines": "app.py:135-169; main.py:16; monitor.py:9-33",
+      "change": "Wire the correlation id that already half-exists. (1) In app.py add `@app.before_request def _bind_trace(): cid = (request.headers.get('X-Request-ID') or '')[:64]; set_trace_id(cid or get_trace_id())` — import get_trace_id; and in a teardown/after_request echo it back: `response.headers['X-Request-ID'] = get_trace_id()`. Remove the blanket `clear_trace_id()` at app.py:169 or move it into the teardown so the id survives the whole request. (2) Add a logging.Filter in main.py/config.py that injects `trace=%(trace)s` into the format via `logging.Formatter('%(asctime)s %(levelname)s trace=%(trace)s %(name)s %(message)s')` and set it on the root handler. (3) Add a size-capped file sink so logs survive the process: `from logging.handlers import RotatingFileHandler; h = RotatingFileHandler(os.environ.get('T2B_LOG','/home/roni/Roni_workspace/t2b/logs/t2b.log'), maxBytes=50_000_000, backupCount=5)` on the root logger. (4) Emit structured key=value or JSON fields for the important events (lead_id, turn_id, model, tokens, cost_cents) rather than prose.",
+      "risk": "A rotating file handler on every process (web + any CLI) will duplicate log lines if main.py is run repeatedly; guard with `if not logging.getLogger().handlers`. Log volume from write=append in systemd and the file handler both is fine, but ensure /home/roni/Roni_workspace/t2b/logs exists (T6-X1 creates it) or the handler raises at startup. Never log raw phone/email: monitor.redact already exists (monitor.py:86-101) and must be used for any PII field.",
+      "verify": "`curl -si -H 'X-Request-ID: test-cid-123' http://127.0.0.1:5001/health | grep -i x-request-id` -> returns test-cid-123; `grep 'trace=test-cid-123' /home/roni/Roni_workspace/t2b/logs/t2b.log` finds the request line; POST a message to the webhook with a known turn id and confirm the same trace appears on the worker's log lines for that turn (grep for the turn id) — today the trace field does not exist in the format at all."
+    },
+    {
+      "id": "T6-X10",
+      "finding": "T6-F16",
+      "file": "roofing-lead-bot/backup_db.py + /home/roni/Roni_workspace/t2b/scripts/t2b_backup.sh",
+      "lines": "backup_db.py:15-44; t2b_backup.sh:10-31",
+      "change": "Make the backup trustworthy. (1) Add verification inside backup_db.backup_db(): after `src.backup(dst)`, open the target and run `PRAGMA integrity_check` plus a row count on `lead` and `contractor_account`; delete the target and raise if it is not 'ok' or the counts do not match the source. (2) Add retention to backup_db.py itself (`keep: int = 14`) so the library is safe when called directly, not only via the wrapper. (3) In t2b_backup.sh add an off-machine copy: after a verified backup, `rclone copy` (or `scp`/`rsync` to a configured host) the file to a destination read from `T2B_BACKUP_REMOTE`; if unset, log a WARN that the backup is local-only rather than silently pretending it is safe. (4) Add a weekly restore test: a script that restores the newest backup into a temp path, runs integrity_check, compares the two lead counts, and tg_sends the result, scheduled in the same crontab as T6-X1.",
+      "risk": "A restore test that writes into the live DB path would corrupt production; it must restore to a temp dir only (as this audit did at /tmp/opencode/b6). rclone/ssh credentials must not be committed (.gitignore already covers .env). Deleting a corrupt target on failure loses the only copy of that attempt; log the path before deleting.",
+      "verify": "`python backup_db.py user_state.db /tmp/b6_verify` prints success only when integrity_check returns 'ok' and counts match; corrupt the target by truncating it and re-running the verifier -> it must exit non-zero. `crontab -l` shows the backup line and a `ls -la` of the backup dir after 03:33 shows a file timestamped today. The restore test prints matching counts and the Telegram message arrives."
+    },
+    {
+      "id": "T6-X11",
+      "finding": "T6-F7",
+      "file": "roofing-lead-bot/lead_enrichment.py",
+      "lines": "21, 169, 276",
+      "change": "Delete the shadow breaker and import the shared one: remove `findymail_breaker = CircuitBreaker(...)` at lead_enrichment.py:21 and change the import at :9 to `from circuit_breaker import findymail_breaker, CircuitBreakerOpenError, CircuitState`, so async and sync enrichment and /health all describe the same object. Then make the threshold configurable in one place (see also T6-X6): read `T2B_BREAKER_FINDYMAIL_THRESHOLD` / `T2B_BREAKER_FINDYMAIL_TIMEOUT` from os.environ with the current value as default (threshold 3, 60s), in circuit_breaker.py where the breaker is constructed (:127-131).",
+      "risk": "Keeping a single breaker means a sync-enrichment failure burst can open the circuit for async enrichment too — which is the correct shared-dependency behaviour but will surprise tests that mutate `le.findymail_breaker` (tests/test_lead_enrichment.py:32-34, :52, :80, :120 assign to `le.findymail_breaker`). Either keep a module-level alias `findymail_breaker = findymail_breaker` so those tests still resolve, or update the tests to import from circuit_breaker. Do not leave two objects.",
+      "verify": "`python -c \"import lead_enrichment as le, circuit_breaker as cb; print(cb.findymail_breaker is le.findymail_breaker)\"` prints True (measured today: False); `pytest tests/test_lead_enrichment.py tests/test_analytics_and_metrics.py -q` passes, including the test asserting /health circuit keys."
+    },
+    {
+      "id": "T6-X12",
+      "finding": "T6-F11",
+      "file": "roofing-lead-bot/lead_enrichment.py",
+      "lines": "147-206, 209-223",
+      "change": "Cap the retry cost and make it observable. (1) Lower to `max_retries=2` (3 attempts) and pass `max_delay=8.0` so the per-lead worst-case sleep is bounded (currently up to ~26s minimum / 78s worst). (2) Add a per-run attempt counter: a module-level `_enrich_attempts` dict or a simple counter passed through enrich_emails, and stop retrying a lead once the batch has spent more than `T2B_ENRICH_MAX_ATTEMPTS_PER_LEAD` (default 3) provider calls; log a WARNING with the lead domain and attempt count. (3) Record the spend via `state_store.record_event('enrich_attempt', props={'model':'findymail','error_code':...})` (whitelisted props exist for model/error_code) so cost is measurable. (4) Apply the same retry policy to enrich_emails_async (:245-304) or explicitly document that it has none — today the sync and async paths behave differently under the same outage.",
+      "risk": "Fewer retries means a genuinely transient 429 is more likely to end in enrichment_status='error' for that lead; the cache at :300 records ('','error') for 24h, so a single bad burst poisons the cache for a day. Consider not caching 'error' results, or shortening their TTL, when making this change.",
+      "verify": "Unit test that patches requests.get to return 429 and counts calls: with max_retries=2 the mock must be called exactly 3 times per lead (today 4). Add a cost assertion: enrich 10 leads against the mock and assert the recorded attempt events sum to <= 30. `pytest tests/test_lead_enrichment.py -q` passes."
+    },
+    {
+      "id": "T6-X13",
+      "finding": "T6-F13",
+      "file": "roofing-lead-bot/src/core/scheduler.py + main.py",
+      "lines": "32-60, 74-80; main.py:20-32",
+      "change": "Make sequence delivery survivable and sane after downtime. (1) Expose a health signal the /health check can read: add `def scheduler_alive() -> bool: return _scheduler_thread is not None and _scheduler_thread.is_alive()`. (2) Replace the catch-up policy: when `elapsed_days` exceeds the last step's delay by more than a tolerance (e.g. `T2B_SEQUENCE_MAX_CATCHUP_DAYS`, default 3), mark the run 'stale' / complete it and log an event instead of blasting the whole sequence minute-by-minute; otherwise advance the single due step as today. (3) Add a log line per tick with the count of active runs and dispatched steps, so 'the scheduler stopped' is visible in the log (and therefore in T6-X9's log file). (4) In main.py, log at startup that the scheduler and worker started, with their thread names, so a cold boot is provable from logs.",
+      "risk": "Skipping stale sequences can abandon a legitimate lead who was simply unreachable for a few days; make the tolerance configurable and default it to something conservative (3 days). Changing catch-up behaviour alters tests in tests/test_sequences_and_speed.py, which should be updated in the same change.",
+      "verify": "Unit test: insert a sequence_run with started_at 45 days ago, patch get_channel to record calls, run tick_sequences() once -> today it dispatches exactly 1 step; with the fix it must dispatch 0 and mark the run completed/stale (assert run status). Restart test: `systemctl --user restart t2b` then `grep 'Sequence background scheduler loop started' $T2B_LOG` finds the line."
+    },
+    {
+      "id": "T6-X14",
+      "finding": "T6-F18",
+      "file": "roofing-lead-bot/worker.py",
+      "lines": "97-187, 190-217",
+      "change": "Give failed turns a bounded, observable retry instead of a dead end. (1) In drain_queue's SELECT (:207-211) include rows with `status='failed' AND retry_count < 3`, requeueing them with a backoff (e.g. only when `datetime('now') > datetime(updated_at, '+5 minutes')`), and add an `updated_at` if the column exists — inspect `PRAGMA table_info(outbound_messages)` first; if it does not, use `started_at`. (2) In process_one_turn, before re-sending, check that the previous attempt did not already deliver: it cannot know, so keep the retry to network/5xx failures only and never retry a 'sent' row. (3) Make the send-then-record atomic enough to avoid duplicates: write status='sent' BEFORE calling send_text and set status='send_failed' if the send raises, so a crash window cannot re-send; a lead who received no message is recovered by the retry path, a lead who received one is not spammed. (4) Alert when a row reaches retry_count>=3: `record_event('outbound_permanent_failure', ...)` so T6-X1's metrics alert can report it.",
+      "risk": "If the send succeeded but the process died before the status write, the 'write sent first' approach drops a message rather than duplicating it — that is the correct trade for outbound marketing SMS (a duplicate is worse than a miss). Retrying a failed turn re-runs the pipeline and can bill the LLM again; cap retries at 3 and count them as cost events.",
+      "verify": "Unit test: insert an outbound_messages row with status='failed', retry_count=1; call drain_queue() and assert it is picked up (today it is never selected). Insert retry_count=3 -> assert it is not picked up. Crash-window test: monkeypatch adapter.send_text to raise after recording the call, assert the row ends as 'send_failed' and that a subsequent drain retries it (not status='processing' forever). `pytest tests/ -q` stays at 239 passed plus the new tests."
+    }
+  ]
+}

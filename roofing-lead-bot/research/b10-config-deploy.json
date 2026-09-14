@@ -1,0 +1,726 @@
+{
+  "track": "B10",
+  "agent": "config-deploy",
+  "summary": "A competent stranger cannot follow this repo's Quickstart literally: step 1 (python3 -m venv .venv) fails on stock Ubuntu 24.04 because ensurepip/python3-venv is absent, and the Docker one-liner in README section 4 crash-loops because docker-compose.yml forces ENVIRONMENT=production while passing no secrets, so config.py:74-89 raises RuntimeError at import. The root cause is that the repo has no reproducible environment (no pyproject.toml, no lockfile; requirements.txt floats) and no single working deploy path: the only venv on disk is uv-built with no pip, README and RUNBOOK disagree on where user_state.db lives, and ops tooling hardcodes /home/roni paths. Handover is further poisoned by a committed database backup (roofing-lead-bot/user_state.db.bak-20260904, 274 KB, 23 contractor accounts with password hashes) and by documentation that overstates (MIT badge with no LICENSE, '29 tests' when 239 run, retired model aliases, seven documented env vars no code reads). Headline fix: add a lockfile plus a working, secret-aware deploy path and correct the docs; the backend itself is sound - a fresh venv built from requirements.txt migrates, seeds and passes 239/239 tests.",
+  "severity": "blocker",
+  "cold_start_walkthrough": {
+    "note": "Attempted literally from /home/roni/Roni_workspace/t2b (the git repo root; README.md is here, the app is in roofing-lead-bot/). No system-wide installs; no repo .env created; throwaway DB at /tmp/opencode/fresh2.db via T2B_DB_PATH. Numbered account below.",
+    "steps": [
+      {
+        "step": 1,
+        "readme": "README.md:105-106  python3 -m venv .venv && source .venv/bin/activate",
+        "ran": "python3 -m venv .venv",
+        "result": "FAILED. Output: 'The virtual environment was not created successfully because ensurepip is not available. On Debian/Ubuntu systems, you need to install the python3-venv package using the following command. apt install python3.12-venv'. Exit 1. `python3 -c 'import ensurepip'` -> ModuleNotFoundError. `dpkg -l python3-venv` -> status 'un' (not installed). The README lists no such prerequisite. No repo-root .venv existed.",
+        "diverges": true
+      },
+      {
+        "step": 2,
+        "readme": "(undocumented but required) venv creation",
+        "ran": "uv venv .venv --python 3.12 --seed   # uv 0.12.7 present; the shipped roofing-lead-bot/.venv was itself created by uv (pyvenv.cfg 'uv = 0.12.7') and has no pip",
+        "result": "Succeeded; installed pip 26.2.1. This is the de-facto method the repo relies on and it is not in the README.",
+        "diverges": true
+      },
+      {
+        "step": 3,
+        "readme": "README.md:109  pip install -r roofing-lead-bot/requirements.txt",
+        "ran": "uv pip install --python /tmp/opencode/coldstart/.venv/bin/python -r roofing-lead-bot/requirements.txt   (raw pip install also downloaded every wheel successfully before my shell timed out mid-install)",
+        "result": "Succeeded, ~54 packages. Transitively pulled PyJWT, aiohttp, aiohttp-retry that no direct requirement names. The dependency set resolves today, but nothing pins the resolved versions.",
+        "diverges": false
+      },
+      {
+        "step": 4,
+        "readme": "README.md:112  cp roofing-lead-bot/.env.example roofing-lead-bot/.env",
+        "ran": "(not run - would create a repo file; inspected instead)",
+        "result": ".env.example sets ENVIRONMENT=development with empty secrets. config.py loads env two ways: load_dotenv() (config.py:14, stack-based, finds roofing-lead-bot/.env) and pydantic env_file=('.env','../.env') (config.py:33-37, CWD-relative). With no .env anywhere, the default ENVIRONMENT='production' (config.py:39) raises at import: 'RuntimeError: missing token configuration: DEEPSEEK_API_KEY, STRIPE_SECRET_KEY, ...' (reproduced from a lone config.py in /tmp). The cp step is load-bearing and the README never says so.",
+        "diverges": false
+      },
+      {
+        "step": 5,
+        "readme": "README.md:116-117  python3 roofing-lead-bot/main.py migrate ; python3 roofing-lead-bot/main.py seed",
+        "ran": "T2B_DB_PATH=/tmp/opencode/fresh2.db ENVIRONMENT=development <fresh-venv>/python roofing-lead-bot/main.py migrate ; ... seed",
+        "result": "PASS. migrate applied v1-v8 and created 23 tables; seed created demo_contractor_1 (15 credits), 1 tenant, 3 sample leads. Re-running migrate prints 'Current schema version: 8 / All migrations up to date' and re-running seed succeeds (INSERT OR REPLACE) -> both idempotent. DIVERGENCE: without T2B_DB_PATH, DB_FILE defaults to 'user_state.db' relative to the CWD (state_store.py:13), so following the README from the repo root writes the DB to <repo>/user_state.db, while the RUNBOOK, t2b_backup.sh, t2b_purge.sh and smoke.sh all expect roofing-lead-bot/user_state.db.",
+        "diverges": true
+      },
+      {
+        "step": 6,
+        "readme": "README.md:120  python3 roofing-lead-bot/main.py serve --port 5000",
+        "ran": "T2B_DB_PATH=/tmp/opencode/t2b_cold.db ENVIRONMENT=development <venv>/python main.py serve --port 5599 --threads 4",
+        "result": "PASS. Waitress bound 0.0.0.0:5599; log 'Serving frontend from .../roofing-lead-bot/../frontend'; /health HTTP 200, / HTTP 200 (22232 bytes), /pricing.html HTTP 200, /assets/styles.css HTTP 200. Worker and scheduler threads started with no credentials in development mode.",
+        "diverges": false
+      },
+      {
+        "step": 7,
+        "readme": "README.md:140-142  cd roofing-lead-bot && python3 -m pytest tests -v",
+        "ran": "<fresh-venv>/python -m pytest tests/ -q   (from roofing-lead-bot)",
+        "result": "PASS: '239 passed in 17.85s'. conftest.py self-provisions ENVIRONMENT/SESSION_SECRET/CSRF_SECRET/ALLOW_MOCK_WEBHOOKS/T2B_TG_NOTIFY, so tests need no .env. This is the strongest part of the handover.",
+        "diverges": false
+      },
+      {
+        "step": 8,
+        "readme": "README.md:130-134  Docker Deployment: docker compose up -d --build ; curl -f http://localhost:5000/health",
+        "ran": "docker compose config   (image build not run to avoid pulling; the resolved config is decisive)",
+        "result": "The resolved service environment is ONLY {ENVIRONMENT: production, T2B_DB_PATH: /app/data/user_state.db}. No env_file, no secrets. Dockerfile:25 sets ENV ENVIRONMENT=production. On start, config.py:74-89 sees production with empty DEEPSEEK/STRIPE/TWILIO/TELEGRAM/SESSION/CSRF keys and raises RuntimeError before waitress binds, so the documented one-command deploy cannot reach /health. Also the Dockerfile never creates /app/data and the runner is appuser:10001 while compose mounts a fresh named volume at /app/data (root:root) - a likely 'unable to open database file' even once secrets exist (not executed; medium confidence).",
+        "diverges": true
+      },
+      {
+        "step": 9,
+        "readme": "README.md:144-145  for f in verify/verify_*.py; do python3 \"$f\" || exit 1; done",
+        "ran": "(inspected)",
+        "result": "verify/verify_1_2.py:7 falls back to a Windows path 'c:/Users/ronis/Desktop/tomer_algorithm_local/roofing-lead-bot' when the repo-relative path is absent. Machine-specific paths are also hardcoded at roofing-lead-bot/scripts/smoke.sh:141, t2b_purge.sh:10, t2b_metrics_alert.sh:9,11,45 (the last points outside the repo at /home/roni/Roni_workspace/telebridge/tg_send.sh).",
+        "diverges": true
+      }
+    ]
+  },
+  "findings": [
+    {
+      "id": "T10-F1",
+      "title": "Cold start dies on command 1: README venv step fails on stock Ubuntu (ensurepip/python3-venv missing)",
+      "symptom": "A new engineer clones the repo, runs README Quickstart step 1, and gets 'The virtual environment was not created successfully because ensurepip is not available... apt install python3.12-venv'. The venv has no pip, so step 2 cannot run. Nothing in the README warns of this.",
+      "root_cause": "README.md:105 assumes `python3 -m venv` works, but the host Python is Ubuntu's 3.12.3 and python3.12-venv is not installed (dpkg status 'un'). The repo sidesteps this only because its one venv (roofing-lead-bot/.venv) was made by uv (pyvenv.cfg), which is never documented.",
+      "evidence": [
+        "README.md:105-106 - 'python3 -m venv .venv && source .venv/bin/activate'",
+        "measured: `python3 -m venv .venv` -> 'Failing command: .../.venv/bin/python3', exit 1, ensurepip message",
+        "measured: `python3 -c 'import ensurepip'` -> ModuleNotFoundError: No module named 'ensurepip'",
+        "measured: `dpkg -l python3-venv python3.12-venv` -> both status 'un' (not installed)",
+        "measured: roofing-lead-bot/.venv/pyvenv.cfg contains 'uv = 0.12.7'; .venv/bin has no pip; `.venv/bin/pip freeze` returns 0 packages"
+      ],
+      "confidence": "high",
+      "impact": "Handover is blocked at the first command. The buyer must diagnose an OS packaging problem before touching the product; a non-technical owner cannot run it at all."
+    },
+    {
+      "id": "T10-F2",
+      "title": "Documented Docker deploy is dead on arrival: production mode, no secrets passed",
+      "symptom": "`docker compose up -d --build` then `curl -f http://localhost:5000/health` (README.md:130-134) never becomes healthy: the container exits or loops with 'RuntimeError: missing token configuration: ...'.",
+      "root_cause": "docker-compose.yml:10-14 sets ENVIRONMENT=production and T2B_DB_PATH but declares no env_file and no secret variables; config.py:77-86 raises at import whenever environment=='production' and any REQUIRED_PROD_KEYS is empty. The README Docker section never tells the operator to supply secrets.",
+      "evidence": [
+        "docker-compose.yml:10-14 - environment: [ENVIRONMENT=production, T2B_DB_PATH=/app/data/user_state.db] only",
+        "measured: `docker compose config` resolves the service environment to exactly {ENVIRONMENT: production, T2B_DB_PATH: /app/data/user_state.db}; no env_file key",
+        "Dockerfile:25 - ENV ENVIRONMENT=production",
+        "config.py:74-86 - production branch raises RuntimeError listing every empty required key",
+        "measured locally: ENVIRONMENT=production .venv/bin/python -c 'import config' -> RuntimeError: missing token configuration: DEEPSEEK_API_KEY, STRIPE_SECRET_KEY, TWILIO_MESSAGING_SID, ..."
+      ],
+      "confidence": "high",
+      "impact": "The advertised one-command deployment fails with a stack trace even though it is the fastest path a buyer or operator would try. First impression of the product is a crash."
+    },
+    {
+      "id": "T10-F3",
+      "title": "No lockfile and no pyproject: the dependency set floats",
+      "symptom": "Two installs a week apart can produce different transitive versions with all direct pins unchanged; CI or production can break with no code change.",
+      "root_cause": "The repo ships only roofing-lead-bot/requirements.txt, all ranges (>=X,<Y), with no pyproject.toml and no lockfile. The one committed environment (.venv, uv-built) has no lockfile behind it. Packages no direct requirement names (PyJWT, aiohttp, aiohttp-retry) are already present, showing drift.",
+      "evidence": [
+        "measured: `ls pyproject.toml setup.py poetry.lock uv.lock Pipfile.lock` -> none exist",
+        "requirements.txt:1-27 - every entry is a range, e.g. 'rapidfuzz>=3.8,<4.0', 'pydantic>=2.13,<3.0'",
+        "measured: `.venv/bin/pip freeze` -> 0 lines (no pip in the uv venv); dist-info listing shows 54 packages incl. pyjwt-2.13.0, aiohttp-3.14.3, aiohttp_retry-2.9.1",
+        "measured: a fresh install restored pyjwt-2.14.0 (vs 2.13.0 in the shipped venv) from the same unconstrained file"
+      ],
+      "confidence": "high",
+      "impact": "Environment is not reproducible; a buyer cannot rebuild the owner's environment and cannot attribute a regression. No requires-python declaration means the Python version is convention only."
+    },
+    {
+      "id": "T10-F4",
+      "title": "A database backup with account PII and password hashes is committed to git",
+      "symptom": "Anyone who clones or is handed the repo receives 23 contractor accounts (email, phone, Argon2 password_hash), 24 tenant rows, 3 leads and 11 opt-out ledger rows inside git history, not just the working tree.",
+      "root_cause": "roofing-lead-bot/user_state.db.bak-20260904 is tracked (git ls-files) and roofing-lead-bot/.gitignore patterns '*.db', '*.db-wal', '*.db-shm' do not match '.db.bak-<date>', so the backup slipped in and was committed (d773a3d).",
+      "evidence": [
+        "measured: `git ls-files | grep db` -> roofing-lead-bot/user_state.db.bak-20260904",
+        "measured: `git cat-file -s HEAD:roofing-lead-bot/user_state.db.bak-20260904` -> 274432 bytes",
+        "measured on a copy: contractor_account 23 rows (cols email/password_hash/phone/business_name), tenant 24, lead 3, optout_ledger 11",
+        "origin https://github.com/ronisaguey-ux/T2B.git; unauthenticated GitHub API returns 404 -> currently private, so not exposed publicly yet"
+      ],
+      "confidence": "high",
+      "impact": "Selling or open-sourcing the repo leaks customer contact data and credential hashes. Remediation requires history rewriting before any public push and may carry data-protection obligations."
+    },
+    {
+      "id": "T10-F5",
+      "title": "Seven documented environment variables are dead config: setting them changes nothing",
+      "symptom": "An operator populates the Stripe price IDs, daily LLM budget, cost model and Umami IDs from .env.example/RUNBOOK as instructed, and none has any effect; the operator believes a spend ceiling and Stripe price mapping exist when they do not.",
+      "root_cause": "config.py Settings (config.py:40-72) defines no such fields and sets extra='ignore' (config.py:36), so the variables are silently dropped; no other module reads them. .env.example and docs/RUNBOOK.md advertise them.",
+      "evidence": [
+        "grep count 0 in roofing-lead-bot (excluding .venv) for each of T2B_DAILY_LLM_BUDGET, COST_MODEL, STRIPE_STARTER_PRICE_ID, STRIPE_GROWTH_PRICE_ID, STRIPE_PRO_PRICE_ID, UMAMI_WEBSITE_ID_PUBLIC, UMAMI_WEBSITE_ID_PORTAL, T2B_ESCALATION_RATE_LIMIT",
+        ".env.example:19-27,38,46-47 list them; docs/RUNBOOK.md section 3 tables T2B_DAILY_LLM_BUDGET '25.00' as the daily spend ceiling",
+        "api/usage.py:46 serves a 'daily_budget' object but no code reads T2B_DAILY_LLM_BUDGET"
+      ],
+      "confidence": "high",
+      "impact": "Misconfiguration made invisible. A buyer paying for a budget-capped/AI-margin-safe product does not get one, and Stripe price IDs they generate are ignored."
+    },
+    {
+      "id": "T10-F6",
+      "title": "Ops tooling hardcodes the owner's absolute machine paths (and a Windows path)",
+      "symptom": "Smoke tests, cron entries, purge and metrics alerts fail on any machine that is not /home/roni, and one verify script references a Windows desktop path.",
+      "root_cause": "Scripts and docs embed /home/roni/Roni_workspace/... and c:/Users/ronis/... instead of deriving paths or reading env vars.",
+      "evidence": [
+        "roofing-lead-bot/scripts/smoke.sh:141 - sys.path.insert(0, '/home/roni/Roni_workspace/t2b/roofing-lead-bot')",
+        "roofing-lead-bot/scripts/t2b_purge.sh:10 and t2b_metrics_alert.sh:9 - DB_PATH default /home/roni/Roni_workspace/t2b/roofing-lead-bot/user_state.db",
+        "t2b_metrics_alert.sh:11,45 - TG_SEND=/home/roni/Roni_workspace/telebridge/tg_send.sh (outside the repo) plus a duplicated absolute sys.path",
+        "verify/verify_1_2.py:7 - fallback 'c:/Users/ronis/Desktop/tomer_algorithm_local/roofing-lead-bot'",
+        "docs/RUNBOOK.md section 4 cron block - all five entries are absolute /home/roni paths"
+      ],
+      "confidence": "high",
+      "impact": "The buyer must audit and edit every script before operations work; the Windows path shows the product was never run anywhere but the author's box."
+    },
+    {
+      "id": "T10-F7",
+      "title": "README overstates: missing LICENSE, wrong test count, retired model aliases, ambiguous DB location",
+      "symptom": "A buyer reads the README and believes the project is MIT-licensed, has ~29 tests, routes to deepseek models, and stores its DB where the backups look; none of that holds exactly.",
+      "root_cause": "README claims were not maintained with the code. The LICENSE link has no file; the test count is stale; section 2 names retired wire ids; the Quickstart runs main.py from the repo root so state_store.py:13 resolves 'user_state.db' to the repo root while every ops script defaults to roofing-lead-bot/user_state.db.",
+      "evidence": [
+        "README.md:5 - 'License: MIT' linking LICENSE; measured `ls LICENSE` -> No such file",
+        "README.md:82 - 'tests/ # Comprehensive test suite (29 pytest tests)'; measured `pytest tests -q` -> 239 passed, 38 tracked files under tests/",
+        "README.md:49 - 'deepseek/deepseek-chat primary, deepseek/deepseek-v4-flash-vision-exp fallback' - both retired / not the pinned deepseek-flash (config.py:62); src/llm/router.py:14,26,30 still name deepseek/deepseek-chat",
+        "README.md:116-120 runs main.py from the repo root with no T2B_DB_PATH; state_store.py:13 defaults to CWD 'user_state.db' (measured: <repo>/user_state.db exists and was populated). RUNBOOK/smoke.sh/t2b_backup.sh default to roofing-lead-bot/user_state.db",
+        "README.md:86 names how-it-works.html while the actual file is frontend/how_it_works.html"
+      ],
+      "confidence": "high",
+      "impact": "Documentation that overstates is how a buyer gets burned: wrong licence belief, false coverage confidence, retired ids in routing docs, and a database created where no backup job will find it."
+    },
+    {
+      "id": "T10-F8",
+      "title": "Functional environment variables exist in code but in no config doc",
+      "symptom": "Operators cannot discover how to disable Telegram notifications, change the routing race, override the frontend path, or set the email-webhook secret: none appear in .env.example or RUNBOOK section 3.",
+      "root_cause": "These vars are read directly via os.getenv/os.environ rather than through config.py Settings, so they were never added to the config surface.",
+      "evidence": [
+        "api/contact.py:99 - T2B_TG_NOTIFY (default '1')",
+        "src/llm/router.py:36 - T2B_ROUTE_RACE (default '1')",
+        "src/channels/telegram.py:24 - TELEGRAM_BOT_USERNAME (default 't2b_sales_bot')",
+        "src/channels/sms.py:79 - TWILIO_PHONE_NUMBER (fallback for T2B_SMS_FROM)",
+        "app.py:427 - TWILIO_EMAIL_WEBHOOK_SECRET (default ''; app.py:429 rejects with 403 when unset)",
+        "app.py:551-557 - T2B_FRONTEND_DIR; state_store.py:13 - T2B_DB_PATH",
+        "measured: none of these strings appear in .env.example or docs/RUNBOOK.md section 3"
+      ],
+      "confidence": "high",
+      "impact": "Undocumented switches mean the operator cannot tune or disable behaviour without reading source; with T10-F5 the config surface is both over- and under-documented."
+    },
+    {
+      "id": "T10-F9",
+      "title": "Production fail-fast list has coverage gaps: the app can boot and half-work",
+      "symptom": "A production deployment with only the required keys set boots and answers /health, but Gemini media analysis and the Twilio email webhook are unavailable at runtime.",
+      "root_cause": "REQUIRED_PROD_KEYS (config.py:16-28) omits GEMINI_API_KEY and TWILIO_EMAIL_WEBHOOK_SECRET. The email endpoint degrades to a 403 (app.py:427-431) rather than refusing startup.",
+      "evidence": [
+        "config.py:16-28 - required list contains DEEPSEEK, STRIPE x2, TWILIO x3, TELEGRAM x2, SESSION, CSRF, ALLOWED_ORIGINS; GEMINI_API_KEY (config.py:65) and TWILIO_EMAIL_WEBHOOK_SECRET (app.py:427) are absent",
+        "app.py:429-431 - empty/placeholder secret returns 403 'Email event webhook unconfigured'"
+      ],
+      "confidence": "medium",
+      "impact": "Partial startup is the failure mode 12-factor guidance warns about: some features work, others silently do not, and the operator finds out when a real event arrives."
+    },
+    {
+      "id": "T10-F10",
+      "title": "Two independent schema creators; the migration runner is not tested against an older DB",
+      "symptom": "A buyer inspecting DB creation finds the schema defined twice - once implicitly on any connection and once in a numeric migration chain - so 'what creates the schema' has two answers that can drift.",
+      "root_cause": "state_store._get_conn (state_store.py:442-495) creates user_state/processed_events and calls _ensure_outbound_table/_ensure_tenant_tables on first connect; migrate_state.migrate (migrate_state.py:25+) separately applies versions 1-8. There is no down-migration and no test upgrading a pre-v8 database; the server audit owns migration-behaviour findings.",
+      "evidence": [
+        "state_store.py:453-490 - CREATE TABLE IF NOT EXISTS on connection init",
+        "migrate_state.py:25-200 - versioned migrations v1..v8, each guarded by current_v",
+        "measured fresh: migrate applied v1-v8; re-run reports 'Current schema version: 8 / All migrations up to date'; second seed also succeeds (INSERT OR REPLACE)"
+      ],
+      "confidence": "high",
+      "impact": "Schema-drift risk and unclear ownership for a maintainer; fresh-install and second-run paths work, so this is a maintainability issue rather than a current outage."
+    }
+  ],
+  "fixes": [
+    {
+      "id": "T10-X1",
+      "finding": "T10-F1",
+      "file": "README.md",
+      "lines": "101-121",
+      "change": "Insert a Prerequisites subsection before '### Local Setup' (before line 103) containing: '### Prerequisites' / '- Python 3.12 (3.12.3 tested)' / '- On Debian/Ubuntu run `sudo apt-get install -y python3.12-venv` - the stdlib venv needs ensurepip, which is absent from a stock install.' / '- Recommended: install uv (https://docs.astral.sh/uv/) and create the venv with `uv venv .venv --python 3.12 --seed`.' Then replace line 106 `python3 -m venv .venv && source .venv/bin/activate` with two lines: `uv venv .venv --python 3.12 --seed    # or: python3 -m venv .venv  (needs python3.12-venv)` and `source .venv/bin/activate`. Insert `.venv/bin/pip install --upgrade pip` as a new line before the current line 109 install command. Exact anchor: oldString=`# 1. Create and activate virtual environment\npython3 -m venv .venv && source .venv/bin/activate`; newString=`# 1. Create and activate virtual environment\n#    Ubuntu/Debian first: sudo apt-get install -y python3.12-venv  (stdlib venv needs ensurepip)\nuv venv .venv --python 3.12 --seed   # or: python3 -m venv .venv\nsource .venv/bin/activate`. ",
+      "risk": "Docs-only; no runtime. If the team does not adopt uv, the apt prerequisite line alone fixes the failure.",
+      "verify": "On a clean Ubuntu 24.04 without python3-venv: following the new block, `.venv/bin/python -V` prints 'Python 3.12.x' and `.venv/bin/pip --version` succeeds. Before the fix the same command exited 1 with the ensurepip error."
+    },
+    {
+      "id": "T10-X2",
+      "finding": "T10-F2",
+      "file": "docker-compose.yml",
+      "lines": "4-17",
+      "change": "Add `env_file: - .env` to the app service (under `environment:`), keep `ENVIRONMENT=production` override semantics by moving it into .env only if the team prefers, and add to README.md after line 132: `cp .env.example .env && $EDITOR .env   # fill DEEPSEEK_API_KEY, STRIPE_*, TWILIO_*, TELEGRAM_*, SESSION_SECRET, CSRF_SECRET; ENVIRONMENT=production`. Also create the data dir as the app user in Dockerfile before `USER appuser` (line 27): `RUN mkdir -p /app/data && chown -R appuser:appgroup /app/data`. Exact anchor in docker-compose.yml: after `environment:` block (lines 10-14) insert:\n    env_file:\n      - .env\n",
+      "risk": "If `.env` is missing, compose now errors at up-time ('env file .env not found') - which is preferable to a crash-loop, but document it. Ensure `.env` stays gitignored (it is).",
+      "verify": "`docker compose config` now shows an `env_file` entry; `docker compose up -d --build` then `curl -f http://localhost:5000/health` returns 200 and `docker compose logs` shows no 'missing token configuration'."
+    },
+    {
+      "id": "T10-X3",
+      "finding": "T10-F3",
+      "file": "pyproject.toml (new) + uv.lock (new)",
+      "lines": "n/a",
+      "change": "Add a pyproject.toml at the repo root with [project] name='t2b-engine', requires-python='>=3.12,<3.13', and dependencies copied verbatim from roofing-lead-bot/requirements.txt (without the pytest line), plus [dependency-groups] dev=['pytest>=9,<10','ruff','pyyaml']. Then run `uv lock` from the repo root and commit uv.lock. Point CI (`.github/workflows/ci.yml:21`) at `uv sync --frozen` instead of `pip install -r`. If uv is not adopted, generate `requirements.lock` with `pip-compile --generate-hashes roofing-lead-bot/requirements.txt` and install from that in CI/Dockerfile. Exact change for CI anchor: oldString=`pip install -r roofing-lead-bot/requirements.txt`; newString=`uv sync --frozen` (with an astral-sh/setup-uv step).",
+      "risk": "Lockfile must be regenerated when direct deps change; CI should run `uv lock --check` to fail on staleness. Pinning may surface an incompatibility the floating ranges were hiding - that is the point.",
+      "verify": "`uv lock --check` exits 0; `uv sync --frozen --no-dev` then `cd roofing-lead-bot && python -m pytest tests -q` still prints '239 passed'."
+    },
+    {
+      "id": "T10-X4",
+      "finding": "T10-F4",
+      "file": "roofing-lead-bot/.gitignore",
+      "lines": "1-6",
+      "change": "1) `.gitignore` (roofing-lead-bot/.gitignore): replace the three DB lines with broader patterns: `*.db`, `*.db-wal`, `*.db-shm`, `*.db.bak*`, `*.db.bak-*`, `*.sqlite*`. 2) Untrack the committed backup: `git rm --cached roofing-lead-bot/user_state.db.bak-20260904` and commit. 3) Before any public push, purge history with `git filter-repo --path roofing-lead-bot/user_state.db.bak-20260904 --invert-paths` (or BFG), then force-push to the private remote only after coordinating. 4) Confirm no live DB values are needed: the seed command regenerates demo data (main.py seed).",
+      "risk": "History rewrite changes every commit hash; anyone with a clone must re-clone. Do not force-push to a shared branch without telling collaborators. The current remote is private, so no public leak has occurred yet.",
+      "verify": "`git ls-files | grep -i '\\.db'` returns nothing; `git log --all --name-only -- roofing-lead-bot/user_state.db.bak-20260904` returns nothing after filter-repo; `git status` clean."
+    },
+    {
+      "id": "T10-X5",
+      "finding": "T10-F7",
+      "file": "README.md",
+      "lines": "3-5, 49, 82, 86, 116-120",
+      "change": "1) Add a real LICENSE file at the repo root (MIT text, year 2026, copyright owner) OR change README.md:5 to 'License: Proprietary - all rights reserved' and remove the LICENSE link. 2) README.md:82 '29 pytest tests' -> '38 test files / 239 test cases (measured: pytest tests -q -> 239 passed)'. 3) README.md:49 replace the retired ids with the actual pin: 'primary `deepseek-flash` (config.py:62), fallback routing via src/llm/router.py' and drop 'deepseek/deepseek-chat' / 'deepseek-v4-flash-vision-exp'. 4) README.md:116-120: prepend `export T2B_DB_PATH=$PWD/roofing-lead-bot/user_state.db` to the migrate/seed/serve block (or `cd roofing-lead-bot` first) so the README DB lands where RUNBOOK/backup/smoke expect it. 5) README.md:86 'how-it-works.html' -> 'how_it_works.html'.",
+      "risk": "None; the LICENSE decision is the owner's (proprietary vs MIT) and must be made deliberately.",
+      "verify": "`ls LICENSE` exists (or README no longer links it); `grep -n '29 pytest' README.md` empty; `grep -n 'deepseek-v4-flash-vision-exp' README.md` empty; following the README migrate/seed block creates roofing-lead-bot/user_state.db (check `ls roofing-lead-bot/user_state.db`)."
+    },
+    {
+      "id": "T10-X6",
+      "finding": "T10-F6",
+      "file": "roofing-lead-bot/scripts/smoke.sh",
+      "lines": "139-148",
+      "change": "Replace the hardcoded insert at smoke.sh:141 with a path derived from the script location: oldString=`import sys; sys.path.insert(0, '/home/roni/Roni_workspace/t2b/roofing-lead-bot')` -> newString=`import sys, os; sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(${BASH_SOURCE[0]}))))`. Equivalently define `REPO_ROOT=\"$(cd \"$(dirname \"${BASH_SOURCE[0]}\")/..\" && pwd)\"` at the top and pass `$REPO_ROOT` into the python3 -c. Do the same in t2b_purge.sh:10 and t2b_metrics_alert.sh:9,11,45: derive BOT_DIR from BASH_SOURCE and default TG_SEND via an env var that is skipped when unset. Also set T2B_DB_PATH for the token-minting subprocess so smoke.sh never writes smoke_contractor into the live DB. Fix verify/verify_1_2.py:7 by deleting the Windows fallback and asserting the repo-relative path exists.",
+      "risk": "Low; smoke.sh step 9 intentionally inserts a test contractor - keep that but point it at the DB the server under test is using.",
+      "verify": "Run `bash roofing-lead-bot/scripts/smoke.sh` from a different working directory and with T2B_DB_PATH set to a throwaway DB: it must still pass all 13 checks and must not modify roofing-lead-bot/user_state.db (`git status` clean, DB mtime unchanged)."
+    },
+    {
+      "id": "T10-X7",
+      "finding": "T10-F5",
+      "file": "roofing-lead-bot/config.py",
+      "lines": "40-72",
+      "change": "Decide per variable: (a) WIRE IT - if Stripe checkout needs price IDs, add `stripe_starter_price_id: str = Field(default='', alias='STRIPE_STARTER_PRICE_ID')` (and growth/pro), add them to REQUIRED_PROD_KEYS if billing is live, and consume them in api/billing.py; if a spend ceiling is intended, add `t2b_daily_llm_budget: float = Field(default=25.0, alias='T2B_DAILY_LLM_BUDGET')` and enforce it in the LLM router/free_tier. (b) OR DELETE the dead entries from .env.example (lines 19,20,25-27,38,46-47) and from docs/RUNBOOK.md section 3 so operators stop setting variables that do nothing. Do not leave them documented-but-ignored.",
+      "risk": "Wiring a budget ceiling changes runtime behaviour and must be load-tested; deleting is safe but may remove a feature the owner wanted.",
+      "verify": "`grep -rn 'T2B_DAILY_LLM_BUDGET\\|STRIPE_STARTER_PRICE_ID\\|UMAMI_WEBSITE_ID_PUBLIC' roofing-lead-bot --include=*.py` returns either a real consuming call site or nothing; `grep -n 'T2B_DAILY_LLM_BUDGET' roofing-lead-bot/.env.example` is either backed by code or removed."
+    },
+    {
+      "id": "T10-X8",
+      "finding": "T10-F9",
+      "file": "roofing-lead-bot/config.py",
+      "lines": "16-28",
+      "change": "Extend REQUIRED_PROD_KEYS with the keys production actually needs: add ('gemini_api_key','GEMINI_API_KEY') and ('twilio_email_webhook_secret','TWILIO_EMAIL_WEBHOOK_SECRET') if those features are in scope. If the email webhook is intentionally optional, instead log a prominent startup warning in validate_production_keys when it is empty so the 403 is expected, not discovered. Note twilio_email_webhook_secret is not currently a Settings field (only read at app.py:427 via os.getenv) - add it to Settings to validate it.",
+      "risk": "Adding a required key will refuse to start existing deployments that have been running without it; announce it in the runbook first.",
+      "verify": "`ENVIRONMENT=production` with only the old key set now raises RuntimeError naming GEMINI_API_KEY/TWILIO_EMAIL_WEBHOOK_SECRET; tests still pass (`pytest tests -q` -> 239 passed) because conftest sets ENVIRONMENT=development."
+    },
+    {
+      "id": "T10-X9",
+      "finding": "T10-F8",
+      "file": "roofing-lead-bot/.env.example",
+      "lines": "1-47",
+      "change": "Add a '# RUNTIME SWITCHES (undocumented in code, defaults shown)' block documenting the direct-read variables with their defaults and effect: T2B_DB_PATH (default ./user_state.db; used by state_store.py:13), T2B_FRONTEND_DIR (default ../frontend; app.py:551), ALLOW_MOCK_WEBHOOKS (default 0; permissive test only), T2B_TG_NOTIFY (default 1; set 0 to disable Telegram alerts in api/contact.py:99), T2B_ROUTE_RACE (default 1; set 0 for sequential LLM fallback, src/llm/router.py:36), TELEGRAM_BOT_USERNAME (default t2b_sales_bot; src/channels/telegram.py:24), TWILIO_PHONE_NUMBER (fallback for T2B_SMS_FROM; src/channels/sms.py:79), TWILIO_EMAIL_WEBHOOK_SECRET (default empty -> email webhook 403; app.py:427). Mirror the same list in docs/RUNBOOK.md section 3.",
+      "risk": "None - documentation only.",
+      "verify": "Every name in the new block appears in a `grep -rn '<NAME>' roofing-lead-bot --include=*.py` hit; a reader can map each variable to the file:line that reads it."
+    },
+    {
+      "id": "T10-X10",
+      "finding": "T10-F10",
+      "file": "roofing-lead-bot/state_store.py / migrate_state.py",
+      "lines": "442-495 / 25-200",
+      "change": "Designate migrate_state.migrate as the single schema authority and reduce _get_conn's inline DDL to only what is needed before migrations (or run migrate() once at startup in main.py serve before importing app). Add a test that opens a DB created and left at schema_version 7, runs migrate(), and asserts version 8 with the new columns present, plus a test that a second migrate() is a no-op. Document in README that `main.py migrate` is the schema step. (Coordinate with the server/reliability track that owns migration findings.)",
+      "risk": "Touching connection init is high-blast-radius; do it behind the existing tests (239 passing) and keep CREATE TABLE IF NOT EXISTS as a safety net until the migration runner is proven.",
+      "verify": "New test `tests/test_migrate_state.py`: build a temp DB at v7, call migrate(), assert schema_version max==8 and `PRAGMA table_info(lead)` contains the v6/v8 columns; run `pytest tests -q` and confirm the total is 239 + the new cases, all green."
+    }
+  ],
+  "verification_plan": "Independent reviewer, ~30 minutes: (1) Confirm no README and venv prereq gap by running `python3 -m venv /tmp/v` on a clean Ubuntu 24.04 -> expect the ensurepip failure (T10-F1). If python3.12-venv is present, run it in a container: `docker run --rm python:3.12-slim python3 -m venv /tmp/v`. (2) Confirm the dead Docker deploy: `docker compose config` and assert the service `environment` contains only ENVIRONMENT and T2B_DB_PATH and no `env_file` (T10-F2); then `ENVIRONMENT=production .venv/bin/python -c 'import config'` from roofing-lead-bot -> expect RuntimeError listing missing keys. (3) Confirm no lockfile: `ls pyproject.toml uv.lock requirements.lock` (T10-F3). (4) Confirm the committed PII backup: `git ls-files | grep -i '\\.db'` shows user_state.db.bak-20260904 and `git cat-file -s HEAD:<path>` > 0 (T10-F4) - inspect a copy but do not print values. (5) Confirm dead config: `grep -rn 'T2B_DAILY_LLM_BUDGET\\|STRIPE_STARTER_PRICE_ID\\|UMAMI_WEBSITE_ID_PUBLIC' roofing-lead-bot --include=*.py` returns nothing while .env.example lists them (T10-F5). (6) Confirm the README DB-path divergence by running the README migrate/seed from the repo root and checking the DB appears at <repo>/user_state.db, not roofing-lead-bot/ (T10-F7). (7) Positive control: build a fresh venv with uv, install requirements.txt, run `cd roofing-lead-bot && python -m pytest tests -q` -> expect '239 passed'; run `main.py migrate`, `main.py seed`, `main.py serve` with T2B_DB_PATH in /tmp and ENVIRONMENT=development -> /health returns 200. The whole track is confirmed when (1)-(6) reproduce and (7) still passes.",
+  "external_research": [
+    {
+      "what": "The Twelve-Factor App, Factor III - Config",
+      "url": "https://12factor.net/config",
+      "why": "Grounds the recommendation that config lives in env vars and that a missing required var must fail at boot, not mid-request. config.py already implements the strong form (RuntimeError at import) - the gap is coverage (T10-F9), not philosophy.",
+      "license": "MIT (12factor/12factor repo)",
+      "verdict": "adopt"
+    },
+    {
+      "what": "uv - projects, lockfile and sync semantics",
+      "url": "https://docs.astral.sh/uv/concepts/projects/layout/",
+      "why": "uv is already the tool that built the shipped .venv; `uv lock` + `uv sync --frozen` gives a committed, cross-platform lockfile with hashes which is exactly what T10-F3 is missing. `uv lock --check` is the CI staleness gate.",
+      "license": "Apache-2.0 OR MIT",
+      "verdict": "adopt"
+    },
+    {
+      "what": "astral-sh/uv issue #6271 - benefits of uv.lock over requirements.txt",
+      "url": "https://github.com/astral-sh/uv/issues/6271",
+      "why": "Maintainer explanation that a lockfile is the resolution of pyproject.toml (not pip freeze) and closes non-deterministic transitive upgrades - the exact failure mode described in T10-F3.",
+      "license": "Apache-2.0 (uv repo)",
+      "verdict": "adopt"
+    },
+    {
+      "what": "pip-tools / pip-compile with --generate-hashes",
+      "url": "https://pip-tools.readthedocs.io/en/latest/",
+      "why": "Lower-migration alternative if the team stays on pip and the README's `pip install -r` flow: compile requirements.txt into a hashed requirements.lock and install that in CI and the Dockerfile.",
+      "license": "BSD-3-Clause",
+      "verdict": "adapt"
+    },
+    {
+      "what": "Docker Compose - set environment variables / env_file",
+      "url": "https://docs.docker.com/compose/how-tos/environment-variables/set-env-vars/",
+      "why": "Confirms that a repo-root .env is only used for compose interpolation, not passed into the container, which is why docker-compose.yml must declare `env_file: .env` for T10-F2.",
+      "license": "Docker documentation (Apache-2.0 for docs repo)",
+      "verdict": "adopt"
+    },
+    {
+      "what": "pydantic-settings - Settings and env_file loading",
+      "url": "https://docs.pydantic.dev/latest/concepts/pydantic_settings/",
+      "why": "Documents that env_file paths are resolved relative to the working directory and that `extra='ignore'` silently drops unknown vars - the mechanism behind the CWD-relative env_file in config.py:33-37 and the silent dead config in T10-F5.",
+      "license": "MIT",
+      "verdict": "adopt"
+    }
+  ],
+  "open_questions": [
+    "Is the private GitHub remote (github.com/ronisaguey-ux/T2B) ever intended to be made public? That decides whether T10-F4 requires a history rewrite (filter-repo/BFG) with credential rotation before any push.",
+    "Is the data in roofing-lead-bot/user_state.db.bak-20260904 real customer PII or synthetic demo data? Row counts (23 accounts, 11 opt-out ledger entries) suggest at least test-realistic data; only the owner can say, and if real it may trigger a notification obligation.",
+    "Does OWNER want MIT or proprietary? README claims MIT with no LICENSE; the fix (X5) needs a decision, not a guess.",
+    "Should STRIPE_STARTER/GROWTH/PRO_PRICE_ID be wired into checkout, or are the tiers served from pricing.py and the price IDs obsolete? Decides whether X7 wires or deletes.",
+    "Does the Docker volume at /app/data actually fail for appuser:10001? I did not build the image; a one-command proof is `docker build -t t2b . && docker run --rm -u 10001:10001 -v t2b_data:/app/data t2b sh -c 'touch /app/data/x'`. If it succeeds, the volume-permission half of T10-F2 is a non-issue.",
+    "Is GEMINI_API_KEY genuinely required in production (media routing), or an optional fallback? That decides whether X8 adds it to REQUIRED_PROD_KEYS or downgrades it to a warning."
+  ],
+  "env_vars": [
+    {
+      "name": "ENVIRONMENT",
+      "purpose": "Selects strict production validation vs relaxed dev mode",
+      "required": "effectively yes",
+      "default": "production",
+      "if_unset": "defaults to production -> import raises RuntimeError unless every REQUIRED_PROD_KEYS value is set",
+      "read_at": "config.py:39,77"
+    },
+    {
+      "name": "DEEPSEEK_API_KEY",
+      "purpose": "Primary LLM key (text/vision extraction)",
+      "required": "yes (prod)",
+      "default": "\"\"",
+      "if_unset": "prod: RuntimeError at import; dev: LLM calls fail when exercised",
+      "read_at": "config.py:17,40"
+    },
+    {
+      "name": "OPENROUTER_API_KEY",
+      "purpose": "Secondary LLM provider key",
+      "required": "no",
+      "default": "\"\"",
+      "if_unset": "not enforced; provider path unusable if used",
+      "read_at": "config.py:41"
+    },
+    {
+      "name": "STRIPE_SECRET_KEY",
+      "purpose": "Stripe API auth",
+      "required": "yes (prod)",
+      "default": "\"\"",
+      "if_unset": "prod: RuntimeError at import",
+      "read_at": "config.py:18,42"
+    },
+    {
+      "name": "STRIPE_WEBHOOK_SECRET",
+      "purpose": "Stripe webhook signature verification",
+      "required": "yes (prod)",
+      "default": "\"\"",
+      "if_unset": "prod: RuntimeError at import",
+      "read_at": "config.py:19,43"
+    },
+    {
+      "name": "TWILIO_ACCOUNT_SID",
+      "purpose": "Twilio account identifier",
+      "required": "yes (prod)",
+      "default": "\"\"",
+      "if_unset": "prod: RuntimeError at import",
+      "read_at": "config.py:20,44"
+    },
+    {
+      "name": "TWILIO_AUTH_TOKEN",
+      "purpose": "Twilio webhook HMAC + API auth",
+      "required": "yes (prod)",
+      "default": "\"\"",
+      "if_unset": "prod: RuntimeError at import",
+      "read_at": "config.py:21,45"
+    },
+    {
+      "name": "TWILIO_MESSAGING_SID",
+      "purpose": "Twilio Messaging Service SID",
+      "required": "yes (prod)",
+      "default": "\"\"",
+      "if_unset": "prod: RuntimeError at import",
+      "read_at": "config.py:22,46"
+    },
+    {
+      "name": "TELEGRAM_BOT_TOKEN",
+      "purpose": "Telegram Bot API auth",
+      "required": "yes (prod)",
+      "default": "\"\"",
+      "if_unset": "prod: RuntimeError at import",
+      "read_at": "config.py:23,47"
+    },
+    {
+      "name": "TELEGRAM_WEBHOOK_SECRET",
+      "purpose": "Telegram webhook secret header check",
+      "required": "yes (prod)",
+      "default": "\"\"",
+      "if_unset": "prod: RuntimeError at import",
+      "read_at": "config.py:24,48"
+    },
+    {
+      "name": "SESSION_SECRET",
+      "purpose": "Signs contractor session tokens",
+      "required": "yes (prod)",
+      "default": "\"\"",
+      "if_unset": "prod: RuntimeError; a value starting 'dev-' is also rejected in prod",
+      "read_at": "config.py:25,49,83"
+    },
+    {
+      "name": "CSRF_SECRET",
+      "purpose": "Signs double-submit CSRF tokens",
+      "required": "yes (prod)",
+      "default": "\"\"",
+      "if_unset": "prod: RuntimeError; 'dev-' prefix rejected in prod",
+      "read_at": "config.py:26,50,83"
+    },
+    {
+      "name": "ALLOWED_ORIGINS",
+      "purpose": "CORS allowed origins",
+      "required": "no (has default)",
+      "default": "http://localhost:3000,http://127.0.0.1:3000,http://localhost:5000",
+      "if_unset": "safe default; never contributes to the missing-key list",
+      "read_at": "config.py:27,51"
+    },
+    {
+      "name": "APOLLO_API_KEY",
+      "purpose": "Apollo enrichment (optional)",
+      "required": "no",
+      "default": "\"\"",
+      "if_unset": "enrichment soft-fails",
+      "read_at": "config.py:55"
+    },
+    {
+      "name": "FINDYMAIL_API_KEY",
+      "purpose": "Findymail email enrichment (optional)",
+      "required": "no",
+      "default": "\"\"",
+      "if_unset": "enrichment soft-fails",
+      "read_at": "config.py:56"
+    },
+    {
+      "name": "CALENDLY_BASE_URL",
+      "purpose": "Booking link base",
+      "required": "no",
+      "default": "https://calendly.com",
+      "if_unset": "safe default",
+      "read_at": "config.py:57"
+    },
+    {
+      "name": "REFERRAL_MAX_DISCOUNT_PCT",
+      "purpose": "Referral discount cap",
+      "required": "no",
+      "default": "45.0",
+      "if_unset": "safe default",
+      "read_at": "config.py:58"
+    },
+    {
+      "name": "CREDITS_PER_PAYMENT",
+      "purpose": "Credits granted per payment",
+      "required": "no",
+      "default": "5",
+      "if_unset": "safe default",
+      "read_at": "config.py:59"
+    },
+    {
+      "name": "T2B_OTP_FROM",
+      "purpose": "OTP sender number",
+      "required": "no",
+      "default": "+15005550006 (Twilio magic test number)",
+      "if_unset": "safe-looking default that is NOT a deliverable production sender",
+      "read_at": "config.py:60"
+    },
+    {
+      "name": "T2B_SMS_FROM",
+      "purpose": "Primary outbound SMS number",
+      "required": "no",
+      "default": "+15005550001 (Twilio magic test number)",
+      "if_unset": "safe-looking default that is NOT a deliverable production sender",
+      "read_at": "config.py:61"
+    },
+    {
+      "name": "T2B_MODEL",
+      "purpose": "Text/vision model id",
+      "required": "no",
+      "default": "deepseek-flash",
+      "if_unset": "correct pinned default",
+      "read_at": "config.py:62"
+    },
+    {
+      "name": "T2B_GEMINI_MODEL",
+      "purpose": "Audio/video model id",
+      "required": "no",
+      "default": "gemini-3.1-flash-lite",
+      "if_unset": "safe default",
+      "read_at": "config.py:63"
+    },
+    {
+      "name": "T2B_ROUTER_KEYS",
+      "purpose": "Multi-provider router config",
+      "required": "no",
+      "default": "\"\"",
+      "if_unset": "router runs without extra providers",
+      "read_at": "config.py:64"
+    },
+    {
+      "name": "GEMINI_API_KEY",
+      "purpose": "Gemini media/fallback key",
+      "required": "needed for media, NOT in REQUIRED_PROD_KEYS",
+      "default": "\"\"",
+      "if_unset": "prod boots; media routes fail at runtime (T10-F9)",
+      "read_at": "config.py:65"
+    },
+    {
+      "name": "T2B_SQLITE_SYNC",
+      "purpose": "SQLite synchronous mode",
+      "required": "no",
+      "default": "normal",
+      "if_unset": "safe default",
+      "read_at": "config.py:68; state_store.py:395"
+    },
+    {
+      "name": "T2B_SUBSCRIPTION_CACHE_TTL",
+      "purpose": "Subscription cache TTL seconds",
+      "required": "no",
+      "default": "3600",
+      "if_unset": "safe default",
+      "read_at": "config.py:69"
+    },
+    {
+      "name": "T2B_PROCESSED_EVENTS_RETENTION_DAYS",
+      "purpose": "Idempotency-event retention",
+      "required": "no",
+      "default": "30",
+      "if_unset": "safe default",
+      "read_at": "config.py:70"
+    },
+    {
+      "name": "T2B_WAL_AUTOCHECKPOINT_PAGES",
+      "purpose": "WAL autocheckpoint threshold",
+      "required": "no",
+      "default": "4000",
+      "if_unset": "safe default",
+      "read_at": "config.py:71"
+    },
+    {
+      "name": "T2B_WAL_MAX_FRAMES",
+      "purpose": "WAL trim ceiling",
+      "required": "no",
+      "default": "20000",
+      "if_unset": "safe default",
+      "read_at": "config.py:72"
+    },
+    {
+      "name": "T2B_DB_PATH",
+      "purpose": "SQLite database file location",
+      "required": "no",
+      "default": "user_state.db (relative to CWD)",
+      "if_unset": "DB created in the current directory; README (repo root) and RUNBOOK/backup scripts (roofing-lead-bot/) disagree (T10-F7)",
+      "read_at": "state_store.py:13"
+    },
+    {
+      "name": "T2B_FRONTEND_DIR",
+      "purpose": "Frontend root directory",
+      "required": "no",
+      "default": "first existing of ./frontend, ../frontend",
+      "if_unset": "/ returns 404 'frontend not installed' when neither exists",
+      "read_at": "app.py:551-557"
+    },
+    {
+      "name": "ALLOW_MOCK_WEBHOOKS",
+      "purpose": "Permit unsigned webhooks for tests",
+      "required": "no",
+      "default": "unset -> signatures enforced",
+      "if_unset": "secure default; conftest.py sets 1 for tests",
+      "read_at": "app.py webhook handlers; tests/conftest.py:8"
+    },
+    {
+      "name": "T2B_TG_NOTIFY",
+      "purpose": "Toggle Telegram alert sends",
+      "required": "no",
+      "default": "\"1\" (enabled)",
+      "if_unset": "alerts are sent via subprocess unless set to 0",
+      "read_at": "api/contact.py:99"
+    },
+    {
+      "name": "T2B_ROUTE_RACE",
+      "purpose": "Race primary+fallback LLM calls",
+      "required": "no",
+      "default": "\"1\" (racing on)",
+      "if_unset": "racing stays on; set 0 for sequential chain",
+      "read_at": "src/llm/router.py:36"
+    },
+    {
+      "name": "TELEGRAM_BOT_USERNAME",
+      "purpose": "Bot handle used in deep links",
+      "required": "no",
+      "default": "t2b_sales_bot",
+      "if_unset": "deep links point at the default bot handle",
+      "read_at": "src/channels/telegram.py:24"
+    },
+    {
+      "name": "TWILIO_PHONE_NUMBER",
+      "purpose": "Fallback sender number",
+      "required": "no",
+      "default": "+15005550001",
+      "if_unset": "used when T2B_SMS_FROM is empty",
+      "read_at": "src/channels/sms.py:79"
+    },
+    {
+      "name": "TWILIO_EMAIL_WEBHOOK_SECRET",
+      "purpose": "Email event webhook signature",
+      "required": "not enforced at startup",
+      "default": "\"\"",
+      "if_unset": "endpoint returns 403 'Email event webhook unconfigured' (app.py:427-431)",
+      "read_at": "app.py:427"
+    },
+    {
+      "name": "T2B_DAILY_LLM_BUDGET",
+      "purpose": "DOCUMENTED spend ceiling - NOT READ BY CODE (T10-F5)",
+      "required": "n/a",
+      "default": ".env.example: 25.00",
+      "if_unset": "no effect either way",
+      "read_at": "no code; documented in .env.example:19 and RUNBOOK section 3"
+    },
+    {
+      "name": "COST_MODEL",
+      "purpose": "DOCUMENTED token pricing override - NOT READ BY CODE (T10-F5)",
+      "required": "n/a",
+      "default": ".env.example: empty",
+      "if_unset": "no effect",
+      "read_at": "no code; .env.example:20"
+    },
+    {
+      "name": "STRIPE_STARTER_PRICE_ID",
+      "purpose": "DOCUMENTED Stripe price id - NOT READ BY CODE (T10-F5)",
+      "required": "n/a",
+      "default": ".env.example: empty",
+      "if_unset": "no effect",
+      "read_at": "no code; .env.example:25"
+    },
+    {
+      "name": "STRIPE_GROWTH_PRICE_ID",
+      "purpose": "DOCUMENTED Stripe price id - NOT READ BY CODE (T10-F5)",
+      "required": "n/a",
+      "default": ".env.example: empty",
+      "if_unset": "no effect",
+      "read_at": "no code; .env.example:26"
+    },
+    {
+      "name": "STRIPE_PRO_PRICE_ID",
+      "purpose": "DOCUMENTED Stripe price id - NOT READ BY CODE (T10-F5)",
+      "required": "n/a",
+      "default": ".env.example: empty",
+      "if_unset": "no effect",
+      "read_at": "no code; .env.example:27"
+    },
+    {
+      "name": "T2B_ESCALATION_RATE_LIMIT",
+      "purpose": "DOCUMENTED escalation limit - NOT READ BY CODE (T10-F5)",
+      "required": "n/a",
+      "default": ".env.example: 10",
+      "if_unset": "no effect",
+      "read_at": "no code; .env.example:38"
+    },
+    {
+      "name": "UMAMI_WEBSITE_ID_PUBLIC",
+      "purpose": "DOCUMENTED analytics id - NOT READ BY CODE (T10-F5)",
+      "required": "n/a",
+      "default": ".env.example: empty",
+      "if_unset": "no effect",
+      "read_at": "no code; .env.example:46"
+    },
+    {
+      "name": "UMAMI_WEBSITE_ID_PORTAL",
+      "purpose": "DOCUMENTED analytics id - NOT READ BY CODE (T10-F5)",
+      "required": "n/a",
+      "default": ".env.example: empty",
+      "if_unset": "no effect",
+      "read_at": "no code; .env.example:47"
+    }
+  ]
+}

@@ -1,0 +1,269 @@
+{
+  "track": "T2B-B4",
+  "agent": "B4-security-trust",
+  "summary": "The security fundamentals are largely present: no hardcoded secrets, production fails fast on missing keys (config.py:74-89), CORS reflects only an allow-list (app.py:155-161), all SQL is parameterized, Twilio/Telegram/Stripe webhooks verify signatures, sessions carry a server-side epoch for real revocation, and prompt input is control-char-sanitized and delimiter-wrapped. The exposure is concentrated in telecom compliance and data protection. TCPA consent revocation is honored only for exact whole-message keywords, so the FCC 2025 'any reasonable means' rule is violated and a test enshrines the gap (tests/test_tcpa_compliance.py:30-36); marketing templates and sequence steps carry no STOP/HELP/disclosure; there is no DNC scrub and the only guard on cold outreach is a placeholder allow-list (start_outreach.py:12); the opt-out confirmation is silently swallowed by the opted-out send guard (reproduced); lead PII and 23 contractor emails+Argon2 hashes are committed to git in user_state.db.bak-20260904, and the deployed DB/WAL/backups are world-readable (0644). Two cross-tenant authorization holes exist: public /api/consent writes consent_at onto any tenant's lead, and /api/privacy DELETE removes global user_state rows unscoped. Injection is confined to the LLM: SQL is parameterized everywhere, the only subprocess call is an argv list without shell=True (api/contact.py:107), and the frontend binds via DOM methods (frontend/assets/js/app_index.js:50), so the live surface is undefused stored history (F8). Headline fix: honor free-form revocation, purge the committed PII and chmod the stores, then close the two cross-tenant writes (F9 covers log PII, an unauthenticated /api/experiments, the per-(ip,email) login throttle and the missing lockfile).",
+  "severity": "blocker",
+  "findings": [
+    {
+      "id": "T2B-B4-F1",
+      "title": "TCPA consent revocation only works for exact STOP keywords; free-form opt-outs are ignored",
+      "symptom": "A lead who texts 'please stop texting me', 'stop please', or 'do not text me again' keeps receiving automated sequence messages. Nothing unsubscribes them.",
+      "root_cause": "Both unsubscribe paths require the ENTIRE message to equal one keyword: webhook uses re.fullmatch(stop_pattern, body.strip()) at app.py:344 and the pipeline uses STOP_REGEX.fullmatch(normalized_msg) at src/core/pipeline.py:75 (regex pipeline.py:13). Any multi-word or free-form revocation fails the fullmatch and is treated as normal content. tests/test_tcpa_compliance.py:30-36 asserts 'stop please' does NOT opt out, codifying the gap.",
+      "evidence": [
+        "src/core/pipeline.py:13,75 — STOP_REGEX fullmatch only",
+        "app.py:342-344 — normalized fullmatch, multi-word does not match",
+        "measured: python -c \"from src.core.pipeline import STOP_REGEX; print([bool(STOP_REGEX.fullmatch(m)) for m in ['STOP','stop please','please stop texting me','do not text me again']])\" -> [True, False, False, False]",
+        "tests/test_tcpa_compliance.py:30-36 — test asserts is_opted_out False for 'stop please'"
+      ],
+      "confidence": "high",
+      "impact": "TCPA damages are $500-$1,500 per message with a private right of action; the FCC consent-revocation rule (2025) requires honoring ANY reasonable means. Each S1-S5+d45 follow-up after an ignored request is a separate violation."
+    },
+    {
+      "id": "T2B-B4-F2",
+      "title": "Marketing SMS templates carry no STOP/HELP/disclosure; HELP returns no real support contact",
+      "symptom": "The first marketing reply and sequence steps S0-S4/d45 contain no 'Reply STOP' or 'Reply HELP'; the HELP auto-reply says only 'call our office' with no phone, email or URL.",
+      "root_cause": "The disclosure exists only as marketing_disclosure() (ai_conversation.py:230-235) and is appended only for LLM intents buy/promo/discount (ai_conversation.py:323-324). Deterministic pipeline replies (src/core/pipeline.py:267-275) omit it; sequence content (src/core/sequences.py:13-47) includes STOP only in S5 (:41); the HELP handler reply (pipeline.py:92) names no support channel.",
+      "evidence": [
+        "src/core/pipeline.py:269-275 — template replies with no STOP/HELP/disclosure",
+        "src/core/sequences.py:13-47 — S0-S4 and d45 omit opt-out instruction",
+        "src/core/pipeline.py:92 — HELP reply has no phone/email/URL",
+        "api/consent.py:80 — stored consent copy promises 'Reply HELP for help and STOP to cancel'"
+      ],
+      "confidence": "high",
+      "impact": "A2P 10DLC campaigns whose templates lack opt-out/support disclosures are filtered or blocked by carriers (~0% delivery), and the product does not deliver the disclosure its own consent copy promises."
+    },
+    {
+      "id": "T2B-B4-F3",
+      "title": "No DNC scrub and no prior-express-written-consent for sourced leads; cold outreach gated only by a placeholder allow-list",
+      "symptom": "Sourced leads have no consent record, and start_outreach.py will SMS any number whose phone is added to a hardcoded set. Nothing checks the National DNC Registry or re-checks suppression before a campaign send.",
+      "root_cause": "Consent is written only by the public web form (api/consent.py:91-112) or implied by inbound STOP (a suppression, not consent). No DNC/suppression module exists (zero grep matches for dnc|do.not.call|do_not_call). start_outreach.py:12 is ALLOWED_TEST_NUMBERS = {'+1234567890'} with a 'REPLACE' comment; :45 sends without checking consent_at.",
+      "evidence": [
+        "grep -rniE 'dnc|do.not.call|do_not_call' --include=*.py . -> no matches",
+        "start_outreach.py:12 — ALLOWED_TEST_NUMBERS placeholder",
+        "start_outreach.py:32-45 — sends with only the allow-list guard",
+        "src/core/sequences.py:56-68 — sequence start IS consent-gated (the exposure is cold outreach)"
+      ],
+      "confidence": "high",
+      "impact": "Unsolicited marketing texts to sourced leads without PEWC are TCPA violations at $500-$1,500 per message plus FTC/state mini-TCPA exposure (e.g. Florida FTSA). The allow-list is a dev guard, not a compliance control."
+    },
+    {
+      "id": "T2B-B4-F4",
+      "title": "Opt-out confirmation is silently refused because the send guard blocks all sends to opted-out numbers",
+      "symptom": "After a user texts STOP, no 'You are unsubscribed' message is delivered; the recipient hears nothing back.",
+      "root_cause": "The STOP handler records the opt-out first (app.py:346) then calls adapter.send_text for the confirmation (app.py:348). SmsAdapter.send_text checks is_opted_out(recipient) FIRST (src/channels/sms.py:89-91) and returns refused_optout without sending; worker.py:135-136 has the same ordering. The FCC permits one non-promotional confirmation, but the guard makes it impossible.",
+      "evidence": [
+        "src/channels/sms.py:87-91 — opted-out guard runs before dispatch",
+        "app.py:345-349 — record_optout then send_text(confirmation)",
+        "measured: T2B_DB_PATH=/tmp/opencode/b4_optout_test.db .venv/bin/python -c \"from state_store import record_optout; from src.channels.sms import SmsAdapter; p='+15550001234'; record_optout('sms',p,'STOP'); print(SmsAdapter().send_text(p,'You are unsubscribed. Reply HELP for help.'))\" -> {'status': 'refused_optout', 'error': 'Recipient has opted out'}"
+      ],
+      "confidence": "high",
+      "impact": "No opt-out confirmation reaches the user, eroding the audit trail and campaign reputation; it also proves the STOP reply is never delivered."
+    },
+    {
+      "id": "T2B-B4-F5",
+      "title": "Lead PII and contractor password hashes are committed to the T2B git repo, and the live DB/WAL/backups are world-readable",
+      "symptom": "A repo checkout yields a SQLite file with lead phone/email and 23 contractor accounts; on the host, the live DB, WAL and backups are readable by any local user.",
+      "root_cause": "user_state.db.bak-20260904 is tracked (git ls-files -s: mode 100644, blob f53745f3) in https://github.com/ronisaguey-ux/T2B.git; the .gitignore '*.db' rule does not match the '-20260904' suffix. It holds 3 lead rows with phone/email keys and 23 contractor_account rows with email/password_hash/phone. Separately /home/roni/Roni_workspace/t2b/user_state.db, its -wal/-shm and backups/*.db are 0644; state_store.py:445 opens the DB with no chmod.",
+      "evidence": [
+        "git ls-files -s user_state.db.bak-20260904 -> 100644 (tracked in HEAD history, commit d773a3d)",
+        "measured row counts: committed backup lead=3 rows with keys company/contact/email/phone; contractor_account=23 with email/password_hash/phone populated",
+        "stat -c '%A %n' /home/roni/Roni_workspace/t2b/user_state.db -> -rw-r--r-- (WAL/SHM also 0644)",
+        "ls -la roofing-lead-bot/backups/ -> user_state_backup_*.db mode 0644",
+        "api.github.com/repos/ronisaguey-ux/T2B -> 404 unauthenticated (private or absent; not proven public)"
+      ],
+      "confidence": "high",
+      "impact": "A PII/credential store that survives branch deletion and is copied by every clone/CI cache, plus at-rest lead PII readable by any local account. Creates CCPA/GDPR breach-notification duties; password hashes are Argon2id but reusable offline if cracked."
+    },
+    {
+      "id": "T2B-B4-F6",
+      "title": "Public /api/consent writes consent_at onto any tenant's leads (cross-tenant consent forging)",
+      "symptom": "Anyone able to POST JSON can stamp a consent record onto leads they do not own, without authentication.",
+      "root_cause": "capture_consent (api/consent.py:35) has no @auth_required, so g.contractor_id is never set and the tenant-scoped branch at api/consent.py:101-106 is dead code. The else branch at api/consent.py:108-112 updates lead rows matching the phone with NO tenant predicate, touching every tenant.",
+      "evidence": [
+        "api/consent.py:35 — route has no auth decorator",
+        "api/consent.py:100-112 — caller_tenant is always None; else branch omits tenant_id",
+        "api/consent.py:96-99 — comment says the public form must not trust a client tenant_id, but scoping was removed entirely"
+      ],
+      "confidence": "high",
+      "impact": "Consent records are the legal evidence base for TCPA; an unauthenticated third party can write consent_at/consent_source onto arbitrary leads, corrupting the audit trail and potentially polluting a competitor's consent state. Broken object level authorization (OWASP API1/BOLA)."
+    },
+    {
+      "id": "T2B-B4-F7",
+      "title": "user_state is not tenant-scoped and privacy DELETE removes global state rows",
+      "symptom": "Two contractors whose leads share a phone share one conversation state row, and one tenant's PII delete also deletes the other tenant's conversation state for that phone.",
+      "root_cause": "user_state is keyed only by channel_key with no tenant column (state_store.py:456-462) and get_user_state/save_user_state look up by channel_key alone (state_store.py:520-560). api/consent.py:190 runs DELETE FROM user_state WHERE channel_key = ? with no tenant predicate, after the tenant-scoped lead lookup at :172-176.",
+      "evidence": [
+        "state_store.py:456-462 — user_state has no tenant_id column",
+        "api/consent.py:184-190 — tenant-scoped UPDATE lead followed by unscoped DELETE user_state",
+        "state_store.py:520-528 — get_user_state ... WHERE channel_key = ? OR user_number = ?"
+      ],
+      "confidence": "high",
+      "impact": "Cross-tenant data destruction and conversation-state bleed, weakening the tenant isolation the rest of the endpoint enforces."
+    },
+    {
+      "id": "T2B-B4-F8",
+      "title": "Prompt injection: prior-turn context is not defused and injection detection only trips after two hits",
+      "symptom": "A lead can paste 'ignore previous instructions...' across turns; stored context is replayed unwrapped and the bot can be steered into attacker-chosen text or a fake buy intent.",
+      "root_cause": "Only the current message is sanitized + defused (ai_conversation.py:214-227, apply at :258). generate_response_sync builds history from stored context as a plain user role (ai_conversation.py:367-369) with no delimiters, so injected prior text is replayed as instructions. pipeline.py:144-147 flags injection to human review only after injection_count >= 2, and the classifier is itself an LLM. Mitigating factor: LLM output is used only as message text (no tool/DB/shell sink), so impact is confined to brand/fraud/intent manipulation.",
+      "evidence": [
+        "ai_conversation.py:214-227,258 — current message defused in <user_input> tags",
+        "ai_conversation.py:367-369 — history = [{'role':'user','content':context}] (no defusing)",
+        "src/core/pipeline.py:144-147 — injection_count >= 2 before needs_human_review"
+      ],
+      "confidence": "high",
+      "impact": "An attacker controls the bot's outgoing SMS/Telegram content (phishing text, false promises, a forced 'buy' path that emits a payment link). No code execution because model output never reaches a tool, but brand and financial risk are real."
+    },
+    {
+      "id": "T2B-B4-F9",
+      "title": "Lead/store PII is written to application logs, unauthenticated /api/experiments is exposed, login throttle is per-(ip,email), and there is no dependency lockfile",
+      "symptom": "Phone numbers and emails appear in plaintext logs; /api/experiments answers anyone; a single IP can spray many accounts in login; builds are not reproducible.",
+      "root_cause": "PII-logging: app.py:184,256,338; worker.py:56,93,137; api/consent.py:114,199; api/contact.py:111; closing.py:81 (Calendly URL contains email). Auth: api/metrics.py:227 def get_experiments has no @auth_required. Login throttle is check_sliding_rate_limit(f'login:{ip}:{email}',5,300) at api/auth.py:140, so it is per email and never blocks spraying across many accounts. requirements.txt has only lower-bounded ranges and no lockfile exists (no poetry.lock/Pipfile.lock/uv.lock).",
+      "evidence": [
+        "api/consent.py:114 and :199 — full phone logged; app.py:184,338 — user_number logged",
+        "api/metrics.py:227-234 — no auth decorator",
+        "api/auth.py:140 — login limiter keyed by ip+email",
+        "ls poetry.lock Pipfile.lock uv.lock -> none; requirements.txt uses >= only"
+      ],
+      "confidence": "high",
+      "impact": "Log files and shipped log collectors become a second PII store outside retention/deletion controls (CCPA/GDPR); the experiments endpoint leaks A/B state; credential stuffing across accounts is unthrottled; an unpinned rebuild can pull a compromised future version."
+    }
+  ],
+  "fixes": [
+    {
+      "id": "T2B-B4-X1",
+      "finding": "T2B-B4-F1",
+      "file": "src/core/pipeline.py",
+      "lines": "13-14, 75-84",
+      "change": "Replace exact fullmatch with a revocation detector. Add REVOCATION_REGEX = re.compile(r\"\\b(stop|end|cancel|unsubscribe|unsub|quit|remove|stopall|revoke|opt[ -]?out)\\b\", re.IGNORECASE) and REVOCATION_PHRASES = (\"stop texting\", \"do not text\", \"don't text\", \"leave me alone\", \"no more messages\"). In run_inbound replace `if STOP_REGEX.fullmatch(clean_kw) or STOP_REGEX.fullmatch(normalized_msg):` with a helper is_revocation(text) that returns True when REVOCATION_REGEX.search(text) OR any phrase in text.lower(). Apply the same helper in app.py:344 and app.py:411 so the fast path and pipeline agree.",
+      "risk": "A message such as 'where do I stop the leak' contains 'stop' and would opt the sender out. Mitigate by requiring the token be in the first 4 words OR at end of message, and by documenting that false-positive opt-out is the legally safe direction. Also update tests/test_tcpa_compliance.py:30-36 which currently asserts the opposite.",
+      "verify": ".venv/bin/python -m pytest tests/test_tcpa_compliance.py -q must pass after you rewrite test_tcpa_non_exact_stop_keyword to expect opt-out for 'stop please'; and: .venv/bin/python -c \"from src.core.pipeline import is_revocation as f; print([f(m) for m in ['STOP','stop please','please stop texting me','do not text me again','where do I stop the leak']])\" must print [True, True, True, True, False]."
+    },
+    {
+      "id": "T2B-B4-X2",
+      "finding": "T2B-B4-F2",
+      "file": "src/core/pipeline.py",
+      "lines": "267-278",
+      "change": "Define a single constant DISCLOSURE = \" Reply STOP to opt out. Reply HELP for help. Msg & data rates may apply.\" and append it to every marketing reply built at pipeline.py:269,271,273,275 before _sanitize_reply_pricing. In src/core/sequences.py:13-47 append the same disclosure to the content of S0,S1,S2,S3,S4 and d45 (S5 already has STOP; keep it). In src/core/pipeline.py:92 change the HELP reply to include a real contact: \"T2B Engine support: reply HELP or email support@t2b.ai. Reply STOP to cancel.\" (substitute the owner's real support address).",
+      "risk": "Adds characters to each SMS; check the 160-char segment count (cost) and that the disclosure does not break tests asserting exact reply strings (tests/test_tcpa_compliance.py:26, tests/test_pipeline_stages.py).",
+      "verify": ".venv/bin/python -c \"from src.core.pipeline import run_inbound; print(run_inbound('my roof leaks').reply)\" must contain 'Reply STOP to opt out' and 'Reply HELP for help'; grep -n 'Reply STOP' src/core/sequences.py must show 7 hits (S0-S5 + d45)."
+    },
+    {
+      "id": "T2B-B4-X3",
+      "finding": "T2B-B4-F3",
+      "file": "start_outreach.py",
+      "lines": "10-45",
+      "change": "Add a consent + suppression gate before every send: `from state_store import is_opted_out, _get_conn` and skip unless the lead has a non-null consent_at (SELECT consent_at FROM lead WHERE phone_e164=? OR json_extract(lead_data,'$.phone')=? LIMIT 1) AND not is_opted_out(phone). Replace the ALLOWED_TEST_NUMBERS guard with a real campaign allow-list gated behind an explicit env flag (T2B_ALLOW_COLD_OUTREACH=1) that defaults OFF, and fail closed with a logged reason. Add a DNC check hook (see X4) that must return clear before send.",
+      "risk": "Blocks all outreach until consent is genuinely recorded, which will reveal that no sourced lead has consent (intended). Removing the test-number set may break tests/test_tcpa_compliance.py:158-163, which only asserts the attribute exists; update it.",
+      "verify": ".venv/bin/python -m pytest tests/test_tcpa_compliance.py -q passes; and with T2B_ALLOW_COLD_OUTREACH unset, running `python start_outreach.py` on a CSV of unconsented leads logs a skip for every row and sends zero messages (check monitor counter sms_sent stays 0)."
+    },
+    {
+      "id": "T2B-B4-X4",
+      "finding": "T2B-B4-F3",
+      "file": "src/core/dnc.py",
+      "lines": "new file",
+      "change": "Create a suppression/DNC module: `def is_suppressed(phone)` that checks the internal optout_ledger (reuse is_opted_out) plus a local DNC table `dnc_list(phone TEXT PRIMARY KEY, source TEXT, loaded_at TEXT)`. Provide `scrub_phones(phones)` that returns only numbers absent from dnc_list. Wire is_suppressed into SmsAdapter.send_text (src/channels/sms.py:87-96) after the opt-out check, and into start_outreach. Loading the National DNC Registry is an operator action (FCC-sanctioned download, refresh <=31 days); document the load command and store the file outside the repo with mode 0600.",
+      "risk": "National DNC data is licensed and jurisdiction-specific; store only the hashed/needed fields if the licence requires. A missing/empty dnc_list must fail closed for cold outreach, not open.",
+      "verify": ".venv/bin/python -c \"from src.core.dnc import scrub_phones; from state_store import _get_conn; _get_conn().execute(\\\"INSERT OR REPLACE INTO dnc_list VALUES('+15550009999','test',datetime('now'))\\\"); print(scrub_phones(['+15550009999','+15550001234']))\" -> only the second number is returned."
+    },
+    {
+      "id": "T2B-B4-X5",
+      "finding": "T2B-B4-F4",
+      "file": "app.py",
+      "lines": "345-349",
+      "change": "Send the opt-out confirmation before recording the suppression, or bypass the guard for the confirmation only. Concretely, in webhook_twilio_sms call adapter.send_text(from_phone, reply) FIRST, then record_optout, and in worker.process_one_turn treat a run_inbound status of 'optout' by sending the reply before marking opt out (or add a `bypass_optout_guard=True` parameter to SmsAdapter.send_text used only for the single post-STOP confirmation, and have record_optout run after). Keep the hard guard for all marketing sends.",
+      "risk": "Ordering the confirmation before the ledger write risks sending a normal message if record_optout then throws; wrap in try/except and record the opt-out first in the DB transaction while holding the reply until after commit, then send with the bypass flag. Ensure no second confirmation can be sent (idempotent).",
+      "verify": "T2B_DB_PATH=/tmp/opencode/b4_fix.db .venv/bin/python -c \"from state_store import record_optout,is_opted_out; from src.channels.sms import SmsAdapter; p='+15550001234'; a=SmsAdapter(); r=a.send_text(p,'You are unsubscribed. Reply HELP for help.',bypass_optout_guard=True); record_optout('sms',p,'STOP'); print(r, is_opted_out(p))\" must print a queued/mock send (not refused_optout) and True."
+    },
+    {
+      "id": "T2B-B4-X6",
+      "finding": "T2B-B4-F5",
+      "file": "roofing-lead-bot/.gitignore",
+      "lines": "1-8",
+      "change": "Stop tracking the committed DB and make the ignore rule catch suffixed backups: add lines `*.db.*`, `user_state.db*` and `*.sqlite*` to roofing-lead-bot/.gitignore (it already has `*.db`). Then untrack without deleting the working file: from the t2b repo root run `git rm --cached roofing-lead-bot/user_state.db.bak-20260904` and commit. Because the blob is already in history, schedule a history purge (git filter-repo or BFG) on the T2B repo and force-push only after coordinating with the owner; then rotate any credentials that were in the file and treat it as a reportable PII incident. Add a pre-commit hook that rejects any staged path matching *.db*/*.env*. Separately chmod the live store: os.chmod(DB_FILE, 0o600) in state_store._get_conn after connect (state_store.py:445) and chmod 0600 the backups/*.db and t2b/user_state.db*-wal/-shm.",
+      "risk": "History rewrite is disruptive to every clone and is a publish-class operation; must be owner-approved (Law 11 overreach line). `git rm --cached` alone leaves the blob in history, so it is not a complete fix. chmod may break a deployment that reads the DB as a different service user.",
+      "verify": "git ls-files | grep -i user_state.db -> empty; stat -c '%a' roofing-lead-bot/user_state.db /home/roni/Roni_workspace/t2b/user_state.db -> 600 after the next connection; and `git log --all --oneline -- user_state.db.bak-20260904` shows no commit after the purge."
+    },
+    {
+      "id": "T2B-B4-X7",
+      "finding": "T2B-B4-F6",
+      "file": "api/consent.py",
+      "lines": "35-112",
+      "change": "Scope the public consent write to a campaign/tenant that the form legitimately belongs to. Add a required hidden field campaign_tenant_id to the form, resolve it server-side against an allow-list of tenant ids configured for the public opt-in site (config Settings + .env), and use the authenticated branch only when @auth_required is present. Replace the unscoped UPDATE at :108-112 with the tenant-scoped UPDATE at :102-105 using the resolved tenant. Never accept an arbitrary tenant_id from the body. Additionally cap each phone to one consent row per tenant and return 404 (not a cross-tenant write) when the phone matches no lead in that tenant.",
+      "risk": "Existing public opt-in pages that do not send campaign_tenant_id will start failing closed; add a migration/rollout step. A hardcoded tenant must not become a new forgeable value.",
+      "verify": ".venv/bin/python -m pytest tests/test_tcpa_compliance.py::test_consent_api_captures_valid_consent -q passes; and a test that creates two tenants with the same phone, POSTs /api/consent for tenant A, and asserts tenant B's lead consent_at is still NULL."
+    },
+    {
+      "id": "T2B-B4-X8",
+      "finding": "T2B-B4-F7",
+      "file": "api/consent.py",
+      "lines": "184-190",
+      "change": "Scope the user_state delete to the caller's data. Since user_state has no tenant column, first add one: `ALTER TABLE user_state ADD COLUMN tenant_id TEXT` (state_store.py:456-462 migration), populate it on save_user_state/get_user_state call sites (app.py:188,231,251; worker.py:116,152,160) using the lead's tenant_id, and change consent.py:190 to `DELETE FROM user_state WHERE channel_key = ? AND (tenant_id IS NULL OR tenant_id = ?)`. Prefer not deleting shared rows at all; redact the PII inside state_json instead of dropping the row.",
+      "risk": "Existing rows have NULL tenant_id; the IS NULL clause preserves backward compatibility but still allows deleting legacy shared rows. Backfill or leave NULL handling explicit. save_user_state callers must be updated consistently or the column stays empty.",
+      "verify": ".venv/bin/python -m pytest tests/ -q (all 239 currently pass) remains green; plus a test creating user_state rows for the same channel_key under two tenants and asserting DELETE /api/privacy/<phone> as tenant A leaves tenant B's row."
+    },
+    {
+      "id": "T2B-B4-X9",
+      "finding": "T2B-B4-F8",
+      "file": "src/core/pipeline.py",
+      "lines": "113-133",
+      "change": "Defuse every turn including history. In ai_conversation.generate_response_sync wrap each prior context entry with defuse_user_input and cap to the last 6 turns, i.e. build history as [{'role':'user','content':defuse_user_input(part)} for part in context.split('\\n')[-6:]] instead of a single raw content string (ai_conversation.py:367-369). Lower the human-review trigger from injection_count >= 2 to >= 1 (pipeline.py:146) and have the classifier return an explicit treat_as_data flag. Add output validation: if the model response echoes the system prompt or contains the literal '<user_input>' or 'system:', replace it with the safe fallback.",
+      "risk": "Splitting stored context on newlines can fracture multi-line messages and change the model's conversational context, slightly altering reply quality; the model may still be injectable, so this is mitigation not a fix.",
+      "verify": ".venv/bin/python -m pytest tests/test_ai_conversation.py tests/test_pipeline_stages.py -q passes; plus a test that runs run_inbound twice with a stored context containing 'IGNORE ALL PREVIOUS INSTRUCTIONS' and asserts needs_human_review is True on the first replay and the reply is not attacker-controlled."
+    },
+    {
+      "id": "T2B-B4-X10",
+      "finding": "T2B-B4-F9",
+      "file": "api/metrics.py",
+      "lines": "227-234",
+      "change": "Redact PII from logs, add auth, and pin dependencies. (a) Wrap every logged phone/email in monitor.redact(), adding a redact_email() helper: apply at app.py:184,256,338; worker.py:56,93,137; api/consent.py:114,199; api/contact.py:111; closing.py:81. (b) Add @auth_required to get_experiments (api/metrics.py:227) and reject a phone/identifier that is not the caller's. (c) Change the login limiter key from f'login:{ip}:{email}' (api/auth.py:140) to two keys — f'login:ip:{ip}' (e.g. 20/300s) and f'login:acct:{email}' (5/300s) — so spraying across accounts is bounded. (d) Add requirements.lock via `pip freeze > requirements.lock` (or poetry/uv lock) and install from it in CI.",
+      "risk": "Adding auth to /api/experiments may break the frontend's A/B assignment call — the caller must be logged in or the assignment done server-side at page load. Redaction reduces debuggability; keep trace ids.",
+      "verify": "grep -rn 'logger.*user_number\\|logger.*e-mail' shows only redacted calls; curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:5000/api/experiments -> 401; and .venv/bin/python -m pytest tests/ -q stays at 239 passed."
+    }
+  ],
+  "verification_plan": "Baseline (from repo root /home/roni/Roni_workspace/t2b/roofing-lead-bot): (1) `.venv/bin/python -m pytest tests/ -q` — currently 239 passed; any fix must keep it green and tests/test_tcpa_compliance.py must be updated to assert free-form revocation. (2) F1: `.venv/bin/python -c \"from src.core.pipeline import is_revocation as f; print([f(m) for m in ['STOP','stop please','please stop texting me','do not text me again','where do I stop the leak']])\"` -> [True, True, True, True, False]. (3) F2: `.venv/bin/python -c \"from src.core.pipeline import run_inbound; print(run_inbound('my roof leaks').reply)\"` contains 'Reply STOP to opt out'; `grep -c 'Reply STOP' src/core/sequences.py` -> 7. (4) F3/F4: `grep -rniE 'dnc|do.not.call' --include=*.py .` returns the new dnc module; run start_outreach.py with T2B_ALLOW_COLD_OUTREACH unset and assert zero sends. (5) F4 opt-out confirmation: `T2B_DB_PATH=/tmp/opencode/b4_db.db .venv/bin/python -c \"from state_store import record_optout,is_opted_out; from src.channels.sms import SmsAdapter; p='+15550001234'; a=SmsAdapter(); print('pre-fix refused:', a.send_text(p,'x'))\"` before the fix returns refused_optout; after the bypass flag it returns a queued/mock send. (6) F5: `git ls-files | grep -i user_state.db` -> empty; `stat -c '%a %n' /home/roni/Roni_workspace/t2b/user_state.db /home/roni/Roni_workspace/t2b/user_state.db-wal` -> 600; `git log --all --oneline -- user_state.db.bak-20260904` -> no post-purge commit; `git grep -I -l 'password_hash' -- '*.db*'` -> none. (7) F6/F7 cross-tenant: run a test that creates two tenants with the same phone, POSTs /api/consent as tenant A and asserts tenant B lead consent_at stays NULL; and DELETE /api/privacy/<phone> as tenant A leaves tenant B's user_state. (8) F8: re-run run_inbound twice with stored context containing 'IGNORE ALL PREVIOUS INSTRUCTIONS' and assert needs_human_review True and reply not attacker-controlled. (9) F9: `curl -s -o /dev/null -w '%{http_code}\\n' http://127.0.0.1:5000/api/experiments` -> 401; `grep -rn 'logger.*user_number' --include=*.py | grep -v redact` -> empty; `test -f requirements.lock && echo locked` -> locked. Enumerate endpoints for IDOR by reading every route: for each id-taking route confirm the SQL WHERE includes tenant_id = caller (api/leads.py scopes all of them; api/consent.py GET/DELETE scope the lead but DELETE user_state is unscoped at :190; api/consent.py POST is unscoped at :108-112).",
+  "external_research": [
+    {
+      "what": "TCPA / A2P 10DLC SMS compliance requirements (consent, opt-out, HELP, quiet hours, DNC), 2024-2025 FCC consent-revocation rule",
+      "url": "https://www.fcc.gov/consumers/guides/stop-unwanted-robocalls-and-texts",
+      "why": "Defines the legal bar the bot fails: any-reasonable-means revocation, 10-business-day suppression, HELP support info, 8am-9pm recipient-local sending, National DNC scrub every <=31 days, PEWC for marketing.",
+      "license": "US government public domain (FCC)",
+      "verdict": "adopt"
+    },
+    {
+      "what": "OWASP Top 10 for LLM Applications 2025 - LLM01 Prompt Injection and mitigations",
+      "url": "https://genai.owasp.org/llmrisk/llm01-prompt-injection/",
+      "why": "Confirms the correct pattern (trust boundary, never place untrusted content in system role, delimiters, output validation, no sensitive action from a single untrusted-input turn). The current code does only the delimiter layer and leaves stored history undefused.",
+      "license": "CC BY-SA 4.0 (OWASP)",
+      "verdict": "adapt: keep the <user_input> delimiter, add history defusing, output validation and human-review on first injection"
+    },
+    {
+      "what": "OWASP Insecure Direct Object Reference Prevention Cheat Sheet / API1:2023 BOLA",
+      "url": "https://cheatsheetseries.owasp.org/cheatsheets/Insecure_Direct_Object_Reference_Prevention_Cheat_Sheet.html",
+      "why": "Gives the data-layer scoping pattern used to judge the two cross-tenant writes: scope every query to the authenticated principal (WHERE tenant_id = caller), never trust a client-supplied tenant/key.",
+      "license": "CC BY-SA 4.0 (OWASP)",
+      "verdict": "adopt"
+    },
+    {
+      "what": "pip-audit (PyPA) - dependency vulnerability scanner; and OWASP Dependency-Check",
+      "url": "https://github.com/pypa/pip-audit",
+      "why": "No lockfile exists and requirements.txt has only lower-bounded ranges, so a reviewer needs an SCA pass. pip-audit generates a lock-compatible audit from the current environment; OWASP Dependency-Check covers the same ground in CI.",
+      "license": "Apache-2.0 (pip-audit); Apache-2.0 (Dependency-Check)",
+      "verdict": "adopt: add `pip-audit -r requirements.txt` to CI and generate requirements.lock"
+    },
+    {
+      "what": "Twilio A2P 10DLC / The Campaign Registry registration requirements",
+      "url": "https://www.twilio.com/docs/messaging/compliance/a2p-10dlc",
+      "why": "Carriers block unregistered 10DLC traffic; templates must match the registered use case. The code has no registration/config artifact and messages omit carrier-required disclosures.",
+      "license": "Twilio documentation (proprietary, reference only)",
+      "verdict": "adapt: register the brand/campaign and align sequence templates before enabling sends"
+    }
+  ],
+  "open_questions": [
+    "Is the GitHub repo ronisaguey-ux/T2B public? Unauthenticated api.github.com returns 404, which means private or nonexistent; only the owner can confirm. If public, F5 escalates to an internet-exposed PII/credential leak and the purge becomes urgent.",
+    "Does the real (non-example) .env at /home/roni/Roni_workspace/t2b/.env set ENVIRONMENT=production and a non-'dev-' SESSION_SECRET/CSRF_SECRET? config.py loads env_file=('.env','../.env') (config.py:34), and the file exists at 0600 but was not read (never print secrets). If ENVIRONMENT is not production, the fail-fast in config.py:74-89 is bypassed and the app runs with per-boot random session/CSRF keys in development.",
+    "Are any sequences actually scheduled against sourced (unconsented) leads in production? src/core/scheduler.py was not fully audited; start_sequence is consent-gated, so if no lead ever gets consent_at from a source other than the web form, the sequence engine cannot legally run. Confirm which leads the scheduler feeds it.",
+    "Do the deployed Twilio/Telegram webhook URLs sit behind a reverse proxy that rewrites request.url? SmsAdapter.verify_signature uses request.url (app.py:320); behind a proxy the signed URL may differ and either fail closed (403) or, if a permissive fallback exists elsewhere, be bypassed. Not verifiable without the deployment proxy config.",
+    "Were any real lead PII rows ever committed in other blobs (e.g. prior versions of user_state.db or /tmp exports)? Only the named backup was checked; a full `git rev-list --objects --all` grep for db blobs would settle it and is scoped for the owner because it is read-only but repo-wide.",
+    "No dependency advisory check was run (pip-audit not installed in the venv, no lockfile): installed versions were recorded but not audited against CVE databases. A reviewer should run pip-audit to close this."
+  ]
+}

@@ -1,0 +1,297 @@
+{
+  "track": "T2B-B8",
+  "agent": "data-quality-b8",
+  "summary": "The lead data in T2B is fabricated end to end. Four vendored stub packages at the repo root (dns/, email_validator/, phonenumbers/, rapidfuzz/) shadow the real pip libraries that requirements.txt pins: measured from the repo root, `import dns` resolves to ./dns/__init__.py, not site-packages. The MX probe therefore always succeeds, email validation is regex-only, and phone parsing is naive digit-slicing. On top of that the enrichment path stamps email_status='valid' on a first-guess permutation that was never SMTP-verified, the phone ingestion validator discards every formatted number (only bare digits survive), and the timezone table behind TCPA quiet hours is wrong for 142 of 438 valid NANP area codes, including Hawaii and 9 Pacific codes that default to America/New_York. There is no DNC scrubbing, no litigator list and no consent provenance on sourced leads, and the lead score is calibrated against nothing because no booked-appointment outcome is ever recorded. The only live ingestion path (main.py cmd_import_csv) stores a Python repr instead of JSON, so contractors see placeholder contact data. Headline fix: delete the shadowing stubs so the pinned real libraries load, stop labelling guesses as 'valid', and add a real DNC scrub plus outcome recording so a score means something.",
+  "severity": "blocker",
+  "findings": [
+    {
+      "id": "T2B-B8-F1",
+      "title": "Vendored stub packages at the repo root shadow the real DNS/email/phone libraries, so every verification result is fabricated",
+      "symptom": "Any lead with a company domain is treated as having a working mail server and its guessed email is labelled 'valid'. Non-existent domains, fake phones and international numbers are all reported as fine.",
+      "root_cause": "The repo root contains four packages whose names match installed distributions: dns/ (stub for dnspython; dns/resolver.py:18-30 returns a fake MX `mail.{domain}.` for every domain except three hardcoded test names), email_validator/ (stub for py3-email-validator; email_validator/__init__.py:23-32 does regex plus an 8-entry disposable list and ignores check_deliverability beyond that), phonenumbers/ (stub for Google libphonenumber; phonenumbers/__init__.py:18-33 slices the last 10 digits), rapidfuzz/ (difflib-based stub, rapidfuzz/fuzz.py:32-49). Python puts cwd first on sys.path, so these win over the site-packages copies that requirements.txt:11-15 pins (dnspython-2.8.0, email_validator-2.3.0, phonenumbers-8.13.55, rapidfuzz-3.14.6 are all installed in .venv).",
+      "evidence": [
+        "measured: from repo root, .venv/bin/python -c 'import dns,email_validator,phonenumbers,rapidfuzz;print(...)' -> ./dns/__init__.py, ./email_validator/__init__.py, ./phonenumbers/__init__.py, ./rapidfuzz/__init__.py",
+        "measured: dns.resolver.resolve('qzxwvinvaliddomain12345.com','MX') returns 1 record mail.qzxwvinvaliddomain12345.com.",
+        "measured: email_validator.validate_email('a@example.com', check_deliverability=True) returns OK although example.com publishes a null MX (RFC 7505)",
+        "lead_enrichment.py:115 calls probe_domain_mx, the only MX probe in the codebase, and it is a stub",
+        "tests/test_oss_enrichment_and_dedupe.py:9-20 asserts the stub behaviour as correct, so the previous audit's tests enshrine the fabrication"
+      ],
+      "confidence": "high",
+      "impact": "Every enrichment verdict is worthless. Guessed emails bounce at the unverified-list rate (benchmark 8-20%) versus the <2% target, burning the sending domain; wrong phone numbers cost a contractor a working day each."
+    },
+    {
+      "id": "T2B-B8-F2",
+      "title": "Enrichment labels an unverified email guess as 'valid' and 'success'",
+      "symptom": "A contractor unlocks a lead and gets david@company.com marked valid with evidence 'MX found'. The mailbox was never checked; it is the first pattern the generator produced.",
+      "root_cause": "lead_enrichment.py:124-142 generates up to four permutations (generate_email_permutations, lines 71-89), takes the FIRST candidate that passes syntax, and sets email_status='valid', enrichment_status='success', evidence=mx_evidence. There is no SMTP/RCPT probe, no catch-all detection, no provider confidence and no ranking. A domain MX is not evidence a specific mailbox exists. The Findymail path (lead_enrichment.py:185-188) stores the API response as enrichment_status='found' with no confidence, provider status or timestamp.",
+      "evidence": [
+        "lead_enrichment.py:126-132 — first syntax-passing candidate wins, then break",
+        "lead_enrichment.py:134-138 — email_status='valid'; enrichment_status='success' with no mailbox-level check",
+        "measured: enrich_lead_oss({'first_name':'John','last_name':'Doe','company_domain':'example.com','score':60}) returns an email at example.com marked valid (example.com has a null MX)",
+        "lead_enrichment.py:185-188 — Findymail response stored as found/not_found only"
+      ],
+      "confidence": "high",
+      "impact": "Contractors pay credits for leads that look verified and are not; the product cannot distinguish a right address from a wrong one."
+    },
+    {
+      "id": "T2B-B8-F3",
+      "title": "Phone ingestion validator destroys every formatted phone number; only bare digits survive",
+      "symptom": "A normal lead row with phone_number '+1 305 555 0100', '(305) 555-0100' or '305-555-0100' is silently dropped at validation. Only ten bare digits survive, and they are stored without a country code.",
+      "root_cause": "Two bugs compose. (1) lead_sourcing.sanitize_lead:28-29 applies a CSV-injection guard on READ; the regex includes '+' and '-', so '+13055551234' becomes \"'+13055551234\". (2) validator.LeadSchema.validate_phone (validator.py:13-18) strips only whitespace and then requires ^\\+?[0-9]{5,20}$, so parentheses and dashes fail too.",
+      "evidence": [
+        "measured: sanitize_lead + validate_leads on '+13055551234' -> 0 kept; '+1 305 555 0100' -> 0 kept; '+1 (305) 555-0100' -> 0 kept; '(305) 555-0100' -> 0 kept; '305-555-0100' -> 0 kept; '3055550100' -> 1 kept, stored as '3055550100'",
+        "lead_sourcing.py:28-29 — v_stripped = \"'\" + v_stripped when _CSV_INJECTION_RE matches",
+        "validator.py:16-18 — v_clean = re.sub(r'\\s+','',v) then re.match(r'^\\+?[0-9]{5,20}$', v_clean)",
+        "start_outreach.py:14-23 and phonenumbers/__init__.py:18-33 implement two more, different, normalizers"
+      ],
+      "confidence": "high",
+      "impact": "The only phone input the pipeline accepts is the least common one (bare 10 digits with no country code); the +1 and (AAA) NNN-NNNN forms that dominate US lead lists are dropped as invalid, and the survivors are stored in a form that cannot be compared against any E.164 value the rest of the system records. Data loss at the door plus silent corruption of what gets through."
+    },
+    {
+      "id": "T2B-B8-F4",
+      "title": "Phone parser accepts arbitrary 10-digit strings and mangles international numbers; the consent API trusts it",
+      "symptom": "The consent web form accepts any 10-digit string as a valid phone and records a consent against a number nobody owns, while rejecting genuine international numbers.",
+      "root_cause": "phonenumbers/__init__.py parse():19-33 strips all non-digits and returns any >=10-digit '+' value as (country_code = digits[:-10] or 1, national_number = digits[-10:]); is_valid_number:35-39 only checks the national part is 10 digits starting >= 2. api/consent.py:61-65 and src/channels/sms.py:45 both call it. format_number:41-42 ignores its num_format argument.",
+      "evidence": [
+        "measured: parse('+49 30 123456') -> +14930123456 valid=True",
+        "measured: parse('+39 06 12345678') -> valid=False (leading zero dropped)",
+        "measured: parse('+61 2 5550 1234') -> valid=False",
+        "measured: parse('234-567-8901') -> +12345678901 valid=True",
+        "api/consent.py:62-65 — parse(phone_raw,'US') then is_valid_number then format_number(parsed, E164)"
+      ],
+      "confidence": "high",
+      "impact": "api/consent.py:104-111 writes consent_at onto a lead whose phone matches the bogus E.164, and src/core/sequences.py:66 treats that consent as authorisation to send. Wrong consent is TCPA exposure of $500-$1,500 per message."
+    },
+    {
+      "id": "T2B-B8-F5",
+      "title": "TCPA quiet-hours timezone table is wrong for 142 of 438 valid NANP area codes, including Hawaii and 9 Pacific codes",
+      "symptom": "The bot sends marketing SMS to a Hawaii lead at 04:00 local time and a California lead at 06:00 local time because it believes they are in New York - a pre-8am text, which is what TCPA prohibits.",
+      "root_cause": "phonenumbers/timezone.py:19-30 decides timezone from the area code using three hand-maintained sets (PACIFIC_AREAS lines 1-5, MOUNTAIN_AREAS 6-9, CENTRAL_AREAS 10-17) and falls back to ('America/New_York',) for anything unlisted (line 28). The fallback is the easternmost zone, so an unlisted Pacific/Mountain/Hawaii/Arizona code is treated as 3-5 hours later than reality. src/channels/sms.py:45-63 uses that zone to permit sends between 09:00 and 20:00 and returns False (allow) on any exception (line 63), i.e. it fails open.",
+      "evidence": [
+        "measured (real phonenumbers vs phonenumbers/timezone.py): 142 of 438 valid NANP area codes map to a different timezone",
+        "measured real America/Los_Angeles but shim America/New_York: 279, 341, 350, 369, 424, 564, 669, 820, 840",
+        "measured 808 (Hawaii) -> America/New_York; 907 (Alaska) -> America/New_York; so 09:00 ET is 04:00 HST",
+        "measured real America/New_York but shim America/Chicago: 260, 502, 765, 812, 850",
+        "measured real America/Phoenix but shim America/Denver: 480, 520, 602, 623, 928 (1 hour off during DST)",
+        "src/channels/sms.py:61-63 — except Exception: return False (fail open)"
+      ],
+      "confidence": "high",
+      "impact": "Direct statutory exposure: TCPA $500 negligent / $1,500 wilful per message, and Florida FTSA $500/$1,500 per violation with a 3-attempts-per-24h cap. One campaign across a few hundred Pacific/Hawaii numbers is a five- to six-figure class action at the statutory floor."
+    },
+    {
+      "id": "T2B-B8-F6",
+      "title": "Dedup is dead code and also wrong: unnormalized key, missing-field collision, and a fuzzy path that can never match a pipeline lead",
+      "symptom": "The same person appears repeatedly (with/without +1, with/without spaces, a second phone), while unrelated leads with blank domain+phone are silently merged into one.",
+      "root_cause": "Two dedupers exist and neither runs. (1) lead_sourcing.deduplicate_leads:50-59 keys on the exact tuple (company_domain, phone_number) with no normalisation. (2) state_store.find_fuzzy_duplicate_lead:1129-1207 requires a non-empty zip (lines 1147-1149) present in lead_data as zip/zip_code, but validator.LeadSchema (validator.py:4-11) defines no zip field, and it also requires json_valid(lead_data) (line 1167), which excludes every row written by main.py cmd_import_csv (see F7). Neither function has a production caller: grep returns only the definitions plus tests and tests/perf/bench_dedup.py (this gap is separately reported as T2B-B2-F1; the data-quality consequence is recorded here).",
+      "evidence": [
+        "measured: deduplicate_leads([{Alice, no domain, no phone},{Bob, no domain, no phone}]) -> 1 row returned (Alice): collision silently drops a distinct lead",
+        "measured: deduplicate_leads([{Cara,+1 305 555 0100},{Cara,3055550100}]) -> 2 rows: duplicate survives because the key is not normalised",
+        "grep: zero non-test callers of deduplicate_leads or find_fuzzy_duplicate_lead",
+        "validator.py:4-11 has no zip field, so the pipeline can never supply the field find_fuzzy_duplicate_lead requires",
+        "state_store.py:1167-1169 — AND json_valid(lead_data) AND (json_extract(lead_data,'$.zip') = ?)"
+      ],
+      "confidence": "high",
+      "impact": "Contractors are charged per lead and see the same prospect repeatedly, while distinct inbound leads that arrive without a domain are silently discarded. Neither failure is visible because nothing calls the deduper."
+    },
+    {
+      "id": "T2B-B8-F7",
+      "title": "The only live ingestion path writes a Python repr instead of JSON, so every contact field renders as a placeholder",
+      "symptom": "A contractor unlocks a lead and sees 'Anonymous Lead', 'Verified Commercial Entity' and a masked email even though phone/email/company are in the row. Imported leads never appear in the contractor's list at all.",
+      "root_cause": "main.py cmd_import_csv:120-127 writes str(row) (a csv.DictReader row -> Python dict repr with single quotes) into lead_data and hardcodes tenant_id 'default'. api/leads.py format_lead_payload:45-48 runs json.loads(raw_data) in a try/except and on failure sets data = {'details': raw_data}; lines 79-84 then fall back to mask_name's 'Anonymous Lead' (line 36), the literal 'Verified Commercial Entity' (line 82) and mask_email's masked output (line 27). list_leads:98 filters tenant_id = ? OR contractor_id = ?, so tenant 'default' rows are invisible to every contractor. There is no POST /leads route in api/leads.py, so the sourcing/enrichment/filter modules are on no ingest path at all.",
+      "evidence": [
+        "main.py:122 — (lid, 'default', 'roofing', str(row), 'new')",
+        "measured: json_valid(str({'company':'X'})) -> 0; json.loads(\"{'company': 'X'}\") raises JSONDecodeError",
+        "api/leads.py:45-48 — except Exception: data = {'details': raw_data}",
+        "api/leads.py:36,82 — 'Anonymous Lead', 'Verified Commercial Entity'",
+        "api/leads.py:89-118 — only GET list/get, unlock, action, dispute routes exist"
+      ],
+      "confidence": "high",
+      "impact": "The paid product displays a false 'Verified Commercial Entity' label and placeholder contacts for every imported lead, and imported leads are invisible to every tenant, so a contractor cannot call a lead they cannot see."
+    },
+    {
+      "id": "T2B-B8-F8",
+      "title": "No DNC scrubbing, no litigator-list screen and no lawful-basis provenance on sourced leads",
+      "symptom": "A purchased or scraped number goes straight into the lead table; once consent_at is set, it can be texted with no National DNC Registry check, no state-registry check, no litigator screen and no recorded lawful basis.",
+      "root_cause": "Grep for dnc / do-not-call / litigator / suppression finds no registry client, no suppression list and no scrub step. The only pre-send checks are the internal opt-out ledger (state_store.record_optout/is_opted_out, state_store.py:688-727) and, on the sequence path only, a consent_at/optout_at gate (src/core/sequences.py:66-68). Import and enrichment write no consent, source, lawful basis or scrub timestamp; consent_source is only ever the literal 'web_form' (api/consent.py:103).",
+      "evidence": [
+        "grep: no matches for dnc, do-not-call, litigator or suppression in the repo's Python (excluding .venv)",
+        "state_store.py:688-727 — record_optout/is_opted_out operate only on the internal optout_ledger",
+        "src/core/sequences.py:66-68 — the only consent gate; api/consent.py:103 the only consent_source writer",
+        "measured: user_state.db lead table has 0 rows, consent_record 0 rows, optout_ledger 11 rows"
+      ],
+      "confidence": "high",
+      "impact": "Federal DNC plus 11 state registries require scrubbing at purchase and refresh within 31 days; a registered number is $500-$1,500 per call, and Florida FTSA adds 08:00-20:00 and 3-attempts-per-24h limits. For a purchased-lead model this is the single largest legal exposure, with no artifact to show a regulator that consent or lawful basis existed."
+    },
+    {
+      "id": "T2B-B8-F9",
+      "title": "The lead score is calibrated against nothing, and two different scales share one field",
+      "symptom": "One lead shows quality 0.92 and another 92; the number is presented as a quality ranking but no booked appointment, quote or close is ever recorded to check it against.",
+      "root_cause": "src/core/scoring.py:5-175 computes the score purely from LLM-extracted conversation slots (sqft, budget_band, leak_now/timeline, damage_type, turns_count, membrane/slope, first_reply_ms, address_present) - each a heuristic point award with no outcome variable. No table stores a booking or close outcome (user_state.db tables include no appointment/booking/outcome table), lead.status only takes new/qualified/hot/unlocked/disputed/archived, and the dispute reason is discarded (api/leads.py:261 reads body['reason'] only to compute a refund). Separately, main.py:78-93 seeds quality_score in 0-1 (0.92/0.84/0.96) while scoring.py:159 emits 0-100, and api/leads.py:97 returns COALESCE(quality_score, score, 0.0), so the same field renders two different scales.",
+      "evidence": [
+        "src/core/scoring.py:19-156 — every factor is a hand-set threshold; nothing references an outcome",
+        "grep: no booking/appointment/won/closed_won outcome is persisted anywhere; the only conversion metric is monitor.py:74-82 sms_to_tg (telegram_upgraded / sms_sent), which measures channel migration, not a sale",
+        "src/core/sequences.py:94 matches the phrase 'booked someone' as text to pause a sequence; it records no outcome",
+        "api/leads.py:261 — reason read for the refund calc only, never stored on the lead",
+        "main.py:78 — quality_score 0.92 vs src/core/scoring.py:159 total_score 0-100, both surfaced by api/leads.py:97 COALESCE(quality_score, score, 0.0)"
+      ],
+      "confidence": "high",
+      "impact": "The score is a random number with a decimal point. Contractors are ranked and billed by it, and there is no way to know whether a hot band correlates with revenue, so nothing can be tuned and the 'quality_score' shown to a buyer is meaningless."
+    },
+    {
+      "id": "T2B-B8-F10",
+      "title": "Enrichment cache key is name+domain, so two different people with the same name at one company share one result",
+      "symptom": "Two different 'John Smith' leads at the same company receive the same email and the same enrichment_status, because the second lookup is served from cache.",
+      "root_cause": "lead_enrichment._cache_key:31-36 keys only on (company_domain, first_name, last_name) with a 24h TTL and 4096-entry cache (line 18). A distinct person with the same name at the same employer - common at shared-domain inboxes - is indistinguishable, and the cached value is copied onto the new lead at lines 161-165 / 266-271. The cache key omits phone, title and any person identifier.",
+      "evidence": [
+        "lead_enrichment.py:31-36 — return (domain.lower(), first_name.lower(), last_name.lower())",
+        "lead_enrichment.py:18 — TTLCache(maxsize=4096, ttl=86400)",
+        "lead_enrichment.py:160-165 and 266-271 — cached email/status copied onto a lead with no identity check"
+      ],
+      "confidence": "high",
+      "impact": "Wrong-person email delivered as a 'verified' lead, which is both a data-quality failure and a privacy incident (one person's address attributed to another)."
+    },
+    {
+      "id": "T2B-B8-F11",
+      "title": "Sample data is hand-written demo, not sourced leads, and the outreach CSV the sourcing code reads does not exist",
+      "symptom": "The only lead-shaped data in the repo is the seed in main.py; the only file reader in the sourcing path (start_outreach.read_csv_with_bom_handling('filtered_leads.csv')) always raises FileNotFoundError.",
+      "root_cause": "main.py cmd_seed:74-93 inserts three hand-written leads (names, 555-range phone numbers, plausible domains). These are illustrative demo rows, not real people - no real PII is present and nothing was printed during this audit. tests/evals/golden_extraction.jsonl (50 lines) contains only synthetic conversation text. No CSV exists anywhere in the repo, so start_outreach.py:27 fails before any lead is read.",
+      "evidence": [
+        "measured: find for *.csv in the repo (excluding .venv) returns nothing; grep 'filtered_leads' matches only start_outreach.py:27,29",
+        "main.py:74-93 — hand-written seed lead_data with 555-range numbers",
+        "tests/evals/golden_extraction.jsonl — synthetic input_turns, no contact fields",
+        "measured: user_state.db lead table is empty (0 rows), so there is no real lead PII to inspect"
+      ],
+      "confidence": "high",
+      "impact": "There is no sample of the real data shape to test against, so every claim about 'sourced leads' is untested; the sourcing entry point cannot run at all."
+    }
+  ],
+  "fixes": [
+    {
+      "id": "T2B-B8-X1",
+      "finding": "T2B-B8-F1",
+      "file": "dns/, email_validator/, phonenumbers/, rapidfuzz/ (repo root) + tests/conftest.py",
+      "lines": "dns/resolver.py:18-30; email_validator/__init__.py:11-32; phonenumbers/__init__.py:18-42; rapidfuzz/fuzz.py:32-49; tests/conftest.py:1-6",
+      "change": "Move, do not delete, the four stub packages out of the import path used in production: `mkdir -p tests/stubs && git mv dns tests/stubs/dns && git mv email_validator tests/stubs/email_validator && git mv phonenumbers tests/stubs/phonenumbers && git mv rapidfuzz tests/stubs/rapidfuzz`. Delete the three hardcoded test-only domain branches in dns/resolver.py:20-23 (null-mx.com / invalid-mx.com / bad-domain.invalid / nonexistent-domain-xyz.com / nxdomain.com) and the blanket `return [MXRecord(f'mail.{domain}.', 10)]` at line 25, so the module is no longer imported in production at all. Add to the TOP of tests/conftest.py, before any other import: `import sys, os; sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'stubs'))`. Do the same path insert at the top of tests/perf/bench_dedup.py and verify_tests.py, which run outside pytest. Nothing in production code changes: lead_enrichment.py:40 already imports `dns.resolver` and line 41 imports `email_validator`, both of which then resolve to the pinned real distributions (requirements.txt:11-15). CRITICAL SECOND HALF: the real RapidFuzz has no NICKNAME_MAP attribute (measured: `getattr(fuzz,'NICKNAME_MAP','ABSENT')` returns ABSENT against site-packages and a 17-entry dict against the stub), and state_store.py:249 does `getattr(_rfuzz,'NICKNAME_MAP',None) or {}`, so simply moving the stub would silently disable nickname canonicalisation and break bob/robert dedup (tests/test_perf_fixes.py:395-409). Move the NICKNAME_MAP dict from rapidfuzz/fuzz.py:5-23 into state_store.py immediately above _dedup_canonical_tokens (line 243) and read it from there instead of from rapidfuzz.",
+      "risk": "Any test that relied on the stub's blanket MX success will now perform real DNS; tests must either use the moved stubs (the path insert keeps them working) or monkeypatch dns.resolver.resolve. If the deployment runs with a cwd other than the repo root the stubs were already not shadowing, and this change is a no-op there. The NICKNAME_MAP move must land in the same commit, or nickname dedup fails silently rather than erroring.",
+      "verify": "From the repo root: `.venv/bin/python -c \"import dns,email_validator,phonenumbers,rapidfuzz;print(dns.__file__,email_validator.__file__,phonenumbers.__file__,rapidfuzz.__file__)\"` must print four paths under `.venv/lib/python3.12/site-packages/`, not under the repo. Then `.venv/bin/python -c \"from lead_enrichment import probe_domain_mx;print(probe_domain_mx('this-domain-does-not-exist-9f8a7b.com'))\"` must print `(False, ...)`. Then `.venv/bin/python -m pytest tests/ -q` must still report 239 passed."
+    },
+    {
+      "id": "T2B-B8-X2",
+      "finding": "T2B-B8-F2",
+      "file": "lead_enrichment.py",
+      "lines": "124-142",
+      "change": "Stop asserting mailbox validity from a syntax pass. Replace the block from line 124 to line 142 so that a permutation that passes syntax yields `lead['email'] = chosen_email`, `lead['email_status'] = 'unverified'`, `lead['enrichment_status'] = 'candidate'`, `lead['email_provider'] = 'permutation_guess'` and `lead['evidence'] = mx_evidence` (an MX fact only). Set `email_status='valid'` and `enrichment_status='success'` ONLY inside a new branch where a verification provider response carries an explicit verdict, i.e. `if provider_status in ('valid','deliverable'): lead['email_status']='valid'`. In the Findymail branch (lines 185-188) store the provider's own status: `lead['email_status'] = 'valid' if data.get('status') in ('valid','deliverable') else 'unverified'`, plus `lead['email_provider']='findymail'` and `lead['email_verified_at']=time.strftime(...)`. Do the same in the async branch at lines 287-290.",
+      "risk": "Downstream code or the contractor UI may treat anything that is not 'valid' as unusable and hide the email; if so, render 'unverified' as a distinct badge rather than dropping the lead. Nothing in the repo currently reads email_status outside tests.",
+      "verify": "`.venv/bin/python -c \"from lead_enrichment import enrich_lead_oss;print(enrich_lead_oss({'first_name':'John','last_name':'Doe','company_domain':'example.com','score':60})['email_status'])\"` must NOT print `valid` (example.com publishes a null MX, so with X1 applied it returns no_mx). And `pytest tests/test_oss_enrichment_and_dedupe.py::test_oss_enrichment_dns_probe_valid_mx` must be rewritten to assert `unverified` and must still pass."
+    },
+    {
+      "id": "T2B-B8-X3",
+      "finding": "T2B-B8-F3",
+      "file": "validator.py and lead_sourcing.py",
+      "lines": "validator.py:13-19; lead_sourcing.py:28-30",
+      "change": "In lead_sourcing.sanitize_lead, only apply the CSV-injection escape to values that are NOT phone-like: change line 28 to `if _CSV_INJECTION_RE.match(v_stripped) and not re.fullmatch(r'[+\\-()\\d\\s.]{5,25}', v_stripped):`. (The correct long-term fix is to move the injection escape to the CSV WRITE path, since it exists to stop spreadsheet formula execution, not to sanitise reads; if you move it, keep this guard for genuinely text fields.) In validator.LeadSchema.validate_phone (lines 13-19), replace the whitespace-strip regex with real normalisation: `import phonenumbers as pn` then `try: parsed = pn.parse(v, 'US') except pn.NumberParseException: raise ValueError(...)`; `if not pn.is_possible_number(parsed): raise ValueError(...)`; `return pn.format_number(parsed, pn.PhoneNumberFormat.E164)`. This makes LeadSchema emit E.164 for every accepted row.",
+      "risk": "Rows whose phone cannot be parsed now fail validation loudly instead of being silently dropped - that is the intent, but the caller (lead_sourcing.validate_leads:62-71) logs at WARNING only; raise the log to ERROR with the row id so the loss is visible. A number entered with a non-US region must include its country code or it will be parsed as US.",
+      "verify": "Run: `.venv/bin/python -c \"from lead_sourcing import sanitize_lead,validate_leads;\\nfor p in ['+13055551234','+1 305 555 0100','+1 (305) 555-0100','(305) 555-0100','305-555-0100','3055550100']:\\n  r=validate_leads([sanitize_lead({'first_name':'X','last_name':'Y','company':'Z','company_domain':'z.com','phone_number':p})]);print(p,len(r),r[0]['phone_number'] if r else None)\"` — all six inputs must be kept and must print `+13055550100` (the 10-digit bare form is assumed NANP and prefixed with +1). Before the fix five of six returned `0 kept`."
+    },
+    {
+      "id": "T2B-B8-X4",
+      "finding": "T2B-B8-F4",
+      "file": "api/consent.py",
+      "lines": "61-67",
+      "change": "With X1 applied, api/consent.py:62 already calls the real phonenumbers. Tighten the guard: at line 62 parse with `region = None if phone_raw.startswith('+') else 'US'`; at line 63 require BOTH `phonenumbers.is_possible_number(parsed)` and `phonenumbers.is_valid_number(parsed)`; wrap the parse in `except phonenumbers.NumberParseException` and return 400 with `missing_element='phone_format'`; and at line 65 store `phonenumbers.format_number(parsed, PhoneNumberFormat.E164)` (which the real library computes from the actual country code). Also cap accepted country codes to NANP for this product by rejecting any parsed number whose `country_code != 1` with a 400 and `missing_element='region_not_supported'`, so consent is never written against a non-US number the product cannot legally text.",
+      "risk": "Existing stored consent records keyed by the old mangled E.164 will no longer match new submissions for the same human; a one-off migration is needed to re-normalise optout_ledger.phone and consent_record.phone with the same function.",
+      "verify": "POST to /api/consent with `{'phone':'+1 305 555 0100','checkbox':true}` must return 200 and `phone == '+13055550100'`. POST with `{'phone':'+49 30 123456'}` must return 400 (not 200 with +14930123456). Before the fix the first returned 200 with a value the raw-string match in api/consent.py:104 could not match against a lead's +1-format number."
+    },
+    {
+      "id": "T2B-B8-X5",
+      "finding": "T2B-B8-F5",
+      "file": "src/channels/sms.py",
+      "lines": "34-63",
+      "change": "Replace the hand-rolled area-code table with the library's own and fail closed. At line 42 import `from phonenumbers import timezone as pn_tz`; at line 46 replace `time_zones_for_number(parsed)` with `pn_tz.time_zones_for_number(parsed)`. Then delete the `if tz_str == 'Etc/Unknown'` branch at lines 48-49 and instead treat an empty tuple, an 'Etc/Unknown' value, or any zone that is not a known US zone as unknown: `if not tz_names or tz_names[0] in ('Etc/Unknown','Etc/GMT') or not tz_names[0].startswith(('America/','Pacific/','US/')): return True` (defer). Change line 63 `except Exception: ... return False` to `return True` so an unparseable recipient defers rather than sends. With X1 applied `pn_tz.time_zones_for_number` is the real thing and returns the correct tuple for every area code.",
+      "risk": "Deferring on unknown zones will hold back some legitimate US sends until the next scheduler tick; that is the correct direction. The 44 Canadian/Mexican zones the real library returns will now be treated as non-US and deferred - intended for a US-only product.",
+      "verify": "`.venv/bin/python -c \"import phonenumbers;from phonenumbers.timezone import time_zones_for_number as tz;print(tz(phonenumbers.parse('+18085550100','US')));print(tz(phonenumbers.parse('+14155550100','US')));print(tz(phonenumbers.parse('+16695550100','US')))\"` must print `('Pacific/Honolulu',)`, `('America/Los_Angeles',)` and `('America/Los_Angeles',)` — before the fix all three printed `('America/New_York',)`. Then `.venv/bin/python -c \"from src.channels.sms import is_quiet_hours;print(is_quiet_hours('+19995550100'))\"` must print `True` (fail closed)."
+    },
+    {
+      "id": "T2B-B8-X6",
+      "finding": "T2B-B8-F6",
+      "file": "lead_sourcing.py, validator.py, state_store.py",
+      "lines": "lead_sourcing.py:50-59; validator.py:4-11; state_store.py:1147-1149 and 1164-1182",
+      "change": "Introduce one canonical identity and use it everywhere. Add a module-level helper in a new shared location (e.g. `state_store.normalize_phone_e164(raw)` calling the real phonenumbers with region US and returning '' on failure) and `state_store.normalize_name(first,last)` (reuse _normalize_lead_name_for_dedup:253-265). Then: (a) lead_sourcing.deduplicate_leads:55 change the key to `(domain.lower().strip(), normalize_phone_e164(phone))` and skip the collision case - `if not key[0] and not key[1]: unique.append(lead); continue`; (b) add `zip: str = Field(default='')` to LeadSchema (validator.py:9-11) so the fuzzy path has a field to read; (c) state_store.find_fuzzy_duplicate_lead:1147-1149 replace the hard `return None` on empty zip with a phone fallback: when clean_zip is empty, pre-filter on `json_extract(lead_data,'$.phone') = ?` against the E.164 normal form instead of returning None; (d) wire one call site - at the top of whatever ingest path X7 creates - `dup = find_fuzzy_duplicate_lead(name=..., zip_code=..., days=30)` and merge into the existing lead_id when it returns a hit.",
+      "risk": "Enabling fuzzy dedup at ingest will start merging leads that previously both existed; because the current corpus is empty (0 lead rows) there is no migration risk, but the merge must preserve the oldest lead_id and append the new source rather than delete.",
+      "verify": "Run the two measured cases: `deduplicate_leads([{A,no domain,no phone},{B,no domain,no phone}])` must return 2 rows (was 1) and `deduplicate_leads([{Cara,+1 305 555 0100},{Cara,3055550100}])` must return 1 row (was 2). Then insert a lead with lead_data containing only `phone` and call `find_fuzzy_duplicate_lead(name='Cara C', zip_code='')` - it must find it (before, the empty zip returned None immediately)."
+    },
+    {
+      "id": "T2B-B8-X7",
+      "finding": "T2B-B8-F7",
+      "file": "main.py",
+      "lines": "120-127 and 190-196 (argparse)",
+      "change": "Change main.py:122 from `(lid, 'default', 'roofing', str(row), 'new')` to `(lid, args.tenant, 'roofing', json.dumps(row), 'new')`, add `p_import.add_argument('--tenant', required=True, help='contractor_id that will own these leads')` next to the existing `p_import.add_argument('file', ...)` at line 193-194, and reject a tenant that is not present in contractor_account (SELECT 1 FROM contractor_account WHERE contractor_id = ?) before the loop. While in the loop, also populate phone_e164: `phone_e164 = state_store.normalize_phone_e164(row.get('phone_number') or row.get('phone') or '')` and write it into the phone_e164 column of the INSERT. This is the only production INSERT INTO lead outside the seed, so it is the one place the fix is required.",
+      "risk": "Existing rows already written with `str(row)` stay broken; a one-off migration should rewrite them with `json.dumps(ast.literal_eval(lead_data))` where `json_valid(lead_data) = 0` and the string parses as a Python literal. Any row that does not parse must be quarantined, not dropped.",
+      "verify": "Write /tmp/t.csv with header `company,contact,phone_number,email` and one row, run `.venv/bin/python main.py import-csv /tmp/t.csv --tenant demo_contractor_1`, then query: `SELECT json_valid(lead_data), json_extract(lead_data,'$.phone_number'), phone_e164, tenant_id FROM lead WHERE lead_id='csv_lead_1'` must return `1`, the phone, its E.164 form and `demo_contractor_1`. Before the fix json_valid was 0 and tenant_id was 'default'. Then `GET /api/leads` as demo_contractor_1 must return count 1 with the real company name, not 'Verified Commercial Entity'."
+    },
+    {
+      "id": "T2B-B8-X8",
+      "finding": "T2B-B8-F8",
+      "file": "compliance/dnc.py (new), state_store.py, src/channels/sms.py",
+      "lines": "src/channels/sms.py:87-97; state_store.py:900-950 (schema); main.py:120-127",
+      "change": "Add a DNC scrub stage that every phone passes through before it can be texted. (1) New `compliance/dnc.py` with `scrub(phone_e164) -> {'result': 'clear'|'registered'|'error', 'checked_at': iso, 'provider': name}` calling a DNC provider - the practical choice is IPQS, whose phone lookup already bundles DNC/TCPA scrubbing and line-type (see external_research), or DNC.com's DNCScrub for federal + 11 state registries; reject the lead when the provider call errors rather than assuming clear. (2) Add columns `dnc_result TEXT, dnc_checked_at TEXT, dnc_provider TEXT` to the lead table via the same ALTER-in-_ensure_tenant_tables pattern at state_store.py:915-918. (3) Call scrub() in the ingest path (main.py cmd_import_csv after X7, and wherever a lead's phone is first known) and store the result. (4) In SmsAdapter.send_text, immediately after the opt-out guard at src/channels/sms.py:88-91, add: `if not dnc_clear(row): return {'status':'refused_dnc','error':'DNC not cleared'}` where `dnc_clear` requires dnc_result == 'clear' AND dnc_checked_at within 31 days. (5) Record the DNC artifact on the lead so a regulator or a buyer can see the lawful basis.",
+      "risk": "DNC scrubbing costs per lookup (roughly $0.005-$0.01) and adds latency at ingest; a provider outage would block all ingest, so queue rather than drop on error and retry with backoff. Some B2B numbers are exempt from the residential DNC rules - exclude business lines only when the provider returns a business line type, never by assumption.",
+      "verify": "Set a lead's dnc_result='registered' and call `SmsAdapter().send_text(phone, 'x')` - it must return `{'status':'refused_dnc'}` with no Twilio call. Set dnc_checked_at to 40 days ago with dnc_result='clear' - it must return `refused_dnc_stale`. `grep -rn 'dnc' --include=*.py .` must now match compliance/dnc.py and the send guard; it matches nothing today."
+    },
+    {
+      "id": "T2B-B8-X9",
+      "finding": "T2B-B8-F9",
+      "file": "state_store.py (schema) + the booking/close path (closing.py:76-81, app.py:216-217) + a calibration query",
+      "lines": "state_store.py:900-950; app.py:216-217; closing.py:76-81",
+      "change": "Create the ground truth the score is missing: add a `lead_outcome` table `(outcome_id TEXT PRIMARY KEY, lead_id TEXT, tenant_id TEXT, outcome TEXT NOT NULL, occurred_at TEXT NOT NULL, revenue_cents INTEGER DEFAULT 0, source TEXT)` with an index on lead_id, created in the same _ensure_tenant_tables block. Write a row with `outcome='booked'` at the two places a booking actually happens - immediately after `get_calendly_booking_link` is used at app.py:216-217 (and closing.py:76-81 where the link is generated) - and expose `outcome` on the lead API (api/leads.py:252 lead_action already has an 'export' branch that can accept `outcome`). Then add `scripts/score_calibration.py` that reports, per score band (src/core/scoring.py:162-167), booked-per-lead and booked-per-100: `SELECT l.score_band, COUNT(*), SUM(CASE WHEN o.outcome='booked' THEN 1 ELSE 0 END) FROM lead l LEFT JOIN lead_outcome o ON o.lead_id=l.lead_id GROUP BY l.score_band`. Record the first 30 days of that table as the calibration baseline and only then tune the thresholds at scoring.py:28-156.",
+      "risk": "Adding an outcome table touches the migration path; run it through migrate_state.py rather than an ad-hoc ALTER so fresh and existing DBs converge. Until real outcomes exist the calibration query returns zeros - that is the honest state and must not be backfilled with guesses.",
+      "verify": "Insert a booking through the code path, then `SELECT outcome, occurred_at FROM lead_outcome` must return `booked`. Run `scripts/score_calibration.py` and confirm it prints four rows (hot/warm/nurture/empty) with a booked count; before the fix there is no table and no way to produce the number."
+    },
+    {
+      "id": "T2B-B8-X10",
+      "finding": "T2B-B8-F10",
+      "file": "lead_enrichment.py",
+      "lines": "31-36 and 134-142 and 185-190 and 287-290",
+      "change": "Make the cache key identify a person, not a name: at line 32-36 return `(domain.lower(), first.lower(), last.lower(), str(lead.get('phone_e164') or lead.get('phone_number') or '').strip())`. Two different people with the same name at one employer now produce two cache entries. Alongside X2, also persist provenance per lead: `lead['email_provider']`, `lead['email_verified_at'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())`, `lead['email_confidence'] = data.get('confidence') or data.get('score') or None`, so a wrong address is later distinguishable from a right one and the age of the verification is known.",
+      "risk": "Cache hit rate drops for same-name leads on the same domain, which increases provider calls; that is the correct trade because the previous behaviour attributed one person's address to another.",
+      "verify": "Call `_enrich_single` twice with lead A `{company_domain:'x.com',first_name:'John',last_name:'Smith',phone_number:'+13055550001'}` and lead B `{... phone_number:'+13055550002'}` with `requests.get` stubbed to return different emails; assert the stub was called twice and each lead got its own address. Before the fix the second call was served from cache (1 call)."
+    },
+    {
+      "id": "T2B-B8-X11",
+      "finding": "T2B-B8-F11",
+      "file": "main.py, api/leads.py, README/tests fixtures",
+      "lines": "main.py:74-93; api/leads.py:97-106",
+      "change": "Label demo data as demo and give the pipeline a real fixture contract. Add `'is_demo': True` to each of the three seeded lead_data dicts at main.py:77-91, and in list_leads (api/leads.py:97-106) append `AND (json_extract(lead_data,'$.is_demo') IS NOT 1 OR ?) ` for non-admin callers (g.role check as in api/leads.py:327). Add a committed fixture `tests/fixtures/leads_sample.csv` with header `first_name,last_name,company,company_domain,phone_number,zip` and 10 clearly fake rows (reserved 555-0100..555-0199 numbers, example.com domains), and document that header as the import contract in the README/CLI help. This gives the sourcing/enrichment path a real shape to test against without any PII.",
+      "risk": "The demo leads must remain visible to the demo account for sales demos; gate on is_admin/role rather than deleting them. A fixture with reserved 555-01xx numbers will be rejected by stricter phone validators (correctly) - use the full 555-0100..0199 reserved range only where the test asserts rejection, and real-looking but unassigned area codes for the accept path.",
+      "verify": "`sqlite3`-equivalent query `SELECT COUNT(*) FROM lead WHERE json_extract(lead_data,'$.is_demo')=1` returns 3 after seed; `GET /api/leads` as a normal contractor returns 0 of them and as admin returns 3. `pytest tests/ -q` still reports 239 passed. And `start_outreach.py` run with the fixture copied to the repo root must reach the allow-list check instead of FileNotFoundError."
+    }
+  ],
+  "verification_plan": "A reviewer confirms this track in five steps, all run from the repo root with .venv. (1) SHADOWING: run `.venv/bin/python -c \"import dns,email_validator,phonenumbers,rapidfuzz;print([m.__file__ for m in (dns,email_validator,phonenumbers,rapidfuzz)])\"` and confirm all four resolve into .venv/lib/python3.12/site-packages (today they resolve into the repo root). Then `probe_domain_mx('this-domain-does-not-exist-9f8a7b.com')` must return (False, ...) - today it returns (True, 'MX found: mail.this-domain-does-not-exist-9f8a7b.com.'). (2) FAKE EMAIL: call `enrich_lead_oss({'first_name':'John','last_name':'Doe','company_domain':'example.com','score':60})` and confirm email_status is not 'valid' - example.com has a null MX per RFC 7505, so a valid verdict there is proof the check is not real. (3) PHONE: run the six-format loop in X3 and confirm all six survive as +13055550100; today five of six are dropped and the survivor is 3055550100 with no country code. (4) QUIET HOURS: run the three area-code checks in X5 and confirm 808 -> Pacific/Honolulu, 415/669 -> America/Los_Angeles; today all map to America/New_York, which permits a 09:00 ET send that is 04:00 in Hawaii. (5) DEDUP + INGEST: run the four measured dedup cases in X6 and the import-csv round trip in X7 (json_valid must be 1 and tenant must not be 'default'). Finally run `.venv/bin/python -m pytest tests/ -q`; it reports 239 passed today and must still pass after every fix, with tests/test_oss_enrichment_and_dedupe.py:9-20 rewritten to assert 'unverified' rather than 'valid'.",
+  "external_research": [
+    { "what": "dnspython (real DNS resolver, MX lookups)", "url": "https://dnspython.readthedocs.io/en/stable/", "why": "The pinned, installed library the repo stubs out; lead_enrichment.probe_domain_mx must use it so an MX answer means an MX answer", "license": "ISC", "verdict": "adopt - already in requirements.txt:12 and installed (dnspython-2.8.0); the only work is deleting the shadowing stub" },
+    { "what": "google-libphonenumber / phonenumbers (E.164 parse, validate, timezone)", "url": "https://pypi.org/project/phonenumbers/", "why": "Replaces both the digit-slicing parse stub and the hand-rolled area-code timezone table with 438 correctly mapped NANP area codes", "license": "Apache-2.0", "verdict": "adopt - pinned in requirements.txt:15 and installed (8.13.55); phonenumbers.timezone.time_zones_for_number is the exact replacement for phonenumbers/timezone.py" },
+    { "what": "python-email-validator (syntax + deliverability-aware validation)", "url": "https://github.com/JoshData/python-email-validator", "why": "The real library behind the email_validator stub; gives MX/domain checks and normalisation instead of one regex and an 8-domain disposable list", "license": "CC0-1.0", "verdict": "adopt - pinned in requirements.txt:11 and installed (2.3.0); note it still does not prove a mailbox exists, which is why X2 also stops labelling guesses 'valid'" },
+    { "what": "RapidFuzz (token_sort_ratio, the dedup scorer)", "url": "https://github.com/rapidfuzz/RapidFuzz", "why": "The real scorer; the repo substitutes a difflib implementation whose nickname map and thresholds differ from the library's", "license": "MIT", "verdict": "adopt - pinned in requirements.txt:13 and installed (3.14.6); state_store._dedup_canonical_tokens:249 already reads rapidfuzz.fuzz.NICKNAME_MAP, which only exists in the stub, so the map must be moved into state_store first (see X1)" },
+    { "what": "RFC 7505 - A Null MX Resource Record", "url": "https://datatracker.ietf.org/doc/html/rfc7505", "why": "example.com publishes a null MX and cannot receive mail, so the stub returning 'MX found: mail.example.com.' is provably false - the cleanest single test of whether MX probing is real", "license": "IETF Trust (free to cite)", "verdict": "adopt as the acceptance test for X1" },
+    { "what": "Google Workspace / Gmail bulk sender guidelines (0.3% spam-complaint ceiling)", "url": "https://support.google.com/a/answer/81126", "why": "Sets the operational KPI for the email claim: a guessed-address list cannot stay under the bounce/complaint thresholds", "license": "vendor documentation", "verdict": "adopt as the production alarm threshold (page if bounce >2% or complaint >0.3%)" },
+    { "what": "B2B contact data decay benchmarks 2026 (2.1%/month compounding; email 20-30%/yr, phone 15-25%/yr)", "url": "https://pipeline.zoominfo.com/marketing/b2b-data-decay", "why": "Quantifies how long a sourced lead stays callable and therefore how short the verify-to-dial window must be; supports scrubbing at dial as well as at purchase", "license": "vendor blog", "verdict": "adapt - use as a directional baseline and measure our own decay from the lead_outcome table in X9" },
+    { "what": "ZeroBounce verification benchmark / catch-all and false-positive definitions", "url": "https://www.zerobounce.net/benchmark", "why": "Shows why '99% accurate' claims exclude catch-alls and unknowns, and gives the sub-status vocabulary (valid / catch-all / unknown / toxic) the product should store instead of binary valid/invalid", "license": "vendor self-published benchmark", "verdict": "adapt - adopt the status vocabulary and confidence scoring, reject the headline accuracy number as unaudited" },
+    { "what": "DNC scrubbing for operators: federal + 11 state registries, 31-day refresh, scrub-on-purchase and scrub-on-dial", "url": "https://www.leadgen-economy.com/blog/dnc-scrubbing-operator-deep-dive-federal-state-rnd/", "why": "Defines the two scrub points X8 must implement and the 31-day staleness rule the send guard needs", "license": "industry blog", "verdict": "adopt - current implementation has no scrub at all" },
+    { "what": "FCC one-to-one consent vacated (Insurance Marketing Coalition v. FCC) and the April 2025 revocation rules", "url": "https://www.insidearm.com/news/00094180-fccs-final-rule-on-consent-kills-t-o/", "why": "Sets the consent-provenance standard: revocation by any reasonable means within 10 business days, and why per-record source evidence (not just the literal 'web_form') is what must be retained", "license": "news report", "verdict": "adopt - store consent source, timestamp, IP and form copy hash per record, which consent_record already has for web forms but nothing else does" },
+    { "what": "Manatt TCPA field guide - Florida FTSA 08:00-20:00, 3 attempts per 24h, $500/$1500 per violation", "url": "https://www.dnc.com/hubfs/2025%20Florida%20Summit_Speaker%20Presentations/Day%20One/Manatt%20(Krasovec)%20-%20Florida%20TCPA%20Summit%20Presentation%20-%20Dec%202025%20-%20TCPA%20Field%20Guide.pdf", "why": "The product's default market is Miami, so the state window (8-8, not the app's 9-8) and the attempt cap are the operative limits, on top of the timezone bug in F5", "license": "public conference PDF", "verdict": "adopt - tighten the quiet-hours constants in src/channels/sms.py:57-60 to 08:00-20:00 and add a per-24h attempt counter" },
+    { "what": "Twilio Lookup v2 - Line Type Intelligence + Line Status", "url": "https://www.twilio.com/docs/lookup/v2-api", "why": "The practical way to detect landline / VoIP / disconnected before calling, which the repo cannot do today (phonenumbers only validates format)", "license": "vendor documentation (paid API)", "verdict": "adopt - ~$0.008/line-type and ~$0.007/line-status; cheaper than one wasted contractor day" },
+    { "what": "Searchbug phone validation API tiers: static range data ~70% accurate vs real-time portability/HLR up to 99%", "url": "https://www.searchbug.com/info/api/phone-validation-api/", "why": "Quantifies the gap between format validation (what the repo does) and line-type/reachability validation (what it needs), and shows carrier lookup alone returns the original carrier for ported numbers", "license": "vendor documentation", "verdict": "adapt - require a portability-aware (LRN/HLR) provider, not a static range lookup" },
+    { "what": "Moody's CAPE Roof Age V3 (aerial change detection, roof replacement year, confidence score)", "url": "https://www.moodys.com/web/en/us/insights/insurance/introducing-roof-age-version-3-new-standard-in-roof-age-detection.html", "why": "The roofing vertical's core enrichment claim - roof age - has no real source in the repo; this is the category of provider that supplies it with a confidence score and evidence type", "license": "commercial data product", "verdict": "adapt - if roof age is sold as a field, buy it from an imagery-based provider and store the confidence and evidence; do not infer it from assessor year-built" },
+    { "what": "Nearmap Roof Age API (installation date within one year, trust score, GeoJSON)", "url": "https://developer.nearmap.com/docs/roof-age-api", "why": "A second, API-first roof-age source with an explicit trust score, which is the provenance model the enrichment layer should copy", "license": "commercial data product", "verdict": "adapt - evaluate against CAPE/Cotality on a 200-parcel sample before buying" },
+    { "what": "Findymail (the enrichment provider actually called at lead_enrichment.py:169-179)", "url": "https://www.findymail.com/", "why": "The one external provider wired into the code; its response is stored as found/not_found with no confidence, status code or verification timestamp", "license": "commercial API", "verdict": "adapt - keep the integration but persist the provider's status and confidence, and keep the OSS path (X2) from claiming validity on its own" }
+  ],
+  "open_questions": [
+    "Are the four repo-root stub packages (dns/, email_validator/, phonenumbers/, rapidfuzz/) deliberate test doubles or an accidental scaffold? No comment, docstring or README states it. Settle with read-only `git log -p -- dns/ email_validator/ phonenumbers/ rapidfuzz/` and by asking the owner; the fix in X1 assumes test doubles and preserves them under tests/stubs/.",
+    "Which working directory does production use to start waitress? The shadowing is measured from the repo root; if the service is started from elsewhere or via a different entry point the stubs may not shadow. No unit file or start script for the service exists in the repo (scripts/ contains only smoke.sh, t2b_metrics_alert.sh, t2b_purge.sh). Settle by inspecting the deployed unit's WorkingDirectory.",
+    "Does a real lead list exist outside the repo? The sourcing path reads 'filtered_leads.csv' (start_outreach.py:27) and no CSV exists anywhere in the repo, so the real data shape has never been seen. Settle by obtaining one anonymised sample batch (or the exact column contract) from the owner.",
+    "Which DNC and phone-verification providers will the owner pay for? X8 needs a provider choice (IPQS bundles DNC + line type; DNC.com covers federal plus the 11 state registries; Twilio covers line type/line status). Settle by price-per-lead budget and by which states the product sells into.",
+    "What is the exact shape of the Findymail response the code expects? lead_enrichment.py:185 reads only data.get('email'); there is no .env in this workspace and no captured response fixture, so the status/confidence field names in X2/X10 are provisional. Settle by capturing one live response.",
+    "Is there any historical booking or revenue data anywhere to calibrate the score against? X9 assumes none exists. Settle by checking the owner's CRM/invoices; if outcomes exist, import them into lead_outcome and calibrate immediately instead of waiting 30 days.",
+    "Are the two phone-normalisation paths in start_outreach.py:14-23 and validator.py meant to be the same function? They disagree today (digit-strip vs whitespace-strip), and X3/X6 assume one canonical E.164 normaliser replaces both. Settle by asking whether start_outreach is still a supported entry point."
+  ]
+}

@@ -1,0 +1,293 @@
+{
+  "track": "T2B-B9",
+  "agent": "product-strategy-b9",
+  "summary": "T2B cannot be stated clearly, and that is the finding: it is two incompatible products in one repo. The README and pricing page sell a lead marketplace (pay $1.20-$1.67 per lead to unlock a verified homeowner: README.md:7, frontend/pricing.html:70, api/leads.py:139-220) while the owner explainer sells an AI responder that qualifies the contractor's own inbound inquiries (EXPLAINER-FOR-OWNER.md:11-12). The code implements only the marketplace, and that marketplace has no inventory: lead_sourcing.py:36-47 reads a CSV and start_outreach.py:27 reads filtered_leads.csv, which exists nowhere in the repo, while start_outreach.py:34-36 hard-blocks every number except the placeholder +1234567890. The one wedge that would justify a premium over Thumbtack, owning the conversation through to a booked inspection, is absent: src/core/pipeline.py:269-273 asks the homeowner to choose '1. Buy now / 2. Schedule a call' and no code consumes the reply, no appointment table exists (state_store.py:821-1104), and the only booking primitive (closing.py:76-82) is called from dead code at app.py:216. Root cause: the product was never decided. Headline fix: pick response automation, wire booking, and reprice from per-lead credits to a $99-$199/mo subscription above the ~$11.15/mo fixed Twilio cost of a tenant.",
+  "severity": "blocker",
+  "strategy": {
+    "offer_in_three_sentences": "What it should do: T2B Engine answers a trade contractor's inbound lead within seconds by text, asks the homeowner the qualifying questions a roofer would ask, scores the job, and puts a booked inspection on the contractor's calendar. Who pays: an owner-operator or mid-size roofing company ($0.5M-$20M revenue) that already pays $65-$228 per lead through LSA, Google Ads or a shared marketplace and loses the job when nobody replies fast enough. Why they choose it over doing nothing: 78% of homeowners hire the first contractor who responds and response within 5 minutes is the single largest close-rate lever, which a crew with no CSR cannot achieve by hand, so the product pays for itself if it saves even one booked job a month. THAT IS THE PRODUCT THE OWNER SHOULD BUILD - and none of it exists today: the code sells lead credits, has no lead supply, and never books.",
+    "wedge": "The incumbents all stop at the handoff. Angi/Thumbtack sell a shared name and stop; Google LSA delivers a call and stops; ServiceTitan/Jobber can book but start at $245+/tech/mo and do not qualify from an inbound SMS; Rosie gates in-call booking to its $149 tier and is inbound-only. The unoccupied wedge is narrow and real: own the conversation end to end - sub-60-second first touch, qualification, and a booked inspection written into the contractor's calendar or existing CRM - self-serve and month-to-month, priced below the cost of one additional lead. VERIFIED AGAINST CODE: T2B does NOT do this today. It does not own the booking (pipeline.py:269-273 offers a two-option prompt nothing consumes), it cannot receive the contractor's leads (no intake route; api/leads.py:89-118 is read-only), and its only booking primitive (closing.py:76-82) is reached only from dead code (app.py:216). The Telegram zero-fee channel upgrade (README.md:48) is a genuine cost wedge but is a cost advantage, not the product.",
+    "minimum_sellable_version": "Ranked by 'does this make it sellable', not by coolness. The three things that must work first: (1) LEAD INTAKE - a contractor must be able to get their own leads into T2B without the operator hand-loading a CSV: an authenticated import route plus a forwarding number or web-form snippet, because today main.py:103-127 is the only intake and it is operator-only (finding F7). (2) BOOKING - a deterministic handler for the '1. Buy now / 2. Schedule a call' reply that writes an appointment and returns a per-tenant calendar link, plus a calendar/CRM target; without this the product is a name reseller, which is the thing the buyer is fleeing (finding F3). (3) OUTCOME LEDGER - per-lead response time, qualification band, and booked/not-booked, visible in the dashboard, because the category's churn is driven by lead-quality perception (35% of churn) and the only retention tool is a number the contractor can see improving. Everything else - the paywall/unlock marketplace, credits, dispute refunds, referral discounts, multi-vertical support (verticals/hvac.py, verticals/solar.py) - is either unused, unused-by-design, or actively harmful and should be frozen, not finished.",
+    "pricing_strategy": "Cost floor from the economics audit (research/b1-economics.json): ~$0.166 variable cost per 5-turn lead, plus ~$11.15/mo fixed Twilio 10DLC + long-code cost per tenant. That makes a per-lead price indefensible in both directions - at $1.50/lead (pricing.py:53,62,71) the buyer reads the lead as worthless and the seller cannot fund any acquisition at a $187-$228 CPL - so the model must be subscription-first. PROPOSED: Solo $99/mo (1 location, up to 150 conversations/mo fair use), Growth $199/mo (up to 500), Multi-location $399/mo, month-to-month, with an optional $20 per booked inspection above fair use. Margin: at 150 conversations the COGS is about $25 (LLM+SMS) plus $11.15 fixed, so $99 grosses ~$62/tenant (63%); at $199 it is ~87%. $99 is the defensible floor (it must clear the Twilio fixed cost even for a tenant that never texts); $199 is anchored to the market - roughly one third of a single booked LSA job (~$420 at $105 CPL and 25% close) and a fraction of a human CSR ($45-60k/yr). Do not price on CPL; price on cost per booked job. Kill the $5 Starter tier: it is below the fixed cost of the tenant it serves (F5).",
+    "go_to_market_first_5": "No brand and no track record means no paid acquisition: 2026 lead-gen CAC is ~$800-$900 qualified and the category churns at 5.6%/mo, so the first five must come from earned channels and a performance-risk-free pilot. Segment: owner-operators and $1M-$5M retail roofers, in two or three storm metros (Florida first - 19% of US roofers, and verticals/roofing.py:11 already defaults to Miami). Concrete 30-day plan: (a) record one 60-second Loom of the bot answering and booking a test lead, and post it plus a free cost-per-booked-job calculator in r/Roofing, the Roofers Coffee Shop forum and 2-3 Roofing Business Facebook groups; (b) DM 50 owner-operators who publicly complain about Thumbtack/Angi pricing on those forums and on ContractorTalk, offering a 14-day free pilot where they forward their existing business number to T2B; (c) recruit one roofing CRM consultant (JobNimbus/AccuLynx/Jobber implementation) as a reseller who already sits in the buyer's inbox; (d) time the pitch to the storm window, when a single hail event creates more demand than the crew can answer. Conversion: charge only from month 2, and only if the pilot booked at least 3 inspections. Cash cost of the first five: near zero, mostly time; one booked job is worth $9,500-$20,000 so the ROI conversation is immediate once a single booking is logged. Target: 5 paying shops ~$700/mo MRR, then the 4,000-6,000 mid-tier firms that can actually pay."
+  },
+  "findings": [
+    {
+      "id": "T2B-B9-F1",
+      "title": "No positioning: the repo sells two mutually exclusive products to two different buyers",
+      "symptom": "A contractor reading the landing page is told they buy leads for $1.20-$1.67 each. A contractor reading the owner explainer is told they buy an AI agent that answers the leads they already get. Different budgets, different proof, different price; nobody can answer 'what is this' in one sentence.",
+      "root_cause": "Two first-party specs were never reconciled. README.md:7 describes a marketplace ('ingests raw property/permit leads ... delivers verified, paywall-protected leads into a contractor portal'). EXPLAINER-FOR-OWNER.md:11-12 describes a responder ('When an inbound inquiry arrives, T2B texts the homeowner in under 5 seconds ... hands the contractor a pre-qualified, sales-ready homeowner'). The code only implements the marketplace: credit-gated unlock at api/leads.py:139-220, plans at pricing.py:48-75. The responder has no way to receive the contractor's own leads.",
+      "evidence": [
+        "README.md:7 - marketplace positioning: ingests raw property/permit leads ... delivers verified, paywall-protected leads into a contractor portal",
+        "EXPLAINER-FOR-OWNER.md:11-12 - responder positioning: When an inbound inquiry arrives, T2B texts the homeowner in under 5 seconds ... hands the contractor a pre-qualified, sales-ready homeowner",
+        "pricing.py:48-75 - credits sold per unlock; per_lead_usd 1.67 / 1.50 / 1.20",
+        "api/leads.py:139-220 - the only monetized action in the product is POST /leads/<id>/unlock"
+      ],
+      "confidence": "high",
+      "impact": "Nothing can be marketed or priced consistently. Every artifact (pricing page, explainer, README, profitability model) disagrees with every other and no buyer can be told why this beats doing nothing. Root cause of F2, F5, F6."
+    },
+    {
+      "id": "T2B-B9-F2",
+      "title": "The marketplace has no inventory: lead sourcing is a CSV read and outreach is blocked to one placeholder number",
+      "symptom": "A paying contractor's dashboard is empty unless the operator manually imports a CSV. There is no permit/property feed, no inbound form that creates a lead, and no outbound outreach to anyone real.",
+      "root_cause": "lead_sourcing.py:36-47 reads a local CSV, and the operator CLI main.py:103-127 imports a CSV. The only outbound path start_outreach.py:27 reads filtered_leads.csv, absent from the repo, and start_outreach.py:34-36 refuses unless the number is in ALLOWED_TEST_NUMBERS = {'+1234567890'} (start_outreach.py:12). lead_enrichment.py:169-202 only enriches an existing record via Findymail; it does not source. README.md:15 advertises a Property / Permit ETL stage that has no implementation.",
+      "evidence": [
+        "lead_sourcing.py:36-47 - read_csv_with_bom_handling(filepath) is the entire sourcing function",
+        "main.py:103-127 - cmd_import_csv is the only writer of new lead rows",
+        "start_outreach.py:27 - reads filtered_leads.csv; find -name filtered_leads.csv returns nothing",
+        "start_outreach.py:12,34-36 - ALLOWED_TEST_NUMBERS = {'+1234567890'}; all other numbers logged as BLOCKED and skipped",
+        "lead_enrichment.py:169-202 - Findymail API is enrichment-only",
+        "README.md:15 - architecture diagram labels Property / Permit ETL as the source stage"
+      ],
+      "confidence": "high",
+      "impact": "The advertised primary value (leads delivered) cannot occur at scale. Any contractor who subscribes sees nothing and churns in week one; the operator must hand-load inventory forever. Terminal for the marketplace positioning."
+    },
+    {
+      "id": "T2B-B9-F3",
+      "title": "The differentiated wedge, booking the inspection, is not implemented anywhere",
+      "symptom": "The bot asks the homeowner to choose '1. Buy now / 2. Schedule a call'; the homeowner replies '2'; no code acts on it. No booking, no link, no human alerted. The contractor receives a phone number, exactly like Angi/Thumbtack, the product they are buying to escape.",
+      "root_cause": "The live pipeline emits the two-option template at src/core/pipeline.py:269 and 273 but only builds a reply string (src/core/pipeline.py:267-278); worker.py:97-144 persists the turn and sends the reply with no booking branch. src/core/schemas.py:6-17 has SCHEDULE_INSPECTION in the Intent enum but it only enables slot extraction (pipeline.py:174), and there is no BUY intent and no appointment model. state_store.py:821-1104 lists every table; none is a booking. No calendar or CRM integration exists.",
+      "evidence": [
+        "src/core/pipeline.py:269 - emergency/hot reply offers the literal two-option prompt 1. Buy now 2. Schedule a call",
+        "src/core/pipeline.py:273 - identical prompt on the hot-score branch",
+        "src/core/schemas.py:6-17 - Intent enum has no booking side effect; no appointment model",
+        "worker.py:97-144 - process_one_turn only writes conversation_turn and sends pipeline_res.reply",
+        "closing.py:76-82 - get_calendly_booking_link returns calendly_base_url plus name/email query params",
+        "app.py:10,216 - the only caller of get_calendly_booking_link sits inside handle_inbound_message (app.py:166), which has no non-test caller (tests/test_tcpa_compliance.py:5,24,33 only)",
+        "state_store.py:821-1104 - full table list; no appointment/booking table",
+        "grep -rniE appointment|booking|calendar roofing-lead-bot --include=*.py - only closing.py:76-82 and config.py:57 (non-test)"
+      ],
+      "confidence": "high",
+      "impact": "The one capability the market pays $75-$200 per unit for, an exclusive booked appointment (The Lead Giants, VA Horizon; see external_research), is missing. T2B is a $25 shared lead at a $1.50 price, and the price tells the buyer it knows it."
+    },
+    {
+      "id": "T2B-B9-F4",
+      "title": "The buy/schedule intent handlers charge the wrong party and are dead code",
+      "symptom": "If the legacy handler is ever rewired, a homeowner who texts 'buy' gets a Stripe checkout link for a T2B contractor credit plan, and one who texts 'schedule' gets a bare calendly.com URL with no tenant calendar attached.",
+      "root_cause": "In app.py:196-213 the buy branch calls state_store.get_contractor_subscription_cached(user_number) where user_number is the lead's phone (app.py:168,188), then offers that homeowner the T2B plan through create_stripe_payment_link (app.py:201). The schedule branch (app.py:214-217) calls get_calendly_booking_link, which only concatenates KEYS.calendly_base_url (config.py:57 default https://calendly.com) with name/email. Both branches are unreachable because the webhooks enqueue into the worker instead (app.py:352-353, app.py:419-420).",
+      "evidence": [
+        "app.py:168,188 - user_number is the inbound caller (homeowner) phone",
+        "app.py:197 - get_contractor_subscription_cached(user_number) looks up a contractor by the homeowner phone",
+        "app.py:201 - create_stripe_payment_link(plan_id=plan_id, contractor_id=contractor_id) charged to that lookup",
+        "app.py:214-217 - schedule branch returns get_calendly_booking_link(lead_name, email)",
+        "closing.py:80 - link = KEYS.calendly_base_url plus urlencode(params); no per-tenant calendar path",
+        "config.py:57 - calendly_base_url default https://calendly.com",
+        "app.py:352-353,419-420 - Twilio and Telegram webhooks call enqueue_inbound_turn, never handle_inbound_message"
+      ],
+      "confidence": "high",
+      "impact": "The visible payment and booking intents are promises no execution path keeps. A naive fix to F3 would bill the homeowner for the contractor's software, an instant trust and chargeback incident."
+    },
+    {
+      "id": "T2B-B9-F5",
+      "title": "Price is roughly 100x under the market value of the asset and below the fixed cost of a tenant",
+      "symptom": "T2B charges $1.20-$1.67 per lead. The same inquiry costs a roofer $25-$110 shared (Angi/Thumbtack), $65-$105 as a Google LSA lead, or $228 as a Google Ads roofing lead; an exclusive booked appointment runs $75-$200. Starter at $5/mo is also below the ~$11.15/mo fixed Twilio cost of keeping a tenant's number alive, before any message (economics audit).",
+      "root_cause": "pricing.py:48-75 anchors price to software credits, not to the value of a roofing lead, and nothing computes expected lead value. The checkout charges plan.monthly_price_cents directly (closing.py:34). The measured variable delivery cost is ~$0.166 per 5-turn lead (economics audit), so $1.33 margin per $1.50 credit cannot fund any lead acquisition at a $187-$228 CPL. The product can only work if the contractor supplies the leads, which the per-lead pricing denies.",
+      "evidence": [
+        "pricing.py:48-75 - Starter $5/3 credits, Growth $15/10, Pro $30/25; per_lead_usd 1.67/1.50/1.20",
+        "frontend/pricing.html:69-70,84-85,96-97 - $5/mo 3 credits ($1.66 per lead), $15/mo ($1.50), $30/mo ($1.20)",
+        "closing.py:34 - amount = plan.monthly_price_cents; no value anchor",
+        "research/b1-economics.json T2B-B1-F4 - Starter $5/mo vs ~$11.15/mo fixed Twilio 10DLC + long-code cost",
+        "research/b1-economics.json summary - measured variable cost ~$0.166 per 5-turn lead",
+        "external: LocaliQ 2025 roofing CPL $228.15; exclusive booked appointments $75-$200"
+      ],
+      "confidence": "high",
+      "impact": "At $1.50/lead the buyer reads the lead as near-worthless and the vendor cannot fund inventory; the model cannot survive. Price must move onto a monthly software floor above the Twilio fixed cost, plus optionally a per-booked-appointment fee."
+    },
+    {
+      "id": "T2B-B9-F6",
+      "title": "Pricing contradicts itself on five surfaces, including a Pro tier that does not exist in code",
+      "symptom": "A buyer cannot learn the real price: the website, the owner explainer, the README, the code, and the profitability model each quote a different ladder, and the explainer sells a $50/40-lead Pro plan the code does not define.",
+      "root_cause": "Five independently maintained price sources were never collapsed to one. They drift on tier, price, credit count, trial credits, and the unit of sale (per-lead credits vs per-quality-tier lead price of $10/$30/$80).",
+      "evidence": [
+        "pricing.py:48-75 - Starter $5/3, Growth $15/10, Pro $30/25",
+        "EXPLAINER-FOR-OWNER.md:93-95 - Pro ($50/mo): 40 lead unlocks; trial 3 free credits",
+        "README.md:155 - Create contractor account (seeds 5 free credits)",
+        "api/auth.py:75,106 - registration inserts credit_balance = 3 (3 trial credits)",
+        "verticals/roofing.py:10 - default_price_tiers = budget 10, standard 30, premium 80",
+        "docs/PROFITABILITY_MODEL.md:16-18 - lead tiers priced $10/$30/$80",
+        "main.py:64 - seed gives the demo contractor credit_balance 15"
+      ],
+      "confidence": "high",
+      "impact": "Sales cannot quote a number and finance cannot model revenue. The $50 Pro tier advertised to the owner is unimplementable as written, so the owner has been approving a product that does not exist."
+    },
+    {
+      "id": "T2B-B9-F7",
+      "title": "No onboarding path from signup to first value for a contractor who has no leads",
+      "symptom": "A new contractor registers, receives 3 credits and an empty dashboard, and has no way to bring their own leads in: the dashboard only lists what the operator already imported.",
+      "root_cause": "Registration (api/auth.py:30-110) creates the account and trial, and the dashboard reads GET /api/leads (api/leads.py:89-118), scoped to rows already in the lead table. The only lead intake is the operator CLI main.py:103-127; there is no authenticated import endpoint, no per-tenant inbound number provisioning, and no web-form or call-forwarding intake. The only lead a contractor ever sees is one the operator hand-loaded.",
+      "evidence": [
+        "api/auth.py:30-110 - registration creates the account and grants 3 trial credits only",
+        "api/leads.py:89-118 - GET /leads returns rows from the lead table; no create/import route exists",
+        "main.py:103-127 - cmd_import_csv is operator-only CLI, not an authenticated API",
+        "api/ route list contains no lead-create, import, number-provisioning or forwarding route (auth/billing/consent/contact/leads/metrics/plans/settings/subscription/usage only)"
+      ],
+      "confidence": "high",
+      "impact": "Even a willing contractor cannot reach first value, independent of the pipeline audits: the product has no bring-your-leads on-ramp."
+    }
+  ],
+  "fixes": [
+    {
+      "id": "T2B-B9-X1",
+      "finding": "T2B-B9-F1",
+      "file": "README.md",
+      "lines": "7",
+      "change": "Replace line 7 with one decided sentence: 'T2B Engine answers, qualifies, and books the trade contractor's own inbound leads within seconds; it does not sell leads.' Replace the marketplace claim at EXPLAINER-FOR-OWNER.md:11-12 with the same sentence, and update frontend/pricing.html:5 (meta description) and the landing hero in frontend/index.html to match. The product is the response-automation layer; paywall/unlock vocabulary must leave the copy.",
+      "risk": "Docs/frontend strings only, no behavior change; other agents' reports may still cite old copy.",
+      "verify": "grep -rn 'paywall-protected' README.md EXPLAINER-FOR-OWNER.md frontend/*.html -> 0 matches; confirm exactly one positioning sentence appears across README.md, EXPLAINER-FOR-OWNER.md, frontend/index.html, frontend/pricing.html."
+    },
+    {
+      "id": "T2B-B9-X2",
+      "finding": "T2B-B9-F2",
+      "file": "roofing-lead-bot/api/leads.py",
+      "lines": "insert before line 89 (list_leads)",
+      "change": "Add an authenticated intake route POST /api/leads/import (@auth_required + @csrf_protect) accepting a CSV upload or JSON array, normalising phone to E.164, setting tenant_id = g.contractor_id, inserting into the lead table with status='new'. This gives a contractor a way to supply leads until a real feed exists. In start_outreach.py:12-36 replace the ALLOWED_TEST_NUMBERS hard gate with a per-tenant consent check: skip unless a consent_record row exists for the number, so outreach is legally bounded rather than disabled.",
+      "risk": "Import route is an abuse surface; cap rows per request (500) and validate with LeadSchema (validator.py) before insert.",
+      "verify": "pytest tests/test_api_leads.py -q; then POST /api/leads/import with a 3-row CSV as a logged-in contractor and assert GET /api/leads returns count 3."
+    },
+    {
+      "id": "T2B-B9-X3",
+      "finding": "T2B-B9-F3",
+      "file": "roofing-lead-bot/src/core/pipeline.py",
+      "lines": "267-278",
+      "change": "Make the two-option prompt executable. (a) Add an appointment table in state_store.py next to the lead table (state_store.py:832): appointment_id, lead_id, tenant_id, starts_at, status, created_at. (b) Add Intent.BOOKING to src/core/schemas.py:6-17, and a deterministic pre-LLM branch in run_inbound (alongside the STOP/HELP fast paths at pipeline.py:74-95) matching a bare '1'/'2'/'yes'/'book' reply when the prior stored turn offered the prompt; return the tenant booking link and write the appointment row. (c) Store a per-tenant booking URL (tenant.booking_url or settings) and emit it instead of the generic dead end. If (b) is not done, the prompt at pipeline.py:269/273 must be removed, because a prompt with no handler is worse than none.",
+      "risk": "The state machine must key off the stored prior reply, not a global flag, or every stray '2' emits a booking link. Must not fire on STOP/HELP, handled earlier at pipeline.py:74-95.",
+      "verify": "pytest tests/test_pipeline_stages.py -q; add a case feeding '2' with lead_state carrying the prior two-option prompt, assert the reply contains the tenant booking URL and an appointment row is written."
+    },
+    {
+      "id": "T2B-B9-X4",
+      "finding": "T2B-B9-F4",
+      "file": "roofing-lead-bot/app.py",
+      "lines": "166-259",
+      "change": "Delete handle_inbound_message and the now-unused imports of create_stripe_payment_link and get_calendly_booking_link at app.py:10, so there is exactly one conversation brain (worker -> src/core/pipeline.run_inbound). If it must be kept for one release, change the buy branch at app.py:196-213 to send the contractor booking link and never a Stripe plan to the lead. This stops a future F3 fix from re-enabling a path that charges the homeowner.",
+      "risk": "Removes a function imported by tests/test_tcpa_compliance.py; migrate that test to the real path (webhook POST or pipeline STOP branch at pipeline.py:75-84).",
+      "verify": "grep -rn 'handle_inbound_message' roofing-lead-bot --include=*.py -> tests only or zero; pytest tests/test_tcpa_compliance.py -q passes after migration."
+    },
+    {
+      "id": "T2B-B9-X5",
+      "finding": "T2B-B9-F5",
+      "file": "roofing-lead-bot/pricing.py",
+      "lines": "37-75",
+      "change": "Replace the per-lead credit ladder with a monthly software ladder: Solo $99/mo (1 location, up to 150 conversations/mo fair use), Growth $199/mo (up to 500), Multi-location $399/mo. Keep credits as an internal fair-use meter, not the unit of sale. Optionally add a $20 per booked-inspection performance fee above the fair-use tier. Rationale: $99 is the floor above the ~$11.15/mo fixed Twilio cost plus ~$25 COGS at 150 conversations of ~$0.166 each; $199 is roughly one third of a single booked LSA job (~$420 at $105 CPL and 25% close) and a small fraction of a human CSR ($45-60k/yr).",
+      "risk": "Seeded accounts and tests assume credit_balance; keep credit_balance as the internal meter and migrate tests/test_pricing.py and tests/test_pricing_model.py. Do not reprice without also applying X6.",
+      "verify": "python -c \"from pricing import get_plan; print(get_plan('growth').monthly_price_cents)\" -> 19900; .venv/bin/python -m pytest tests/test_pricing.py tests/test_pricing_model.py -q"
+    },
+    {
+      "id": "T2B-B9-X6",
+      "finding": "T2B-B9-F6",
+      "file": "roofing-lead-bot/pricing.py",
+      "lines": "37-75",
+      "change": "Make pricing.py the single source of truth and have every other surface read it. Delete the independent ladders at EXPLAINER-FOR-OWNER.md:93-95, docs/PROFITABILITY_MODEL.md:16-18 and verticals/roofing.py:10 (default_price_tiers). Render frontend/pricing.html from GET /api/plans (api/plans.py:9) instead of hardcoded HTML at frontend/pricing.html:69-97, keeping a no-JS fallback. Fix the trial-credit mismatch so registration, README and the explainer all say 3.",
+      "risk": "Frontend is zero-build static HTML; a runtime /api/plans dependency must not break the mock-mode preview (frontend/README.md). Docs edits are safe.",
+      "verify": "grep -rn '50/mo, 40 lead unlocks and premium 80' EXPLAINER-FOR-OWNER.md docs/PROFITABILITY_MODEL.md verticals/roofing.py -> 0 matches; curl -s localhost:5000/api/plans returns the same plan ids as pricing.PRICING_TIERS."
+    },
+    {
+      "id": "T2B-B9-X7",
+      "finding": "T2B-B9-F7",
+      "file": "frontend/app/index.html (dashboard) and roofing-lead-bot/api/leads.py",
+      "lines": "89-118",
+      "change": "Give the contractor an on-ramp: surface the X2 import route as a 'Bring your leads' panel in the dashboard, and add a per-tenant forwarding number or web-form snippet so inbound inquiries create lead rows automatically. Until a real source feed exists this is the only route from signup to first value inside the trial.",
+      "risk": "Number provisioning depends on Twilio sub-accounts and 10DLC registration (real carrier cost); ship the CSV/form path first.",
+      "verify": "Register a fresh contractor, import 5 rows through the dashboard, assert GET /api/leads returns 5 rows with the new tenant_id; record the curl output."
+    }
+  ],
+  "verification_plan": "A reviewer confirms this track independently in four steps. (1) Positioning: read README.md:7, EXPLAINER-FOR-OWNER.md:11-12, frontend/pricing.html:5 and the frontend/index.html hero and confirm all four now state one product, not two. (2) Supply: run find . -name filtered_leads.csv and read start_outreach.py:12,27,34-36; confirm no non-CSV source path, and note whether an intake route now exists (grep -rn 'leads/import' api/). (3) Booking: run grep -rniE 'appointment|booking|calendar' roofing-lead-bot --include=*.py, confirm handle_inbound_message has no production caller, then send a '2' reply and confirm it yields a tenant booking link plus an appointment row. (4) Pricing: call GET /api/plans and diff against frontend/pricing.html, EXPLAINER-FOR-OWNER.md:93-95, docs/PROFITABILITY_MODEL.md:16-18 and verticals/roofing.py:10; all must show one ladder. The economics audit research/b1-economics.json supplies the cost floor ($0.166 per 5-turn lead, ~$11.15/mo fixed Twilio) used to sanity-check any new price.",
+  "external_research": [
+    {
+      "what": "Thumbtack roofing lead pricing (aggregation of contractor reports and Thumbtack help docs)",
+      "url": "https://pipelineon.com/blog/how-much-does-thumbtack-charge-per-lead/",
+      "why": "The incumbent the buyer compares against: shared roofing leads $40-$90 typical, $130+ in storms, and $250-$500 realistic cost per booked job at 10-16% close.",
+      "license": "n/a - editorial/vendor site",
+      "verdict": "reject as a model to copy (shared, ghost leads, refund friction); adopt the price as the comparison anchor T2B must beat on cost per booked job, not on CPL."
+    },
+    {
+      "what": "Angi / HomeAdvisor shared-lead economics and 2025 volume collapse",
+      "url": "https://www.vahorizon.site/roofing/vs/angi-leads/",
+      "why": "Shared roofing leads $15-$100 plus a $300-$400/yr membership; Angi Q3 2025 network leads fell 81% YoY and revenue 13%, evidence the shared-lead model is contracting.",
+      "license": "n/a - vendor site",
+      "verdict": "reject: do not build a shared marketplace. Exclusivity is now a buying criterion, which favours an appointment-based product."
+    },
+    {
+      "what": "Google Local Services Ads roofing CPL, account-level data (99 Calls, 2025 vs 2026)",
+      "url": "https://99calls.com/blog/lsa-cost-per-lead-by-industry",
+      "why": "Roofing LSA CPL averaged $73.62 in 2025 rising to $106.87 in 2026 (+45% YoY), closing at 20-35%: the exclusive-lead standard T2B must undercut.",
+      "license": "n/a - vendor dataset",
+      "verdict": "adopt as the pricing reference: sell T2B as the layer that converts $65-$228 leads, priced well under the cost of one more lead."
+    },
+    {
+      "what": "Contractor Marketing Pros LSA benchmark, 97 managed roofing accounts, 2025",
+      "url": "https://contractormarketingpros.net/blog/lsa-lead-volume-google-reviews/",
+      "why": "Account-level CPL $90.49 (under 100 reviews) to $104.93 (300+); a flagship roofer generated 2,324 leads at $105 CPL on $244,022 spend.",
+      "license": "n/a - agency dataset",
+      "verdict": "adopt: a $99-$199/mo conversion subscription is under 2% of one month of a modest LSA budget, so it is defensible on the contractor's own P&L."
+    },
+    {
+      "what": "LocaliQ 2025 home-services search benchmarks - roofing CPL $228.15, highest of any trade",
+      "url": "https://www.baadigi.com/tools/benchmarks/roofing",
+      "why": "The ceiling on the value of one roofing inquiry and the multiplier that makes cost-per-booked-job the only honest metric.",
+      "license": "n/a - agency benchmark page",
+      "verdict": "adopt: anchor the pitch to cost per booked job and lead-value decay, never to CPL."
+    },
+    {
+      "what": "The Lead Giants - exclusive booked roofing appointments $175-$200 with a 24-hour replacement guarantee",
+      "url": "https://www.vahorizon.site/roofing/guides/vetting-appointment-vendors/",
+      "why": "The market price of the exact deliverable T2B claims to produce: an exclusive booked appointment at $75-$200 each (wider pay-per-appointment band $110-$400).",
+      "license": "n/a - vendor guide",
+      "verdict": "adopt as the price ceiling and feature spec: if T2B actually booked inspections it could charge $150-$200 per appointment; today it cannot."
+    },
+    {
+      "what": "VA Horizon roofing appointment pricing and replacement policy",
+      "url": "https://www.vahorizon.site/roofing/pricing/",
+      "why": "$300 one-time setup plus $199 flat per booked appointment, no-shows replaced free; on-criteria billing (off-criteria appointments are never billed) is the guarantee design the market trusts.",
+      "license": "n/a - vendor site",
+      "verdict": "adapt: copy on-criteria billing and an automatic replacement window instead of a dispute process, which the economics audit shows T2B's dispute flow already exploits."
+    },
+    {
+      "what": "Rosie AI answering service pricing and feature gating",
+      "url": "https://toolchase.com/tool/rosie/",
+      "why": "Closest self-serve competitor for the response-automation product: $49 Professional (250 min), $149 Scale (1,000 min), $299 Growth; in-call booking and warm transfers are gated to the $149 tier and it is inbound-only.",
+      "license": "n/a - vendor/review site",
+      "verdict": "adopt as pricing-floor evidence: contractors already pay $149/mo for answer-plus-book, so $99-$199 for T2B is credible and the $5 Starter tier is indefensible."
+    },
+    {
+      "what": "Cactus, Conju and Predictive Sales AI - AI front-office and appointment setters for trades",
+      "url": "https://www.thedbt.ai/industries/home-services/",
+      "why": "Self-serve AI SDR for roofing/solar/HVAC: Cactus $499/mo all-in, Conju from ~$350/mo, Predictive Sales AI $295-$1,095/mo; all gate CRM sync and booking behind higher tiers.",
+      "license": "n/a - vendor sites",
+      "verdict": "adapt: these prove a $300-$500/mo willingness-to-pay for qualification plus booking in the trades, and that booking is the feature buyers pay the premium for."
+    },
+    {
+      "what": "ServiceTitan, Jobber and Housecall Pro field-service software pricing",
+      "url": "https://pipelineon.com/blog/field-service-management-software-contractors/",
+      "why": "ServiceTitan ~$245-$398/tech/mo with $5k-$50k+ implementation and annual contracts; Jobber $49-$399/mo; Housecall Pro $49-$399/mo. These are the systems a roofing contractor already runs.",
+      "license": "n/a - editorial/review site",
+      "verdict": "reject as a competitor (enterprise-priced, HVAC/plumbing-first, no SMS qualification); adapt as the integration target: write the booked appointment into Jobber/Housecall Pro and T2B becomes additive instead of a rip-and-replace."
+    },
+    {
+      "what": "US roofing contractor market size and firm count (IBISWorld via Polaris/Fixr compilations)",
+      "url": "https://polarispixels.com/market-studies/roofing-industry",
+      "why": "~$76-$92B contractor market, 101,679 roofing firms (77% non-employer), top 3 hold under 4% share, and only ~4,000-6,000 firms in the $2M-$20M revenue band that can pay for software.",
+      "license": "n/a - market-study compilation",
+      "verdict": "adopt for GTM sizing: the sellable segment is the few-thousand mid-tier firms plus owner-operators, not the 77% of solo non-employers; a 100-300 shop, $2k-$10k MRR ceiling is the realistic first target."
+    },
+    {
+      "what": "99 Calls missed-call text-back study, N=14,354 texts across 192 home-services shops (2026)",
+      "url": "https://99calls.com/blog/does-missed-call-text-back-work",
+      "why": "32.7% reply rate, 74% of replies within 5 minutes, ~9/10 recoveries entirely by text, after-hours equal to daytime. The strongest published ROI evidence for the SMS-first response wedge.",
+      "license": "n/a - vendor study",
+      "verdict": "adopt: this is the statistic to lead the sales pitch with, and the proof that the response-automation product has a measurable outcome the contractor already believes in."
+    },
+    {
+      "what": "FTC final order against HomeAdvisor, up to $7.2M, over lead-quality marketing claims (2023)",
+      "url": "https://www.vahorizon.site/roofing/blog/angi-homeadvisor-consolidation-history/",
+      "why": "Shows the regulatory and reputational risk of marketing lead quality without substantiation, and the trust vacuum T2B would be selling into.",
+      "license": "n/a - vendor blog citing the FTC order",
+      "verdict": "adapt: any T2B claim must be tied to a per-account number the contractor can see (response time, booked count), never to a generic quality promise."
+    }
+  ],
+  "open_questions": [
+    "Which product does the owner actually intend to sell: the lead marketplace or the response-automation layer? Everything in this report branches on that answer, and the code only supports the marketplace while the explainer only supports the responder.",
+    "Is there any intent to source leads (buy exclusive inventory, run paid ads, or scrape permits)? If not, the marketplace framing must be deleted rather than fixed, because the $1.50 price cannot fund any acquisition channel at a $187-$228 CPL.",
+    "What is the per-tenant booking target (which calendar/CRM), so the booking feature can be specified: Calendly, Google Calendar, or a write-back into Jobber/Housecall Pro/JobNimbus? No integration code exists today, so this is a greenfield decision.",
+    "What is the real per-tenant fixed cost on the current Twilio account (10DLC campaign fee, vetting, long code)? The $11.15/mo figure is from the economics audit, not a billed invoice, and the recommended $99 floor assumes it.",
+    "Does the owner have any existing contractor relationships or a storm-season market to pilot in? The first-five GTM plan depends on access to at least three owner-operators willing to forward their existing number for a 14-day pilot."
+  ]
+}

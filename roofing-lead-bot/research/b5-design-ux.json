@@ -1,0 +1,413 @@
+{
+  "track": "B5",
+  "agent": "b5-design-ux",
+  "summary": "The UI exists, but not where the brief pointed: frontend/ sits one level up at /home/roni/Roni_workspace/t2b/frontend (tracked in the same git repo) and app.py:546-554 resolves it from ../frontend, so all 13 frontend tests pass \u2014 the problem is not a missing UI, it is that the operator's UI does not tell the truth. assets/js/app_index.js renders lead cards from fields the live API never returns (id, band, score, recency_min, facts, facts_chips) while api/leads.py:43-88 returns lead_id, quality_score, created_at, company, service, urgency \u2014 measured with a real Bearer token the API returns 15 keys and none of those six, so live cards render 'undefined' and score 0; and when the API is unreachable or the operator is not logged in, assets/api.js:134-137,222 silently substitutes six realistic fake leads plus a funnel under a dismissible banner, so the default thing a roofer sees is fiction. The funnel is fiction even when live: api/metrics.py:177-184 derives stages from hardcoded multipliers (95/55/60/40/80/85%), and against an empty DB /api/metrics returned m3=850.0, m4=98.5, m9=0.015, m10=1.25 and a funnel where 'First reply' = 1 at 100% and 'Buy intent' = 1 at 100% \u2014 values that sit below scripts/t2b_metrics_alert.sh's own thresholds, so the alerts can never fire. The dashboard's primary action is dead (app_index.js:211-216 builds an 'Unlock 1 credit' button with no listener; search, sort, filters and the lead detail view have no handlers; Settings is a stub), and a lead flagged needs_human_review in worker.py:128-131 is never surfaced or notified \u2014 supervisor_handoff is imported at app.py:21 and called nowhere, and cannot work because run_discovery_session reads fields ai_conversation.generate_response never returns. On the prospect side consumer.js posts nothing yet the page claims 'Sent. A roofer will text you within 5 minutes.' and 'AI reply dispatched in 3.8s - transcript saved'; the TCPA opt-in page sms_optin.html has no form and zero <script> tags so sms_optin.js never loads (and would 400 anyway \u2014 api/consent.py:42-46 requires a 'checkbox' field it does not send); the first real outbound SMS is worker.py:66 'Got it! How big is the roof (sq ft) and how old is it?' with no business name and no STOP, duplicated seconds later by the pipeline's own sq-ft follow-up; and sequence steps S1-S4 in src/core/sequences.py:18-37 carry no opt-out line. Headline fix: one honest operator dashboard \u2014 bind to the real API keys, never silently substitute mock data, render an explicit empty/error state, replace the invented funnel with measured counts, and wire Unlock/dispute/filter/detail \u2014 plus a first-touch SMS template that names the business, gives a reason for contact and carries STOP.",
+  "severity": "blocker",
+  "findings": [
+    {
+      "id": "B5-F1",
+      "title": "The operator dashboard silently shows six realistic fake leads whenever the API is unreachable or the operator is not logged in",
+      "symptom": "A roofer opening /app/ without a session \u2014 or after any API failure \u2014 sees a fully populated pipeline: lead cards L-1042..L-1037 with scores 92/65/32/88/71/45, a HOT badge, '10 mins ago', facts like '2,400 sq ft roof - leak now', and a complete 8-stage funnel. The only clue is a dismissible banner reading 'BACKEND ERROR (MOCK FALLBACK)'. The nav credit pill reading '4 credits' and the trial banner 'You have 3 credits remaining in your trial' are hardcoded HTML strings.",
+      "root_cause": "assets/api.js:134-137,222 \u2014 api() catches any non-ok response, logs a console warning, shows a dismissible banner, then RETURNS MOCK_DATA[path]. assets/api.js:182-188 \u2014 MOCK_DATA['/api/leads'] is six hand-written leads matching exactly the fields app_index.js reads. assets/js/app_index.js:53-58 fetches /api/metrics, /api/leads, /api/billing, /api/steps, /api/experiments with no Authorization header (assets/api.js:127-131 sends only credentials:'same-origin'), so with no t2b_session cookie each call 401s and is replaced by mock data. frontend/app/index.html:32 is literal '4 credits' with id nav-credits, which app_index.js never updates (it updates a non-existent id 'credits-val').",
+      "evidence": [
+        "assets/api.js:134-137,222 \u2014 catch shows banner then falls through to return MOCK_DATA[path] || {ok:true}",
+        "assets/api.js:182-188 \u2014 MOCK_DATA['/api/leads'] = six fabricated leads (L-1042 score 92 hot ... L-1037 45 needs_review)",
+        "frontend/app/index.html:32 \u2014 static '4 credits'; :73 \u2014 static 'You have 3 credits remaining in your trial.'",
+        "measured: curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:5057/api/metrics -> 401 with no token",
+        "measured: `.venv/bin/python -m pytest tests/ -q` -> 239 passed (13 of them tests/test_frontend_contract.py + tests/test_static_serving.py) \u2014 the suite asserts that pages exist, titles are unique and banned strings are absent; it never asserts that a card binds to a real API field or that a button does anything, which is why a fully broken operator view is green"
+      ],
+      "confidence": "high",
+      "impact": "The operator cannot distinguish a working system from a dead one; a broken backend presents as a busy pipeline with excellent conversion. Spend and decisions get made on demo data."
+    },
+    {
+      "id": "B5-F2",
+      "title": "Live lead cards render 'undefined'/0 \u2014 the dashboard reads seven fields the API never returns",
+      "symptom": "After a real login the pipeline view shows cards titled 'undefined', score '0', recency '0 mins ago', an empty fact line and no HOT/band accent, while the mock view looks perfect. The operator concludes the leads are junk rather than the binding.",
+      "root_cause": "assets/js/app_index.js:123-176 reads lead.id, lead.band, lead.score, lead.recency_min, lead.facts, lead.facts_chips (and lead.status). api/leads.py:43-88 format_lead_payload returns lead_id, tenant_id, vertical, quality_score, status, price_tier, created_at, is_unlocked, phone, email, contact, company, service, urgency, teaser. None of the six render fields exist; the score is named quality_score and the timestamp created_at. There is no server-side band, recency_min or facts_chips.",
+      "evidence": [
+        "assets/js/app_index.js:123-176 \u2014 idSpan.textContent = lead.id; recency.textContent = `${lead.recency_min || 0} mins ago`; scoreSpan.textContent = String(lead.score || 0); factsP.textContent = `\"${lead.facts || ''}\"`; lead.facts_chips.forEach(...)",
+        "api/leads.py:43-88 \u2014 the actual payload keys",
+        "measured: GET /api/leads with a valid Bearer token returned keys ['company','contact','created_at','email','is_unlocked','lead_id','phone','price_tier','quality_score','service','status','teaser','tenant_id','urgency','vertical']; MISSING for the dashboard: ['band','facts','facts_chips','id','recency_min','score','unread']"
+      ],
+      "confidence": "high",
+      "impact": "The only screen that shows leads is broken against the real backend; the customer sees 'undefined' repeated down the page and stops using the product."
+    },
+    {
+      "id": "B5-F3",
+      "title": "The funnel is hardcoded arithmetic; an empty database still draws stages at 100%",
+      "symptom": "'Pipeline Funnel' shows Sourcing 1/100%, First reply 1/100%, TG upgrade 0/100%, Buy intent 1/100%, Unlocked 0/100% on a database with no conversations and no sends. The bars imply a perfect conversion path where nothing happened.",
+      "root_cause": "api/metrics.py:177-184 builds stages past the first two from invented ratios and floors: outreach_n = max(tot_out, int(sourcing_n*0.95)); reply_n = max(int(outreach_n*0.55), 1); qual_n = max(qual_leads, int(reply_n*0.60)); tg_n = max(m5_tg_upgrades, int(qual_n*0.40)); buy_n = max(int(tg_n*0.80), 1); pay_n = max(cur_unlocked, int(buy_n*0.85)); unlock_n = max(cur_unlocked, pay_n). api/metrics.py:197-202 computes pct against the previous invented stage and clamps with min(100.0, pct), so 0/0 renders as 100%.",
+      "evidence": [
+        "api/metrics.py:177-184 \u2014 six hardcoded multipliers (95/55/60/40/80/85%) plus max(...,1) floors",
+        "api/metrics.py:197-202 \u2014 pct = round(n/prev_n*100.0,1) if prev_n else 100.0, then min(100.0, pct)",
+        "measured: on an empty temp DB, GET /api/metrics funnel = [('Sourcing',1,100.0),('Outreach',0,0.0),('First reply',1,100.0),('Qualified',0,0.0),('TG upgrade',0,100.0),('Buy intent',1,100.0),('Payment',0,0.0),('Unlocked',0,100.0)]"
+      ],
+      "confidence": "high",
+      "impact": "The operator's main decision chart is a drawing, not a measurement. It can justify spend on a channel that produced nothing."
+    },
+    {
+      "id": "B5-F4",
+      "title": "Metrics fabricate healthy defaults when data is missing, and those exact values disarm the alert script",
+      "symptom": "A new install reports reply p50 = 850ms, delivery rate = 98.5%, LLM cost per lead = $0.015, cost per unlock = $1.25. The UI can only render a number, never 'no data yet', and monitoring stays silent.",
+      "root_cause": "api/metrics.py:76,96,143,149 substitute optimistic constants when a query returns nothing (and again in except branches at 78,99,145,161). scripts/t2b_metrics_alert.sh:50-54 (A1) and 64-68 (A3) fires A1 only when reply_p50 > 300000ms and A3 only when cost_per_unlock > $1.50 \u2014 thresholds above the fabricated defaults, so the alerts built to catch a dead pipeline cannot fire while it is dead.",
+      "evidence": [
+        "api/metrics.py:76 \u2014 m3_p50 = round(statistics.median(lats),1) if lats else 850.0",
+        "api/metrics.py:96 \u2014 m4_deliv_rate = round((sent_out/tot_out*100),1) if tot_out else 98.5",
+        "api/metrics.py:143 \u2014 m9_llm_cost = round(tot_llm_cost/cur_leads,3) if cur_leads else 0.015",
+        "api/metrics.py:149 \u2014 m10_cost_per_unlock = round(tot_cost/cur_unlocked,2) if cur_unlocked else 1.25",
+        "scripts/t2b_metrics_alert.sh:50-54 (A1) and 64-68 (A3) \u2014 A1 >900000/300000ms; A3 >$3.00/$1.50",
+        "measured: empty-DB GET /api/metrics returned m3_reply_p50=850.0, m4=98.5, m9=0.015, m10=1.25"
+      ],
+      "confidence": "high",
+      "impact": "Silent failure: missing data is rendered as good news and the one mechanism that would page a human is calibrated never to trip."
+    },
+    {
+      "id": "B5-F5",
+      "title": "The dashboard's primary actions are inert \u2014 the operator cannot unlock, dispute, search, filter or open a lead",
+      "symptom": "Clicking 'Unlock 1 credit' does nothing. Typing in 'Search leads...' does not filter. The Hot/Warm/Nurture/Needs Review chips and the 'Sort: Needs Review' select have no effect. Clicking a lead card opens nothing, even though the mock data defines a full thread with slots and score factors. 'UPGRADE NOW' and 'Sign out' are dead. Settings reads 'Settings configuration here.'",
+      "root_cause": "assets/js/app_index.js attaches listeners only to .tab-btn (lines 4-19). The unlock button is built at app_index.js:211-216 and never gets an addEventListener; nothing calls POST /api/leads/<id>/unlock (api/leads.py:142) or POST /api/leads/<id>/dispute (api/leads.py:257). The search input (frontend/app/index.html:83), filter chips and sort select (app/index.html:86-99) have no JS. The card sets cursor-pointer (app_index.js:121) with no click handler. Settings is app/index.html:156.",
+      "evidence": [
+        "assets/js/app_index.js:211-216 \u2014 unlockBtn created with document.createTextNode, no click handler",
+        "measured: grep -n 'addEventListener' assets/js/app_index.js -> only the tab listeners and the DOMContentLoaded registration",
+        "frontend/app/index.html:83,80-88 \u2014 search input, filter chips and sort select with no handlers",
+        "frontend/app/index.html:156 \u2014 Settings view stub 'Settings configuration here.'",
+        "api/leads.py:142 and :253 \u2014 unlock/dispute endpoints exist and no frontend file calls them"
+      ],
+      "confidence": "high",
+      "impact": "A read-only-at-best UI. The paid action (unlock a lead for 1 credit) cannot be completed in the product, so no revenue action can finish in the interface being sold."
+    },
+    {
+      "id": "B5-F6",
+      "title": "Spend is fetched and thrown away \u2014 cost metrics have no card and the credit balance is hardcoded",
+      "symptom": "The Dashboard shows only two cards, 'Leads In' and 'Unlocked Leads'. There is no reply time, no cost per lead, no cost per unlock and no bound credit balance \u2014 although /api/metrics returns all of them. The nav credit pill reads '4 credits' permanently.",
+      "root_cause": "assets/js/app_index.js:67-79 binds only metrics.leads_in and metrics.unlocked, then calls document.getElementById('credits-val') \u2014 an element that does not exist in app/index.html (the real element is id nav-credits, static text). api/metrics.py:204-223 returns reply_p50, cost_per_unlock, m8_sms_cost, m9_llm_cost_per_lead, m10_cost_per_unlock and credits; none is rendered. The metric-card row at frontend/app/index.html:104-127 holds two cards plus the comment '<!-- Add other metric cards similarly... -->'. /api/billing is fetched at app_index.js:56 and never used.",
+      "evidence": [
+        "assets/js/app_index.js:114-124 \u2014 only leads_in and unlocked bound; getElementById('credits-val') returns null",
+        "frontend/app/index.html:104-127 \u2014 two metric cards plus the placeholder comment",
+        "api/metrics.py:204-223 \u2014 returns m8/m9/m10/cost_per_unlock/credits, consumed by no element",
+        "measured: GET /api/metrics keys include ['cost_per_unlock','credits','m8_sms_cost','m9_llm_cost_per_lead','m10_cost_per_unlock','reply_p50']"
+      ],
+      "confidence": "high",
+      "impact": "'How much has been spent' is computable and invisible. The roofer cannot see the unit economics of the product, which is the first question a contractor asks."
+    },
+    {
+      "id": "B5-F7",
+      "title": "A lead flagged for human review notifies nobody; the handoff helper is imported, never called, and cannot work",
+      "symptom": "When the bot hits a URL, low classification confidence, an extraction failure or repeated prompt injection it sets needs_human_review, writes it to the lead row and continues. No message, email or screen tells the roofer. The promised 'warm transfer to a supervisor' never occurs; the prospect keeps getting templates.",
+      "root_cause": "src/core/pipeline.py sets needs_human_review at src/core/pipeline.py:99 (URL in message), 147 and 150 (confidence < 0.70 / validation), 193, 200 and 220 (evidence / injection) and after validation/evidence failures; worker.py:128-131 writes it to lead.needs_human_review. api/leads.py:43-88 never returns that field, so even the API cannot surface it. supervisor_handoff.trigger_supervisor_handoff (supervisor_handoff.py:154) is imported at app.py:21 and called nowhere. It also cannot fire: run_discovery_session (supervisor_handoff.py:61-120) reads result.get('collected_fields')/result.get('all_collected'), but ai_conversation.generate_response returns only {'response','intent','usage'} (ai_conversation.py:334-338), so all_collected is always False, the loop always breaks at supervisor_handoff.py:120, and DISCOVERY_SYSTEM_PROMPT (supervisor_handoff.py:35-58) is never sent to a model.",
+      "evidence": [
+        "worker.py:128-131 \u2014 UPDATE lead SET ... needs_human_review = ? WHERE ...",
+        "api/leads.py:43-88 \u2014 payload has no needs_human_review key",
+        "measured: grep -rn 'trigger_supervisor_handoff' --include=*.py . -> defined supervisor_handoff.py:154, imported app.py:21, zero call sites",
+        "supervisor_handoff.py:85-96 vs ai_conversation.py:334-338 \u2014 fields read but never returned",
+        "supervisor_handoff.py:120 \u2014 break exits the discovery loop on the first turn, so handoff is unreachable"
+      ],
+      "confidence": "high",
+      "impact": "Every lead the bot could not handle is dropped silently. Lost revenue plus a prospect left waiting indefinitely; the operator's review queue is empty by construction."
+    },
+    {
+      "id": "B5-F8",
+      "title": "Login is theatre: any six digits pass the OTP screen and verify-otp is never called",
+      "symptom": "A roofer signs in, sees an SMS-code panel, types any six digits and lands on the dashboard. No code was requested and none is checked. A wrong password also reaches the dashboard.",
+      "root_cause": "assets/js/auth_index.js posts /api/auth/login (or /register) and on any non-error response swaps to the OTP view (auth_index.js:88-104); on six input events it calls showSuccess() (auth_index.js:136) which redirects to ../app/index.html after 1.5s (auth_index.js:185-192). No frontend file calls /api/auth/verify-otp or /api/auth/request-otp. Because api/auth.py:178-188 already sets the t2b_session cookie on successful login the OTP step adds nothing; and because api() (assets/api.js:134-137,222) replaces failures with mock data, a 401 from /login yields a truthy object with no .error, so a bad password also proceeds. frontend/README.md claims 'Argon2id + SMS OTP verification'.",
+      "evidence": [
+        "assets/js/auth_index.js:90-103 \u2014 on success unconditionally swap to view-otp",
+        "assets/js/auth_index.js:130-137 \u2014 sixth single-digit input triggers showSuccess()",
+        "assets/js/auth_index.js:185-192 \u2014 showSuccess() sets window.location.href = '../app/index.html' with no server call",
+        "measured: grep -rn 'verify-otp|request-otp' frontend/ -> no match; api/auth.py:235 defines /auth/verify-otp",
+        "assets/api.js:134-138 \u2014 non-ok response replaced with mock data, so res.error is never set"
+      ],
+      "confidence": "high",
+      "impact": "An advertised security control does not run, a failed login is indistinguishable from success, and an unauthenticated visitor reliably lands on the mock dashboard (B5-F1)."
+    },
+    {
+      "id": "B5-F9",
+      "title": "Errors are invisible to the operator: failed sends land in a table no endpoint reads and no alert covers",
+      "symptom": "When the worker cannot process a turn (LLM down, send failed) the customer gets the generic fallback and the operator is told nothing. There is no failed-message view and no alert.",
+      "root_cause": "worker.py:184 marks the row status='failed', records error_message and increments retry_count, then logs. No API reads outbound_messages (verified: no match under api/). scripts/t2b_metrics_alert.sh:71-73 leaves A4 (webhook error rate > 5%), A5 (credit exhaustion) and A6 (supply drop) as bare comments with no code. The script's only delivery path is an out-of-repo /home/roni/Roni_workspace/telebridge/tg_send.sh (scripts/t2b_metrics_alert.sh:11 and 33-37), and A1-A3 are disarmed per B5-F4.",
+      "evidence": [
+        "worker.py:184 \u2014 UPDATE outbound_messages SET status='failed', error_message=?, retry_count=retry_count+1",
+        "measured: grep -rn 'outbound_messages' api/ -> no match",
+        "scripts/t2b_metrics_alert.sh:71-73 \u2014 '# A4: Webhook error rate > 5%' etc. as comments only",
+        "scripts/t2b_metrics_alert.sh:29-37 \u2014 delivery depends on an external tg_send.sh"
+      ],
+      "confidence": "high",
+      "impact": "The operator learns about failures from an angry customer or never. The system's error handling terminates in a log file."
+    },
+    {
+      "id": "B5-F10",
+      "title": "The prospect lead form never submits anything, then claims a roofer will text within 5 minutes",
+      "symptom": "A homeowner completes the 3-step form (roof type, name, phone, ZIP), ticks the consent checkbox and clicks 'Dispatch Request'. The page shows a green tick, 'Sent. A roofer will text you within 5 minutes.' and 'AI reply dispatched in 3.8s - transcript saved'. No request was made, no message will arrive, and no consent was recorded.",
+      "root_cause": "assets/js/consumer.js (52 lines) contains only step navigation and a submitForm() that hides the form and reveals #success-state \u2014 there is no fetch, no api() import and no POST to any endpoint (grep: zero 'fetch' or '/api/' matches in consumer.js). The success copy is hardcoded at frontend/consumer.html:114-124. The consent checkbox at consumer.html:102 is a bare input with no id/name and is read by nothing, so api/consent.py is never called from the main acquisition page.",
+      "evidence": [
+        "assets/js/consumer.js:36-44 \u2014 submitForm() only toggles classes and reveals #success-state",
+        "measured: grep -n 'fetch|api(|/api/' assets/js/consumer.js -> no matches",
+        "frontend/consumer.html:114-124 \u2014 success state copy 'Sent. A roofer will text you within 5 minutes.'",
+        "frontend/consumer.html:102 \u2014 consent checkbox with no id/name and no JS"
+      ],
+      "confidence": "high",
+      "impact": "The top of the funnel is a dead end that lies to the customer: zero captured leads, zero TCPA consent records, and a stated delivery promise the system cannot keep."
+    },
+    {
+      "id": "B5-F11",
+      "title": "The designated TCPA opt-in page has no form and loads no script; its JS would be rejected even if wired",
+      "symptom": "/sms-optin (app.py:572-573 serves sms_optin.html) is a read-only policy panel: no phone field, no consent checkbox, no submit button. A prospect cannot opt in to SMS anywhere on the site.",
+      "root_cause": "frontend/sms_optin.html contains zero <script> tags (measured: grep -c '<script' sms_optin.html -> 0), so assets/js/sms_optin.js \u2014 which is the only file that posts to /api/consent \u2014 never loads. Even if the tag were added, sms_optin.js:14-18 POSTs {phone, consent_type:'marketing_sms'}, while api/consent.py:42-46 requires a truthy 'checkbox' field and returns 400 'Consent checkbox must be checked to receive SMS messages'. So the page cannot succeed without both a script tag and a payload fix.",
+      "evidence": [
+        "measured: grep -c '<script' frontend/sms_optin.html -> 0",
+        "assets/js/sms_optin.js:14-18 \u2014 body: JSON.stringify({ phone, consent_type: 'marketing_sms' })",
+        "api/consent.py:42-46 \u2014 checkbox required, else 400 with missing_element:'checkbox'",
+        "api/consent.py:80 \u2014 the default consent copy the record would store",
+        "app.py:572-573 \u2014 /sms-optin maps to sms_optin.html"
+      ],
+      "confidence": "high",
+      "impact": "There is no working opt-in surface, so there is no documented consent for any number \u2014 the exact artifact a TCPA complaint turns on, and the artifact api/consent.py was built to store."
+    },
+    {
+      "id": "B5-F12",
+      "title": "First-touch SMS has no business identity and no opt-out, duplicates the next message, and is sent twice in seconds",
+      "symptom": "A prospect who texts in receives, within about a second, the ack 'Got it! How big is the roof (sq ft) and how old is it?' and then 'Thanks for reaching out! We can certainly help with your roofing needs. Could you tell us roughly how many square feet your roof is?' \u2014 the same question twice, no greeting, no business name, no STOP in the first one. Follow-up steps S1-S4 days later carry no opt-out line at all.",
+      "root_cause": "worker.py:66 sets ack_text = 'Got it! How big is the roof (sq ft) and how old is it?' (or 'Welcome back \u2014 still working on that roof?') and worker.py:72-77 inserts and dispatches it immediately on a daemon thread, then the Layer 3 turn sends the pipeline reply. The duplicate question comes from src/core/pipeline.py:245-249 (follow_up = 'Could you tell us roughly how many square feet your roof is?' when extraction.sqft is None). src/core/sequences.py:18-37 defines S1-S4 with no opt-out; only S5 (sequences.py:38-42) ends 'Reply STOP to cancel.', and the d45 re-engage (sequences.py:43-45) has none. FALLBACK_REPLY (worker.py:16-19) does end with 'Reply STOP to cancel.', which shows the omission in the ack is accidental.",
+      "evidence": [
+        "worker.py:66 \u2014 ack_text = 'Welcome back \u2014 still working on that roof?' if is_returning else 'Got it! How big is the roof (sq ft) and how old is it?'",
+        "worker.py:72-77 \u2014 ACK row inserted with status 'sent' and dispatched on a daemon thread before the pipeline turn",
+        "src/core/sequences.py:18-37 \u2014 S1-S4 copy; none contains STOP/opt-out",
+        "src/core/sequences.py:40 vs 45 \u2014 only S5 has 'Reply STOP to cancel.'; d45 does not",
+        "src/core/pipeline.py:245-249 \u2014 the same sq-ft question generated as the pipeline follow-up",
+        "src/core/sequences.py:18-21 S1 exact copy: 'Hi! Following up on your roofing inquiry with T2B Engine. We're assembling your preliminary project summary. Do you have any photos or specific areas you'd like us to focus on?' (no opt-out)",
+        "src/core/sequences.py:23-26 S2 exact copy: 'Quick update on your roofing project: We offer flexible 0% financing options and storm insurance assistance. Reply YES if you'd like details.' (no opt-out)",
+        "src/core/sequences.py:28-31 S3 exact copy: 'We have an estimator in your area this week. Would Tuesday at 10 AM or Thursday at 2 PM work better for a quick 15-minute roof inspection?' (no opt-out)",
+        "src/core/sequences.py:33-36 S4 exact copy: 'Just checking in to see if you still need your roof evaluated. Let us know if you'd like us to hold your inspection slot.' (no opt-out)",
+        "src/core/sequences.py:13-16 S0 exact copy: 'Thanks for contacting T2B Engine! We're reviewing your roofing details right now.' (no opt-out)"
+      ],
+      "confidence": "high",
+      "impact": "10DLC/TCPA exposure on every marketing step after the first, and a first impression that reads like a bot reading a form field. Two messages in one second is the burst pattern a prospect responds to with STOP."
+    },
+    {
+      "id": "B5-F13",
+      "title": "Cold-outreach copy tells a roofing company it might need roofing help, names no sender, and is disabled by its own allow-list",
+      "symptom": "First touch renders (with the CSV's fields interpolated) as: 'Hi , I noticed  might need roofing help. Chat with our AI estimator directly: <telegram invite> (Reply STOP to opt-out)'. Populated, it reads 'Hi Dave, I noticed Acme Roofing might need roofing help.' \u2014 addressed to a roofing company, and it never names who is texting. In a real run no message is sent at all.",
+      "root_cause": "start_outreach.py:29-34 builds the string from lead.get('first_name','') / lead.get('company','') with no fallback and no sender identification (only 'our AI estimator'). The audience is roofing companies: verticals/roofing.py:14-18 validate_lead() requires the company name to contain roof/roofing/gutter/shingle/tile/flat roof. start_outreach.py:10-12 gates every send behind ALLOWED_TEST_NUMBERS = {'+1234567890'} with the comment 'REPLACE with your developer/sandbox test number', so start_outreach.py:35 logs 'BLOCKED: ... is not in the ALLOWED_TEST_NUMBERS' for every real lead.",
+      "evidence": [
+        "start_outreach.py:29-34 \u2014 msg = f\"Hi {lead.get('first_name', '')}, I noticed {lead.get('company', '')} might need roofing help. Chat with our AI estimator directly: {invite_url} (Reply STOP to opt-out)\"",
+        "start_outreach.py:10-12 \u2014 ALLOWED_TEST_NUMBERS = {\"+1234567890\"}  # REPLACE with your developer/sandbox test number",
+        "verticals/roofing.py:14-18 \u2014 lead must match roofing keywords, so the recipient is a roofer",
+        "ai_conversation.py:201-211 \u2014 _build_system_prompt: 'You are a friendly sales assistant for a roofing service in Miami.' \u2014 no brand name, no bot disclosure"
+      ],
+      "confidence": "high",
+      "impact": "Either zero outreach (compliance gate) or, if the allow-list is lifted, incoherent cold spam with no sender identity to the very businesses the product claims to serve \u2014 brand damage plus TCPA exposure at $500-$1,500 per message."
+    },
+    {
+      "id": "B5-F14",
+      "title": "No appointment outcome is recorded anywhere; M7 duplicates M3; the bot never discloses it is a bot",
+      "symptom": "The operator cannot answer 'did any of this become an appointment?' \u2014 there is no booking count, no show rate, no time-to-appointment. On the metrics panel, M7 'speed to first reply' is always identical to M3 'reply p50'. The prospect is never told the conversationalist is automated.",
+      "root_cause": "closing.py:76-81 only builds a Calendly URL string; nothing persists a booking event, and there is no Calendly webhook or booking table (grep 'booking|calendly|appointment' finds only URL construction and the booking_clicked engagement flag at verticals/roofing.py:42 (score_lead)). api/metrics.py:128 is a literal alias: m7_speed_p50 = m3_p50. ai_conversation.py:201-211 and the ack/template copy never state that the assistant is automated, while frontend/README.md markets 'AI estimator' and supervisor_handoff.py:35-57 scripts a human 'supervisor' handoff that cannot fire (B5-F7).",
+      "evidence": [
+        "api/metrics.py:128 \u2014 m7_speed_p50 = m3_p50",
+        "api/metrics.py:204-223 \u2014 m1..m12 keys, no appointment/booked/time-to-booking key",
+        "closing.py:76-81 \u2014 get_calendly_booking_link builds and logs a URL; no persistence",
+        "measured: grep -rn 'booking|calendly|appointment|booked' --include=*.py . -> no booking table or webhook",
+        "ai_conversation.py:201-211 \u2014 system prompt and reply templates contain no automated-assistant disclosure"
+      ],
+      "confidence": "high",
+      "impact": "The only metric a roofer is paid on is unmeasurable, one of twelve metrics is a duplicate, and an undisclosed bot that later says 'let me get my supervisor' is a deception risk under FTC Act Section 5 and state bot-disclosure laws."
+    }
+  ],
+  "fixes": [
+    {
+      "id": "B5-X1",
+      "finding": "B5-F1",
+      "file": "frontend/assets/api.js, frontend/assets/js/app_index.js, frontend/app/index.html",
+      "lines": "api.js:134-138,182-188,222; app_index.js:53-58,67-79,123-176,211-216; app/index.html:32,72",
+      "change": "Make the operator surface honest. (1) api.js: only return MOCK_DATA when API_CONFIG.mock is true (?mock=1). In the live branch, replace the catch-and-return-mock at lines 134-138 and the fall-through `return MOCK_DATA[path] || {ok:true}` at line 222 with `const err = new Error('HTTP '+response.status); err.status=response.status; throw err;` after showMockBanner, and delete the `|| {ok:true}` fallthrough. (2) app_index.js loadData: wrap the Promise.all in try/catch that renders a visible error panel into #leads-container and #funnel-container ('Could not load your pipeline \u2014 you may be signed out. Sign in.' plus a link to ../auth/index.html) instead of console.warn only; on a 401 set window.location='../auth/index.html'. (3) app_index.js lead card binding: replace lead.id->lead.lead_id, lead.score->Math.round(lead.quality_score), drop lead.recency_min in favour of a helper that turns lead.created_at into minutes, set lead.facts from `lead.service + ' - ' + lead.urgency`, derive `band = lead.quality_score>=80?'hot':lead.quality_score>=50?'warm':'nurture'` and build facts_chips from company/service/urgency locally (the API has no chips; do not invent confidences). (4) app/index.html:32 replace the static '4 credits' span with an empty span bound to a new id 'nav-credits' and bind it in app_index.js from /api/billing credits_left (already fetched), and remove the hardcoded trial text at :73 or bind it to in_trial/days_left. (5) In mock mode keep the banner but change its text to 'DEMO DATA - not your account'.",
+      "risk": "Removing the silent fallback makes failures visible, which is intended \u2014 but any consumer relying on api() returning {ok:true} on error (contact.js, sms_optin.js) must be updated first or its try/catch will start firing. Do those two edits in the same change (see B5-X7).",
+      "verify": "Run `.venv/bin/python -m pytest tests/test_frontend_contract.py tests/test_static_serving.py -q` -> 13 passed. Then with the app running and NO session cookie, load /app/ in a browser (or `curl -s localhost:5057/app/index.html | grep credits`): the page must show an empty/error state and must NOT contain the string 'L-1042'. With a session, `curl -s -H 'Authorization: Bearer <token>' localhost:5000/api/leads` and confirm each rendered card title equals the API's lead_id (e.g. 'L-b5') and the score equals quality_score."
+    },
+    {
+      "id": "B5-X2",
+      "finding": "B5-F3",
+      "file": "api/metrics.py",
+      "lines": "api/metrics.py:176-202; app_index.js:81-99 (funnel render)",
+      "change": "Delete the invented multipliers and the max(...,1) floors at lines 177-184. Build the funnel from measured counts only: sourcing_n = cur_leads; outreach_n = tot_out; reply_n = conn.execute(\"SELECT COUNT(DISTINCT lead_id) FROM conversation_turn WHERE direction='inbound' AND created_at >= datetime('now','-30 days')\").fetchone()[0] or 0; qual_n = qual_leads; tg_n = m5_tg_upgrades; buy_n = conn.execute(\"SELECT COUNT(*) FROM conversation_turn WHERE intent IN ('buy','schedule_inspection') AND created_at >= datetime('now','-30 days')\").fetchone()[0] or 0; pay_n = conn.execute(\"SELECT COUNT(*) FROM audit_log WHERE action='payment_received' AND created_at >= datetime('now','-30 days')\").fetchone()[0] or 0; unlock_n = cur_unlocked. Then at lines 197-202 compute pct against the real previous stage and emit `\"pct\": None` when prev_n == 0 (do not use `100.0`, and delete min(100.0, pct)). Finally, in app_index.js:81-99 (funnel render, see B5-X1) skip the width style when f.pct === null and print 'no data'.",
+      "risk": "Stages legitimately drop to 0 and a null pct will produce a full-width bar unless the JS guard is added in the same change. app_index.js currently does `barFill.style.width = `${f.pct}%`` which would become 'null%' \u2014 that guard is mandatory.",
+      "verify": "`.venv/bin/python -m pytest tests/test_analytics_and_metrics.py -q` must stay green. Then against a running app on an empty temp DB: `curl -s -H 'Authorization: Bearer <token>' localhost:5057/api/metrics | python3 -c \"import json,sys; print([(s['label'],s['n'],s['pct']) for s in json.load(sys.stdin)['funnel']])\"` must print all n=0 and pct=None (today it prints First reply 1/100.0, Buy intent 1/100.0, Unlocked 0/100.0)."
+    },
+    {
+      "id": "B5-X3",
+      "finding": "B5-F4",
+      "file": "api/metrics.py, scripts/t2b_metrics_alert.sh",
+      "lines": "api/metrics.py:76,96,143,149 (and except branches 78,99,145,161); t2b_metrics_alert.sh:50-54, 64-68",
+      "change": "Replace each optimistic default with None: line 76 `m3_p50 = round(statistics.median(lats), 1) if lats else None`; line 96 `m4_deliv_rate = round(sent_out / tot_out * 100, 1) if tot_out else None`; line 143 `m9_llm_cost = round(tot_llm_cost / cur_leads, 3) if cur_leads else None`; line 149 `m10_cost_per_unlock = round(tot_cost / cur_unlocked, 2) if cur_unlocked else None`; line 128 make `m7_speed_p50 = m3_p50` stay as-is (it is a duplicate either way \u2014 see B5-X9). Set the except-branch fallbacks at 78/99/145/161 to None and log the exception. Add to the response dict at line 204: `\"has_data\": bool(cur_leads or tot_out),`. In scripts/t2b_metrics_alert.sh, change the A1/A3 python extractions to print 'none' when the value is None and add an A0 check before A1: if has_data is false OR reply_p50 is none, call notify 'A0_NO_DATA' 'WARNING' 'No metrics data \u2014 pipeline has produced nothing in 30 days'. Guard the bc comparisons against the literal 'none'.",
+      "risk": "Any consumer doing float(m3_p50) now sees None. scripts/t2b_metrics_alert.sh:64 currently does `m.get('reply_p50', 0)` which yields None, and `bc` will error on 'None' \u2014 hence the same-change script edit. Also the dashboard must render 'no data yet' rather than 'null' (B5-X1).",
+      "verify": "With a fresh T2B_DB_PATH: `curl -s -H 'Authorization: Bearer <token>' localhost:5057/api/metrics | python3 -c \"import json,sys; m=json.load(sys.stdin); print(m['m3_reply_p50'], m['m4_deliver_rate'], m['m9_llm_cost_per_lead'], m['m10_cost_per_unlock'], m['has_data'])\"` must print `None None None None False` (today: 850.0 98.5 0.015 1.25 and no has_data key). Then `RUN_MODE=1 T2B_ALERT_STATE=/tmp/b5a.json bash scripts/t2b_metrics_alert.sh` must emit the A0_NO_DATA dry-run alert."
+    },
+    {
+      "id": "B5-X4",
+      "finding": "B5-F5",
+      "file": "frontend/assets/js/app_index.js",
+      "lines": "app_index.js:121,123-176,211-216; app/index.html:83,86-99",
+      "change": "Make the operator able to act. (1) At app_index.js:211-216, after building unlockBtn, attach: unlockBtn.addEventListener('click', async (e) => { e.stopPropagation(); const t = e.currentTarget; t.disabled = true; const res = await api('/api/leads/'+lead.lead_id+'/unlock', {method:'POST', headers:{'X-CSRF-Token': getCsrfToken()}}); if (res && res.success) loadData(); else t.textContent = (res && res.error) || 'Unlock failed'; }); and read the csrf cookie with the same regex used in auth_index.js:3-6, copied into app_index.js. (2) Stop creating one listener per card inside the loop: attach a single delegated listener on #leads-container that opens a detail drawer, fetching `api('/api/leads/'+id)` (api/leads.py:142) and rendering company, service, urgency, quality_score, created_at, is_unlocked state, plus a 'Dispute' button calling POST /api/leads/<id>/dispute with body {reason:'wrong_number'} (api/leads.py:257). Render with document.createElement only (tests/test_frontend_contract.py:79-88 forbids innerHTML). (3) Bind the search input (app/index.html:83) with an 'input' listener that filters the already-loaded leads array by company/service/contact and re-renders; bind the chips and sort select the same way (client-side filter, no extra fetch needed since /api/leads already supports ?status= but the chips also cover derived bands).",
+      "risk": "Unlock is a POST that costs the operator a credit; make the button idempotent (server already returns 200 'Lead already unlocked', api/leads.py:142 (the already-unlocked branch)) and never auto-retry on network error. The CSRF header is required by csrf_protect only when the t2b_session cookie is present (security/csrf.py:84-99) \u2014 pass it always.",
+      "verify": "With a seeded lead owned by the logged-in tenant, click Unlock in the browser: the card must flip to 'Unlocked' and /api/leads must show is_unlocked true. Reproduce headlessly: `curl -s -X POST -H 'Authorization: Bearer <token>' -H 'X-CSRF-Token: <csrf>' localhost:5057/api/leads/L-b5/unlock` -> {\"success\": true, ...} and a second call -> {\"message\":\"Lead already unlocked\"}. Then `grep -c \"addEventListener\" frontend/assets/js/app_index.js` must increase by at least 3."
+    },
+    {
+      "id": "B5-X5",
+      "finding": "B5-F10",
+      "file": "frontend/assets/js/consumer.js, frontend/consumer.html",
+      "lines": "consumer.js:36-44; consumer.html:95-102,108,114-124",
+      "change": "Make the capture form real. (1) Import the shared client (`import api from '../api.js';` at the top of consumer.js \u2014 it is a plain script today with no import). (2) In submitForm(), read the actual inputs by adding ids in consumer.html: id='f-name', id='f-phone', id='f-zip', id='f-consent' on the step-3 inputs (consumer.html:95-102), and on click: validate a 10-digit US phone, then `await api('/api/consent',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({phone:phone,checkbox:true,copy:'By checking this box, I consent to receive automated text messages from local roofers. Consent is not a condition of purchase.'})})` \u2014 the `checkbox:true` and `copy` keys are mandatory because api/consent.py:42-46 returns 400 without `checkbox` and hashes `copy`. (3) Only after that resolves, show #success-state; on failure show an inline error and keep the form visible. (4) Delete the fabricated sub-copy at consumer.html:122 'AI reply dispatched in 3.8s - transcript saved' and soften :121 to the truth the system can back ('We received your request. A contractor will text you from a verified number.'), or wire it to the real consent_id returned.",
+      "risk": "This starts writing consent_record rows from the public page. api/consent.py already rate-limits 10/hour/IP (consent.py:21-22) and refuses re-consent for opted-out numbers (consent.py:70-72). Ensure api() does not swallow a 400 into a success: with B5-X1 applied it throws, so the catch runs \u2014 apply B5-X1 first or in the same change.",
+      "verify": "Submit the form in a browser with the network tab open: a POST /api/consent must return 200 with {status:'success', consent_id:'cns_...'}. Confirm server-side: `sqlite3 user_state.db \"select phone,consent_at from consent_record order by consent_at desc limit 1\"` returns the submitted number. Today no request is made at all and the same query returns nothing."
+    },
+    {
+      "id": "B5-X6",
+      "finding": "B5-F11",
+      "file": "frontend/sms_optin.html, frontend/assets/js/sms_optin.js",
+      "lines": "sms_optin.html:1-47; sms_optin.js:14-18; api/consent.py:42-46,80",
+      "change": "Give the opt-in page a form and load its controller. (1) In sms_optin.html add `<form>` inside <main> containing `<input id='optin-phone' type='tel' required placeholder='Mobile number'>`, a required checkbox `<input id='optin-consent' type='checkbox' required>` with the exact 10DLC disclosure copy from api/consent.py:80 (brand name + 'recurring automated promotional and personalized marketing text messages (e.g. estimate follow-ups)' + 'Consent is not a condition of any purchase. Reply HELP for help and STOP to cancel. Msg frequency varies. Msg & data rates may apply.'), and a submit button. (2) Add `<script type='module' src='assets/js/sms_optin.js'></script>` before </body> (measured today: the file has zero <script> tags, so the controller never runs). (3) In sms_optin.js:14-18 change the body to `{ phone, checkbox: consentChecked, copy: disclosureText }` \u2014 api/consent.py:42-46 rejects the current `{phone, consent_type}` with 400 'Consent checkbox must be checked'. (4) Render the returned consent_id and consent_at on screen as the receipt.",
+      "risk": "A public endpoint that writes consent rows becomes reachable; it is already IP-rate-limited and validates E.164 via phonenumbers (consent.py:62-68). Do not pre-tick the checkbox \u2014 it is unchecked-required by design for valid written consent.",
+      "verify": "Load /sms-optin (app.py:572-573), submit a valid number: `curl -s -X POST -H 'Content-Type: application/json' -d '{\"phone\":\"+13055551234\",\"checkbox\":true,\"copy\":\"I agree...\"}' localhost:5057/api/consent` -> 200 {status:success}. Confirm the page contains a <script> tag (`grep -c '<script' frontend/sms_optin.html` must be >= 1, today 0) and that submitting without the checkbox returns the 400."
+    },
+    {
+      "id": "B5-X7",
+      "finding": "B5-F7",
+      "file": "worker.py, api/leads.py, app.py, supervisor_handoff.py",
+      "lines": "worker.py:128-131; api/leads.py:43-88,97-98,127-128; app.py:240-253; supervisor_handoff.py:35-58,61-120,154-186",
+      "change": "Make a flagged lead reach a human. (1) api/leads.py:43-88 \u2014 add `\"needs_human_review\": bool(row[?])` to both payload branches; extend the SELECT at list_leads (api/leads.py:97-98) and get_lead (api/leads.py:127-128) to include the needs_human_review column. (2) app_index.js \u2014 render a red 'NEEDS REVIEW' chip when lead.needs_human_review and make the 'Needs Review' filter chip actually filter on it (see B5-X4). (3) app.py:240-253 \u2014 where the discovery continuation runs, actually call the handoff: replace the dead `if user_data.get('handoff_status') == 'in_discovery'` block so that when `disc_res.get('handoff_message')` is set you also call `trigger_supervisor_handoff(user_number, collected, operator_number=settings.operator_number)` (add `operator_number: str = Field(default='', alias='T2B_OPERATOR_NUMBER')` to config.py Settings). (4) supervisor_handoff.py:61-120 \u2014 replace the `result.get('collected_fields')` read with a real call: pass DISCOVERY_SYSTEM_PROMPT (supervisor_handoff.py:35-58) as the context/system message (generate_response_sync already accepts `context`) and parse collected_fields/all_collected from the JSON the prompt demands; delete the unconditional `break` at supervisor_handoff.py:120 so the collector only returns when all 9 fields are present or the turn budget is exhausted. (5) Notify on the review flag itself, not only on handoff: in worker.py after the UPDATE at 130-136, when pipeline_res.needs_human_review is true, enqueue one operator message via state_store.enqueue_outbound_message(operator_number, format_handoff_notification(...)).",
+      "risk": "A wrong operator_number silently re-enables nothing (enqueue_outbound_message must not raise on an empty target). Do not notify on every low-confidence turn or the operator will mute it \u2014 dedupe per lead with the needs_human_review 0->1 transition only.",
+      "verify": "Seed a lead, send an inbound message containing a URL (src/core/pipeline.py:98-99 sets needs_human_review), then `curl -s -H 'Authorization: Bearer <token>' localhost:5057/api/leads/L-b5 | python3 -c \"import json,sys; print(json.load(sys.stdin)['needs_human_review'])\"` must print True (today the key is absent). With T2B_OPERATOR_NUMBER set to a test number, the outbound_messages table must gain one row addressed to it: `sqlite3 user_state.db \"select user_number,body,status from outbound_messages order by id desc limit 1\"`."
+    },
+    {
+      "id": "B5-X8",
+      "finding": "B5-F12",
+      "file": "worker.py, src/core/sequences.py, src/core/pipeline.py",
+      "lines": "worker.py:16-19,66,72-77; src/core/sequences.py:18-45; src/core/pipeline.py:245-249",
+      "change": "Rewrite the first automated SMS and put opt-out on every marketing step. (1) worker.py:66 replace the ack with an identified, non-questioning receipt: ack_text = f\"Hi, this is the T2B Engine assistant for {business_name}. We got your roofing request and an estimator is picking it up now. Reply STOP to opt out.\" \u2014 pull business_name from the tenant/contractor record, falling back to 'T2B Engine'. (2) Delete the duplicated question: in src/core/pipeline.py:245-249 only set follow_up when the ack did not already ask it \u2014 pass a flag (e.g. lead_state['ack_asked_sqft']) or simply drop the sqft branch for first-turn messages and let the ack own the question. (3) Empty src/core/sequences.py:18-37 S1-S4 copy of its no-opt-out variants: append ' Reply STOP to cancel.' to each of S1, S2, S3, S4 and to d45 (src/core/sequences.py:43-45), or better, build every step body as step_info['content'] + marketing_disclosure() using ai_conversation.marketing_disclosure() (ai_conversation.py:230-235) so the disclosure is enforced in one place at dispatch time in execute_sequence_step (sequences.py:178).",
+      "risk": "Two messages arriving back-to-back is inherent to the Layer 2 ack + Layer 3 pipeline design; if the product must send only one, gate the Layer 2 thread on the pipeline living longer than ~2s. Adding 'Reply STOP' to S1-S4 shortens the 160-char SMS segment; check segment count before shipping.",
+      "verify": "Send a natural first message and read the two outbound rows in sqlite: both the ack and the reply must contain the business name in the first, and only one of them may ask the sq-ft question. Then `python -c \"from src.core.sequences import SEQUENCE_STEPS as S; print([k for k,v in S.items() if 'STOP' not in v['content'].upper()])\"` must print [] (today it prints ['S0','S1','S2','S3','S4','d45'])."
+    },
+    {
+      "id": "B5-X9",
+      "finding": "B5-F13",
+      "file": "start_outreach.py",
+      "lines": "10-12,29-34",
+      "change": "Rewrite the cold first-touch template and give it a real sender identity, then decide the allow-list deliberately. Replace lines 29-34 with a message built from a single helper: SENDER_BRAND = 'T2B Roofing' (the trade name registered with TCR); msg = (f\"{first}, {SENDER_BRAND} here. We help {city} homeowners get roof estimates fast and we have capacity for {trade} work this week. \" \"Worth a 30-second look at the 3 jobs we can send you? Reply YES and I will set it up, or STOP to opt out.\") with `first = lead.get('first_name') or 'Hi'` and `city = lead.get('city') or lead.get('state') or 'your area'`. The full rewrite is in the top-level field worst_message_template_rewrite. Keep ALLOWED_TEST_NUMBERS as the default but rename it OUTREACH_ALLOWLIST and read it from the environment (T2B_OUTREACH_ALLOWLIST) with an explicit opt-out, so production requires a conscious decision and the current silent skip-everything behaviour cannot be mistaken for a working campaign.",
+      "risk": "This changes a message sent to real phones. Do not lift the allow-list without (a) an A2P 10DLC-registered sender with the brand name used above, (b) documented prior express written consent per contact (start_outreach.py:8-9 already warns that cold outreach violates Twilio/Telegram ToS), and (c) legal review. The copy change alone is safe; the allow-list change is not.",
+      "verify": "`python -c \"import start_outreach as s, inspect; print('SENDER_BRAND' in inspect.getsource(s))\"` prints True, and rendering the template for {'first_name':'Dave','company':'Acme Roofing','city':'Miami'} yields a string containing 'T2B Roofing', a reason ('roof estimates fast' / 'capacity'), one binary ask and 'STOP to opt out' \u2014 assert all four substrings in a test added to tests/test_channels.py. Today the rendered string contains neither a brand name nor a reason."
+    },
+    {
+      "id": "B5-X10",
+      "finding": "B5-F14",
+      "file": "api/metrics.py, app.py, ai_conversation.py",
+      "lines": "api/metrics.py:128,204-223; app.py:214-217; ai_conversation.py:201-211",
+      "change": "(1) Record booking intent so time-to-appointment becomes measurable. In app.py:214-217, when intent == 'schedule', after generating calendly_url call the existing event recorder: `from state_store import record_event; record_event('booking_link_sent', props={'lead': user_number, 'channel': channel})` (the same helper used at ai_conversation.py:330). (2) api/metrics.py: add `m13_booking_links_sent` = COUNT of that event in 30 days and `m14_time_to_booking_p50_minutes` = median minutes between lead.created_at and the first booking event for that lead, and add them to the response dict at 204-224. (3) Fix the duplicate at line 128: compute m7_speed_p50 as a real measurement (median of (first outbound created_at - inbound created_at) per lead from outbound_messages) instead of assigning m3_p50. (4) Disclosure: append a one-line automated-assistant disclosure to the first outbound message (worker.py:66, see B5-X8) and to the system prompt at ai_conversation.py:201-211 \u2014 e.g. 'You are an automated assistant; never claim to be human', so the bot cannot claim to be a person and the 'supervisor' handoff (B5-X7) is delivered by a real human.",
+      "risk": "record_event writes to the events table which scripts/t2b_purge.sh:22-29 rolls up after 548 days \u2014 acceptable. A Calendly-side webhook is still needed to know a booking actually happened; m13 measures link-sent, and must be labelled that way in the UI to avoid repeating the fabrication problem.",
+      "verify": "Drive the schedule path (`POST /webhooks/twilio-sms` with ALLOW_MOCK_WEBHOOKS=1 and a body containing 'schedule'), then `curl -s -H 'Authorization: Bearer <token>' localhost:5057/api/metrics | python3 -c \"import json,sys; m=json.load(sys.stdin); print(m['m13_booking_links_sent'], m['m14_time_to_booking_p50_minutes'])\"` must print a count >= 1 and a number (today both keys are absent, KeyError)."
+    },
+    {
+      "id": "B5-X11",
+      "finding": "B5-F8",
+      "file": "frontend/assets/js/auth_index.js",
+      "lines": "auth_index.js:73,88-104,130-137,185-192",
+      "change": "Either perform the OTP or remove it. To perform it: after a successful /api/auth/login|register, call `await api('/api/auth/request-otp',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({target:email,channel:'sms'})})` before swapping to view-otp, and replace the six-digit auto-advance in auth_index.js:130-137 so that on the final digit it calls `const v = await api('/api/auth/verify-otp',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':getCsrfToken()},body:JSON.stringify({target:email,code:code})})` and only calls showSuccess() when `v && v.success`, otherwise showError(v.error). Simplest correct alternative, given login already sets the t2b_session cookie (api/auth.py:178-188): delete view-otp entirely and redirect on success. Do not leave the current path where any six digits pass.",
+      "risk": "request_otp is rate-limited to 3/300s per target and 10/day per IP (api/auth.py:211-222) \u2014 a retry loop in the UI will lock users out. verify-otp auto-provisions a contractor account for unknown targets (api/auth.py:265-305), so do not call it with a target the user did not just authenticate as.",
+      "verify": "With the real flow: log in and observe a network call to /api/auth/request-otp, then submit a wrong code \u2014 the UI must show 'Invalid or expired code' and must NOT navigate. `grep -c \"verify-otp\" frontend/assets/js/auth_index.js` must be >= 1 (today 0). Acceptance: a wrong password leaves the browser on /auth/index.html."
+    },
+    {
+      "id": "B5-X12",
+      "finding": "B5-F9",
+      "file": "api/metrics.py, frontend/assets/js/app_index.js",
+      "lines": "api/metrics.py:204-223; app_index.js:53-58,67-79; scripts/t2b_metrics_alert.sh:71-73",
+      "change": "Surface failures. (1) api/metrics.py: add `\"failed_turns_30d\": conn.execute(\"SELECT COUNT(*) FROM outbound_messages WHERE status='failed' AND created_at >= datetime('now','-30 days')\").fetchone()[0] or 0` to the response, plus `\"pending_turns\": conn.execute(\"SELECT COUNT(*) FROM outbound_messages WHERE status IN ('pending','processing')\").fetchone()[0] or 0`. (2) app_index.js: add a status strip above the metric cards reading '{failed_turns_30d} failed / {pending_turns} queued' and turn it red when failed_turns_30d > 0. (3) scripts/t2b_metrics_alert.sh: implement the three commented checks at lines 71-73 \u2014 A4 = failed_turns_30d / (failed+pending+30d sent) > 0.05 -> WARNING, A5 = contractor credit_balance == 0 with >3 unlock attempts -> WARNING, A6 = leads in last 24h < 30% of the 30-day daily average -> WARNING.",
+      "risk": "outbound_messages can be large; the COUNT with a created_at filter is index-assisted only if an index exists \u2014 add `CREATE INDEX IF NOT EXISTS idx_outbound_created ON outbound_messages(created_at)` in state_store._ensure_outbound_table if the count is slow.",
+      "verify": "Force a failure (point T2B_BASE_URL at a dead host, send an inbound turn), then `curl -s -H 'Authorization: Bearer <token>' localhost:5057/api/metrics | python3 -c \"import json,sys; print(json.load(sys.stdin)['failed_turns_30d'])\"` must print >= 1 and the browser strip must render red. Today the key does not exist and the dashboard shows nothing."
+    }
+  ],
+  "verification_plan": "Reviewer check for the operator track (run from /home/roni/Roni_workspace/t2b/roofing-lead-bot): 1) Static UI: `git -C /home/roni/Roni_workspace/t2b ls-files | grep frontend/` must list frontend/app/index.html, frontend/assets/js/app_index.js, frontend/assets/api.js, frontend/consumer.html, frontend/sms_optin.html \u2014 confirming the UI is real and outside roofing-lead-bot (my first `git ls-files` from inside roofing-lead-bot missed it; the git root is /home/roni/Roni_workspace/t2b). 2) Frontend tests: `.venv/bin/python -m pytest tests/test_frontend_contract.py tests/test_static_serving.py -q` -> 13 passed (measured). These pass because FRONTEND_DIR resolves to ../frontend. 3) Field contract, the key measurement: start the app on a throwaway DB with a fixed secret so tokens cross processes \u2014 `ENVIRONMENT=development SESSION_SECRET=b5_fixed_secret_for_verification_1234567890 CSRF_SECRET=b5_fixed_csrf_secret_1234567890 T2B_DB_PATH=/tmp/b5.db .venv/bin/python -c \"from app import app; app.run(host='127.0.0.1',port=5057)\"`. Mint a token with the same three env vars and `from security.sessions import create_session_token` (insert a contractor_account row first, as scripts/smoke.sh:139-147 does). Then `curl -s -H \"Authorization: Bearer $TOKEN\" localhost:5057/api/leads` and diff the returned keys against the fields app_index.js:123-176 reads: 15 keys returned, 7 dashboard fields absent. 4) Fabrication measurement: on that empty DB `curl -s -H \"Authorization: Bearer $TOKEN\" localhost:5057/api/metrics` -> m3_reply_p50=850.0, m4_deliver_rate=98.5, m9_llm_cost_per_lead=0.015, m10_cost_per_unlock=1.25, and funnel First reply=1/100.0, Buy intent=1/100.0. No token -> 401 (measured). 5) Dead-action check: `grep -n addEventListener frontend/assets/js/app_index.js` returns only the tab handlers and the DOMContentLoaded registration \u2014 no unlock, filter, search or detail handler. 6) Prospect-form check: `grep -n \"fetch\\|/api/\" frontend/assets/js/consumer.js` returns nothing; `grep -c '<script' frontend/sms_optin.html` returns 0. 7) Copy check: print the four message sources side by side \u2014 worker.py:66, src/core/sequences.py:22-45, start_outreach.py:29-34, src/core/pipeline.py:245-249 \u2014 and confirm which lack a STOP line and/or a business name. 8) Post-fix acceptance is each fix's own `verify` field; every one names the command and the number/key that must change.",
+  "external_research": [
+    {
+      "what": "TCPA / A2P 10DLC disclosure and opt-out requirements (CTIA + TCR campaign rules, 2025 FCC opt-out order)",
+      "url": "https://mytcrplus.com/sms-frequency-statement-what-it-is-where-it-goes-and-how-to-word-it-for-tcr-compliance/",
+      "why": "Defines exactly what B5-F12 and B5-F13 are missing: sender/brand identity in the first message of every thread, a frequency disclosure at opt-in, and 'Reply STOP to cancel' present at least monthly on recurring campaigns. Also the source for the one-confirmation-message rule after opt-out.",
+      "license": "n/a (vendor documentation)",
+      "verdict": "adapt \u2014 use its wording rules to fix src/core/sequences.py:22-45 and the sms_optin.html disclosure block; do not copy its marketing claims."
+    },
+    {
+      "what": "A2P 10DLC compliance and best practices (Ytel)",
+      "url": "https://support.ytel.com/hc/en-us/articles/34154832298139-A2P-10DLC-SMS-Compliance-and-Best-Practices",
+      "why": "Carrier-side view of why an unidentified sender and a non-STOP follow-up get filtered; corroborates that every message must identify the sender until the recipient replies, which is precisely what worker.py:66 and start_outreach.py:29-34 violate.",
+      "license": "n/a",
+      "verdict": "adapt"
+    },
+    {
+      "what": "B2B SMS prospecting framework: cold contact to booked meeting",
+      "url": "https://b2bsmsmail.com/b2b-sms-prospecting-framework/",
+      "why": "Gives the anatomy that the rewritten cold template in B5-X9 follows: identity, one trigger/reason, one binary micro-question, opt-out, under 160 characters.",
+      "license": "n/a",
+      "verdict": "adapt"
+    },
+    {
+      "what": "How to get a reply from the first line (identity + reason + micro-question, 31%+ reply rates)",
+      "url": "https://sdr.sg/blog/how-to-get-a-reply-from-the-first-line-the-exact-psychological-formula-for-31-reply-rates-in",
+      "why": "Evidence that trigger + reason beats 'I noticed' generic openers \u2014 the exact failure mode of start_outreach.py:30.",
+      "license": "n/a",
+      "verdict": "adapt"
+    },
+    {
+      "what": "FTC/deception and state AI-disclosure landscape for commercial chatbots (DLA Piper survey, incl. California BOTS Act and SB 243)",
+      "url": "https://www.dlapiper.com/en-nz/insights/publications/2026/01/ai-disclosure-laws-on-chatbots-are-on-the-rise-key-takeaways-for-companies",
+      "why": "Supports B5-F14's disclosure finding: there is no single federal rule, but non-disclosure of an AI sales agent is actionable under FTC Act Section 5 where the bot's nature is material, and state bot-disclosure laws are spreading. Justifies the one-line automated-assistant disclosure added in B5-X10.",
+      "license": "n/a",
+      "verdict": "adopt (as a requirement to disclose, not as wording)"
+    },
+    {
+      "what": "Speed-to-lead research: JobNimbus Peak Performance 2026 and ServiceTitan 2025 benchmarks",
+      "url": "https://www.jobnimbus.com/blog/speed-to-lead-the-simplest-way-to-win-more-roofing-jobs-without-more-leads",
+      "why": "The product's entire pitch is instant response; these are the roofing benchmarks that make the duplicated/late first touch in B5-F12 a revenue problem, and they justify measuring time-to-appointment (B5-X10) rather than reply p50 alone.",
+      "license": "n/a",
+      "verdict": "adapt"
+    },
+    {
+      "what": "Speed-to-lead statistics, folklore debunked (the '100x' is contact odds, not close rate)",
+      "url": "https://www.expertise.ai/stats/speed-to-lead-statistics",
+      "why": "Keeps the report honest about the benchmark: because the popular stat is misquoted, the dashboard must measure its own median time-to-first-reply and time-to-booking rather than assert an industry multiple.",
+      "license": "n/a",
+      "verdict": "adopt (as a caution on metric claims)"
+    }
+  ],
+  "open_questions": [
+    "No Calendly (or other booking) webhook exists in this repo, so even after B5-X10 there is no way to know an appointment was actually booked rather than a link sent. Settling it needs either a Calendly webhook endpoint or a human 'booked' button in the dashboard; which one is wanted is an owner decision.",
+    "FRONTEND_DIR is resolved as ../frontend from the repo (app.py:546-554). That works in this checkout but a deploy of roofing-lead-bot alone (Dockerfile at /home/roni/Roni_workspace/t2b/Dockerfile) must ship frontend/ or set T2B_FRONTEND_DIR; I could not verify the deployed container's layout, so I do not know whether production serves the UI at all.",
+    "I could not run scripts/smoke.sh: it needs a live server plus a hand-forged admin token, and it also asserts GET /api/config, which does exist (api/billing.py:13) contrary to a grep-only reading \u2014 my first observation that /api/config was missing was wrong and is corrected here. Smoke's page list (login/register/portal/chat/terms) is satisfied by symlinks in frontend/ (login.html->auth/index.html, portal.html->app/index.html, chat.html->consumer.html), so smoke and the frontend contract agree after all; my earlier 'two contradictory contracts' reading was wrong.",
+    "Whether the mock-data fallback in assets/api.js was an intentional demo affordance (frontend/README.md documents '?mock=1') or an accident of implementation is undetermined; the fix keeps explicit mock mode and removes only the silent failure-path substitution. If the owner wants demo data on error, say so and the banner text becomes the contract.",
+    "How much of the prospect side is meant to be live: consumer.html presents a form and a fake chat transcript, and README describes a 'consumer live chat widget simulation'. If the simulator is intentional for launch, the fabricated 'Sent... within 5 minutes' and 'AI reply dispatched in 3.8s' strings still must go \u2014 a demo may simulate, but it must not assert a message was sent.",
+    "The operator's real notification destination (Telegram chat id, SMS number, email) is not in the repo; supervisor_handoff.py:154-186 takes operator_number as a parameter and nothing supplies one. Settle it by adding T2B_OPERATOR_NUMBER to config and .env, which is what B5-X7 assumes."
+  ],
+  "worst_message_template_rewrite": {
+    "chosen": "start_outreach.py:29-34 \u2014 the cold first-touch SMS. It is the worst because it is the brand's literal first contact, it is addressed to a roofing company telling it that it needs roofing help, it names no sender, it has an empty-string hole for any lead without first_name/company, and it leads with a link. The worker.py:66 ack is a close second and its replacement is in B5-X8.",
+    "before_exact": "msg = (\n    f\"Hi {lead.get('first_name', '')}, I noticed {lead.get('company', '')} might need roofing help. \"\n    f\"Chat with our AI estimator directly: {invite_url} (Reply STOP to opt-out)\"\n)\nsid = send_sms_message(phone, msg)",
+    "why_bad": [
+      "Wrong problem: verticals/roofing.py:14-18 only accepts companies whose name contains roof/roofing/gutter/shingle, so the recipient IS the roofer; 'might need roofing help' reads as an insult or a mistake.",
+      "No sender identity: CTIA/TCR require every first message in a thread to identify the party that obtained consent and the registered brand name. 'our AI estimator' is not an identity.",
+      "No reason for contact: 'I noticed' is followed by nothing observable. It is the generic-opener pattern that produces 3-5% replies versus 20-30% for a trigger-based opener.",
+      "Empty-string hole: no fallback for missing first_name/company produces 'Hi , I noticed  might need roofing help.'",
+      "Link with no context and a ToS risk: a Telegram invite in a first cold SMS to a business number, which start_outreach.py:8-9 itself warns violates Twilio/Telegram terms without opt-in.",
+      "Opt-out before any value: '(Reply STOP to opt-out)' was fine, but it was the only compliant element in the message."
+    ],
+    "after_full": "SENDER_BRAND = \"T2B Roofing\"   # must equal the TCR-registered brand name\nTRADE = \"roof replacement and storm repair\"\n\nfirst = lead.get('first_name') or 'there'\ncity  = lead.get('city') or lead.get('state') or 'your area'\nmsg = (\n    f\"Hi {first}, it's {SENDER_BRAND} - we send {TRADE} jobs to {city} roofers when we have \"\n    f\"more homeowner requests than our own crew can cover. This week we have 3 waiting.\"\n    f\" Want me to send the details? Reply YES and I'll text them over. Reply STOP to opt out.\"\n)",
+    "why_better": [
+      "The recipient is treated as the professional they are: we are bringing them work, not tutoring them.",
+      "Sender identified by registered brand name in the first clause.",
+      "A concrete, verifiable-sounding reason for contact (capacity and a number of jobs) replaces 'I noticed'.",
+      "One binary ask ('Reply YES') instead of a link that demands a decision before any context; the link, if any, goes in the reply to YES, not in the cold first touch.",
+      "STOP present, non-negotiable, and the message stays under ~2 SMS segments (~290 characters) to bound cost and avoid the long-copy filter.",
+      "No empty-string hole: first_name and city both fall back."
+    ],
+    "compliance_notes": [
+      "Prior express written consent is required before sending this at all; start_outreach.py must keep a gate (see B5-X9) and this copy does not make an unsolicited text legal.",
+      "Use the exact brand name registered in the A2P 10DLC campaign; a mismatch is an automatic Sender Identity rejection.",
+      "If the campaign is recurring, STOP must also appear in-sequence at least monthly \u2014 that is B5-X8's job on src/core/sequences.py:22-45.",
+      "Send only within the quiet-hours window the code already implements (src/channels/sms.py:34-62: Mon-Sat 09:00-20:00, Sun 12:00-21:00)."
+    ]
+  }
+}

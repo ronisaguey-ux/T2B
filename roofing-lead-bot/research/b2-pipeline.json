@@ -1,0 +1,342 @@
+{
+  "track": "T2B-B2",
+  "agent": "pipeline-b2",
+  "summary": "The lead pipeline is not a pipeline: sourcing, enrichment, AI filtering, sequencing and human handoff exist as isolated modules with no production caller, so the only wired path is the inbound-conversation worker plus manual CSV import. That worker never creates a lead row (the only production INSERT INTO lead is in main.py seed/import-csv), so every organic prospect who texts in updates zero rows and stays invisible to the contractor even though the bot replies and stores a score. On top of that the AI filter silently drops any lead on a per-lead exception with no retry, no dead-letter and no rejection reason, and is pinned to openai/gpt-4o-mini instead of deepseek-flash. Root cause: no orchestrator joins the stages, and each stage treats failure as 'skip this lead' rather than a durable, observable state.",
+  "severity": "blocker",
+  "findings": [
+    {
+      "id": "T2B-B2-F1",
+      "title": "No orchestrator: the pipeline stages are disconnected modules with no production caller",
+      "symptom": "Leads never traverse sourcing -> enrichment -> filter -> conversation -> closing. The bot only answers inbound messages and holds static CSV rows; the end-to-end pipeline the product claims does not exist as executable code.",
+      "root_cause": "Each stage is a standalone module and nothing wires them: lead_sourcing.py has zero importers; ai_filter.py is imported only by verify_tests.py (no production caller of filter_leads); lead_enrichment.enrich_emails is called only from tests; src/core/orchestrator.process_incoming_message has no caller; start_sequence (src/core/sequences.py:51) is called only from tests; trigger_supervisor_handoff (supervisor_handoff.py:154) has no call site.",
+      "evidence": [
+        "grep -rn 'from ai_filter|import ai_filter|filter_leads' --include=*.py . -> only ./verify_tests.py:33",
+        "grep -rn 'from lead_enrichment|enrich_emails' --include=*.py . -> only tests; start_outreach imports only read_csv_with_bom_handling",
+        "grep -rn 'lead_sourcing|deduplicate_leads' --include=*.py . -> only lead_sourcing.py itself",
+        "grep -rn 'start_sequence(' --include=*.py . -> tests only, plus internal call at src/core/sequences.py:137",
+        "grep -rn 'trigger_supervisor_handoff(' --include=*.py . -> only supervisor_handoff.py:154 (definition)",
+        "measured: dry-run /tmp/t2b_pipeline_dryrun.py -> terminal-state 50/50, dedup collapse 3->1 (see verification_plan)"
+      ],
+      "confidence": "high",
+      "impact": "The product's core value chain is non-functional. Leads can only enter via main.py import-csv/seed; no automated journey exists, so the advertised conversion engine is not delivered."
+    },
+    {
+      "id": "T2B-B2-F2",
+      "title": "Inbound conversations never create a lead row - the prospect is invisible to the contractor",
+      "symptom": "A prospect texts the bot, gets replies, and the bot computes a score and extraction - but no new lead appears in the contractor's leads list and the score is written nowhere.",
+      "root_cause": "The only production INSERTs into lead are main.py:95 (seed) and main.py:121 (import-csv). The inbound funnel enqueue_inbound_turn SELECTs from lead (worker.py:60-63) and process_one_turn UPDATEs lead by phone/lead_id (worker.py:127-132); when no row matches the UPDATE affects 0 rows silently and the score/extraction are discarded. Only conversation_turn is inserted.",
+      "evidence": [
+        "grep -rn 'INSERT INTO lead' --include=*.py . -> only main.py:95 and main.py:121, no worker/app path",
+        "worker.py:60-63 SELECT ... FROM lead WHERE json_extract(lead_data,'$.phone')=? OR lead_id=? (read-only)",
+        "worker.py:127-132 UPDATE lead SET quality_score=?, score=?... WHERE json_extract(lead_data,'$.phone')=? OR lead_id=? (no row guaranteed)",
+        "measured: `.venv/bin/python /tmp/t2b_pipeline_dryrun.py --worker` -> `worker wire test: 0/5 lead rows created from inbound turns (expected 5)` while all 5 turns were processed and marked sent"
+      ],
+      "confidence": "high",
+      "impact": "Every organic inbound lead is lost from the CRM and from billing/attribution; the contractor pays for a bot that talks to customers it cannot see."
+    },
+    {
+      "id": "T2B-B2-F3",
+      "title": "AI filter silently drops leads on error - no retry, no dead-letter, no rejection reason",
+      "symptom": "During an OpenRouter outage or rate-limit the whole filtered batch vanishes with only a warning log, and rejected leads leave no record of why.",
+      "root_cause": "filter_leads gathers with return_exceptions=True and on any exception at ai_filter.py:167-172 does 'continue' - the lead is neither kept nor recorded. filter_leads_sync returns [] on any failure (ai_filter.py:188-192). There is no retry/backoff on HTTP 429/5xx (single raise_for_status at ai_filter.py:130-134), no dead-letter, and LeadFilterResult.reason (ai_filter.py:15-18) is never persisted or logged for keep=false leads.",
+      "evidence": [
+        "ai_filter.py:167-172 `if isinstance(result, Exception): logger.warning(...); continue` (lead dropped)",
+        "ai_filter.py:188-192 `except Exception as e: ... return []` (entire batch dropped)",
+        "ai_filter.py:130-134 single `res.raise_for_status()` - no 429/5xx retry",
+        "ai_filter.py:173-174 only kept leads are appended; keep=false reason is discarded"
+      ],
+      "confidence": "high",
+      "impact": "Invisible revenue loss: a provider hiccup silently deletes qualified leads, and no operator can see which leads were rejected or why."
+    },
+    {
+      "id": "T2B-B2-F4",
+      "title": "AI filter is pinned to openai/gpt-4o-mini via OpenRouter, violating the deepseek-flash-only directive",
+      "symptom": "Lead PII (names, domains, phones) is sent to OpenAI through OpenRouter and the filtering stage runs on a non-approved model.",
+      "root_cause": "ai_filter.py:124 hardcodes model 'openai/gpt-4o-mini' and ai_filter.py:39-40 uses KEYS.openrouter (config.py:41,92). It is the only model id outside DeepSeek in wired code; ai_conversation.py:267 correctly defaults to deepseek-flash.",
+      "evidence": [
+        "ai_filter.py:124 `\"model\": \"openai/gpt-4o-mini\"`",
+        "ai_filter.py:39-40 `\"Authorization\": f\"Bearer {KEYS.openrouter}\"`",
+        "config.py:41 openrouter_api_key / config.py:92-94 openrouter property",
+        "ai_conversation.py:267 default deepseek-flash"
+      ],
+      "confidence": "high",
+      "impact": "Owner-directive breach and unapproved third-party data egress; also loses the cost/latency benefits of the pinned flash model."
+    },
+    {
+      "id": "T2B-B2-F5",
+      "title": "Undefined _is_transient_http_error breaks the enrichment HTTP-error branch",
+      "symptom": "Any non-2xx Findymail response raises NameError inside the handler; the real HTTP status is lost and the lead is marked 'error' with no diagnosis.",
+      "root_cause": "lead_enrichment.py:195 calls _is_transient_http_error(e) but the function is defined nowhere in the repo (grep returns only that reference). The NameError is swallowed by the generic except Exception at lead_enrichment.py:201-205, which sets enrichment_status='error' and caches the failure.",
+      "evidence": [
+        "grep -rn '_is_transient_http_error' --include=*.py . -> only ./lead_enrichment.py:195",
+        "lead_enrichment.py:194-205 except requests.exceptions.HTTPError -> if _is_transient_http_error(e) -> then generic handler",
+        "lead_enrichment.py:188/200 writes ('', 'error') into _enrich_cache (24h TTL, line 18)"
+      ],
+      "confidence": "high",
+      "impact": "Transient provider errors are indistinguishable from permanent ones, diagnostics are lost, and the negative result is cached 24h so a recoverable lead stays unenriched for a day."
+    },
+    {
+      "id": "T2B-B2-F6",
+      "title": "Enrichment failure leaves a half-built lead that proceeds silently",
+      "symptom": "A lead advances to conversation with no email and no enrichment_status, indistinguishable from a lead enrichment never touched.",
+      "root_cause": "enrich_emails catches any worker exception and sets enriched[idx] = leads[idx] (lead_enrichment.py:220-222) - the original untouched dict, so no status field is written. The score gate < 45 is hardcoded three times (lead_enrichment.py:97, 153, 257) and is not configurable. Retries only occur for ConnectionError/TimeoutError (error_handler.py:9-12); the decorator re-raises after 3 retries and the caller swallows it.",
+      "evidence": [
+        "lead_enrichment.py:220-222 except Exception -> enriched[idx] = leads[idx] (unmodified lead proceeds)",
+        "lead_enrichment.py:97, 153, 257 hardcoded score < 45 / q_score < 45 gate",
+        "error_handler.py:9-12 DEFAULT_RETRYABLE = (ConnectionError, TimeoutError)"
+      ],
+      "confidence": "high",
+      "impact": "Partial leads are treated as complete downstream; paid retries can be spent with no durable error state, and the quality gate cannot be tuned without a code change."
+    },
+    {
+      "id": "T2B-B2-F7",
+      "title": "Dedup key collapses distinct leads and is batch-local only",
+      "symptom": "All leads missing both company_domain and phone_number collapse to one - the first is kept and the rest are silently discarded with no log; re-importing the same file re-adds every lead (double spend).",
+      "root_cause": "deduplicate_leads keys on (lead.get('company_domain',''), lead.get('phone_number','')) (lead_sourcing.py:55), so leads with neither field all hash to ('',''). There is no dedup against the DB, and main.py import-csv (main.py:118-126) inserts duplicates across runs with no dedup on the inbound path.",
+      "evidence": [
+        "lead_sourcing.py:54-58 key = (company_domain, phone_number); if key not in seen: ...",
+        "main.py:118-126 import-csv inserts csv_lead_{count+1} with no dedup/validation",
+        "only cross-run guard is idx_lead_phone_e164 (state_store.py:978), which applies only when phone_e164 is set"
+      ],
+      "confidence": "high",
+      "impact": "Silent loss of valid leads that lack a domain, plus duplicate outreach and double credit spend on re-import."
+    },
+    {
+      "id": "T2B-B2-F8",
+      "title": "Outbound queue has no dead-letter and no retry cap",
+      "symptom": "A turn that fails to send is marked 'failed' and never retried again, so the customer gets no answer and no operator is alerted; stale 'processing' rows are requeued forever.",
+      "root_cause": "drain_queue only selects status='pending' (worker.py:207-211), so 'failed' rows (worker.py:182-186) are terminal but nothing reads them - no alert, no replay. retry_count is incremented but never used as a cap. Stale 'processing' rows are requeued unconditionally after 300s (worker.py:199-205). The claim is not atomic (UPDATE ... SET status='processing' WHERE id=?, worker.py:106), so two worker processes would double-process the same turn.",
+      "evidence": [
+        "worker.py:207-211 SELECT ... WHERE status='pending' (no 'failed' selection)",
+        "worker.py:182-186 SET status='failed', ... retry_count=retry_count+1 (terminal, unconsumed)",
+        "worker.py:199-205 requeue stale processing with no attempt cap",
+        "worker.py:104-109 non-atomic claim by id"
+      ],
+      "confidence": "high",
+      "impact": "Leads silently receive no reply and no human ever learns; under multi-process deployment the same customer is messaged twice."
+    },
+    {
+      "id": "T2B-B2-F9",
+      "title": "Human escalation/handoff is unreachable dead code",
+      "symptom": "A hot prospect who asks for a human never triggers an operator notification; the supervisor-handoff feature never fires.",
+      "root_cause": "trigger_supervisor_handoff (supervisor_handoff.py:154) has no call site. Its consumer in app.py:240 is gated on handoff_status == 'in_discovery', but the only value ever written is 'pending_operator_review' (supervisor_handoff.py:188); nothing ever sets 'in_discovery'. run_discovery_session always breaks after one turn (supervisor_handoff.py:120) and never persists history/collected to state_store, so the 9 required fields can never be completed.",
+      "evidence": [
+        "grep -rn 'in_discovery' --include=*.py . -> only app.py:240 (read)",
+        "grep -rn 'trigger_supervisor_handoff(' --include=*.py . -> only the definition",
+        "supervisor_handoff.py:120 `break  # Exit loop; resumed on next webhook`",
+        "supervisor_handoff.py:122-127 returns in_progress without saving history to state_store"
+      ],
+      "confidence": "high",
+      "impact": "The AI-to-human warm transfer - a core conversion mechanism - never happens; high-intent leads die waiting for a supervisor who was never notified."
+    },
+    {
+      "id": "T2B-B2-F10",
+      "title": "Follow-up sequences never start, so leads stall after the first reply",
+      "symptom": "The S0-S5/d45 drip (Day 1/2/3/7/14/45 follow-ups) never runs in production; a lead that goes quiet after one exchange is never re-engaged.",
+      "root_cause": "start_sequence (src/core/sequences.py:51) has no production caller (only tests), so no sequence_run row is ever created by the app and scheduler.tick_sequences finds nothing active. The scheduler itself only starts from main.py cmd_serve (main.py:27).",
+      "evidence": [
+        "grep -rn 'start_sequence(' --include=*.py . -> tests only, plus sequences.py:137 internal call",
+        "scheduler.py:23-25 SELECT ... FROM sequence_run WHERE status='active' (empty without start_sequence)",
+        "main.py:26-27 start_worker(); start_scheduler() only in cmd_serve"
+      ],
+      "confidence": "high",
+      "impact": "Most sourced leads never receive a follow-up and go cold; the sequence engine is paid for but idle."
+    },
+    {
+      "id": "T2B-B2-F11",
+      "title": "SMS-to-Telegram deep-link conversion always fails because the lead_token is never persisted",
+      "symptom": "A prospect who receives the outreach SMS and taps the Telegram invite lands on 'invalid or expired' - every offline-to-online conversion is lost.",
+      "root_cause": "start_outreach.initiate_outreach uses lead.get('lead_token') or mint_lead_token() (start_outreach.py:39) but never writes the minted token back to CSV or DB; upgrade_lead_to_telegram resolves via SELECT ... FROM lead WHERE lead_token = ? (state_store.py:668-669). main.py import-csv (main.py:120-125) inserts only lead_id/tenant_id/vertical/lead_data/status, so the lead_token column is never populated.",
+      "evidence": [
+        "start_outreach.py:38-40 lead_token = lead.get('lead_token') or mint_lead_token(); used only in invite_url",
+        "state_store.py:667-674 SELECT lead_id, tenant_id FROM lead WHERE lead_token = ? -> None -> upgrade returns False",
+        "src/channels/telegram.py:101-102 returns {'ok': False,'error':'invalid link'} when upgrade fails",
+        "main.py:120-125 import-csv INSERT omits lead_token"
+      ],
+      "confidence": "high",
+      "impact": "The paid-outreach-to-Telegram funnel converts at 0%; SMS spend yields no onboarded leads."
+    },
+    {
+      "id": "T2B-B2-F12",
+      "title": "'Closing' never closes a roofing lead - no appointment, no handoff, no record",
+      "symptom": "When a prospect says 'book', the bot returns a generic Calendly URL (default https://calendly.com with only a name param) and no appointment or handoff is recorded. Stripe links are contractor-subscription billing, not a roofing sale.",
+      "root_cause": "closing.py contains only create_stripe_payment_link (subscription credits, closing.py:23) and get_calendly_booking_link, which returns f\"{KEYS.calendly_base_url}?{urlencode(params)}\" (closing.py:76-82); the default base is https://calendly.com (config.py:57) with no event-type path, so the link books nothing. On Stripe failure the function returns None and logs (closing.py:71-73) and app.py:201-208 only apologizes. No appointment/handoff row is written anywhere.",
+      "evidence": [
+        "closing.py:76-82 get_calendly_booking_link builds {base}?name=... with no event type",
+        "config.py:57 default calendly_base_url = https://calendly.com",
+        "closing.py:71-73 except Exception ... return None",
+        "app.py:214-217 schedule intent returns the Calendly URL as the reply"
+      ],
+      "confidence": "high",
+      "impact": "Booked-intent leads get a non-functional scheduling link and no human/business handoff exists, so 'closed' leads are not actually closed or routed."
+    },
+    {
+      "id": "T2B-B2-F13",
+      "title": "Lead status values with no exit; conversation outcome is never persisted",
+      "symptom": "A 'disputed' or 'archived' lead can never be returned to active through the UI, and no one can tell why a lead was rejected or how a conversation ended.",
+      "root_cause": "lead.dispute sets status='disputed' (api/leads.py:288) and every subsequent unlock is blocked (api/leads.py:162-164); no code transitions out of 'disputed' or 'archived' (the only status writers are api/leads.py:245/250/288 plus the initial 'new' default at state_store.py:838). Separately, PipelineResult.status ('ok'/'optout'/'declined'/'help'/'suppressed_recycled', src/core/pipeline.py:63-95,280-289) is computed but worker.py:127-132 persists only score/extraction, never status, so conversation outcome and opt-out reason are unobservable.",
+      "evidence": [
+        "api/leads.py:288 UPDATE lead SET status='disputed', is_unlocked=0 (no reverse transition anywhere)",
+        "api/leads.py:162-164 unlock blocked when status=='disputed'",
+        "worker.py:127-132 UPDATE lead SET quality_score, score, score_json, extraction_json, needs_human_review (no status)",
+        "src/core/pipeline.py:280-289 returns status='ok' which is never written to the DB"
+      ],
+      "confidence": "high",
+      "impact": "Operators cannot recover disputed leads without manual SQL, and there is no audit trail for why leads were filtered or how conversations terminated."
+    },
+    {
+      "id": "T2B-B2-F14",
+      "title": "Channel send failures and deferrals are recorded as 'sent' and never retried",
+      "symptom": "When SMS is in quiet hours, the recipient has opted out, or the provider call fails, the outbound row is still marked 'sent' and the customer silently never receives the message.",
+      "root_cause": "process_one_turn calls adapter.send_text and unconditionally sets status='sent' (worker.py:136-143; same in the legacy branch worker.py:162-169). The adapters signal failure by return value, not by raising: sms returns {'status':'refused_optout'} on opt-out, {'status':'deferred_quiet_hours','deferred':True} during quiet hours, {'ok':False,'error':'rate_limited'}, and telegram returns {'ok':False,...}. The worker logs the dict as 'delivered' and marks the row sent.",
+      "evidence": [
+        "worker.py:136-143 `send_res = adapter.send_text(...)` then `UPDATE ... SET status='sent'` with no inspection of send_res",
+        "src/channels/sms.py:91 returns {'status':'refused_optout'} without raising; is_quiet_hours path returns deferred",
+        "measured in /tmp/t2b_pipeline_dryrun.py --worker: log line `Worker delivered reply for turn turn_4b4868... to +13055550005: {'status': 'deferred_quiet_hours', 'deferred': True}` followed by status='sent'"
+      ],
+      "confidence": "high",
+      "impact": "Opt-out and quiet-hours messages are marked delivered, never retried and never alerted; leads are lost with the queue reporting success."
+    }
+  ],
+  "fixes": [
+    {
+      "id": "T2B-B2-X1",
+      "finding": "T2B-B2-F2",
+      "file": "worker.py",
+      "lines": "110-132",
+      "change": "Upsert the lead row before scoring. Add a helper in state_store.py: `def ensure_lead(phone: str, channel: str) -> str:` that normalizes phone to E.164, then runs `INSERT OR IGNORE INTO lead (lead_id, tenant_id, vertical, lead_data, status, created_at, phone_e164) VALUES (?, 'default', 'roofing', ?, 'new', datetime('now'), ?)` using lead_id=phone and lead_data=json.dumps({'phone': phone, 'channel': channel}); return phone. Call `ensure_lead(user_number, channel)` in process_one_turn immediately after loading `user_data` (worker.py:116) and before run_inbound. Then the existing UPDATE at worker.py:127-132 has a guaranteed row.",
+      "risk": "Every inbound number becomes a lead, including wrong numbers/robocalls; mitigate by letting run_inbound's suppressed_recycled/declined path set status, and add a tenant default.",
+      "verify": "`/tmp/t2b_pipeline_dryrun.py --worker` against a fresh temp DB: for a number with no prior row assert `SELECT COUNT(*) FROM lead WHERE phone_e164=?` == 1 and quality_score IS NOT NULL after one drained turn."
+    },
+    {
+      "id": "T2B-B2-X2",
+      "finding": "T2B-B2-F3",
+      "file": "ai_filter.py",
+      "lines": "145-192",
+      "change": "Stop dropping on error. (a) Extract a `_post_filter(client, payload, tries=3)` helper that retries with exponential backoff on httpx.HTTPStatusError with status in (429,500,502,503,504) and re-raises other exceptions. (b) In filter_leads, replace `continue` at line 172 with `failed.append({'lead': lead, 'error': f'{type(result).__name__}: {result}'})`; after the chunk loop `logger.warning('filter DLQ: %d leads failed', len(failed))` and optionally write each to a new `filter_dlq(lead_sig, criteria, reason, ts)` table. (c) Log `result.reason` for keep=false at info level so rejections are auditable. (d) Return a dict `{'kept': kept, 'failed': failed}` from filter_leads and update filter_leads_sync to pass it through (no `return []`).",
+      "risk": "Return-shape change affects filter_leads_sync's (currently zero) production callers - safe; a DLQ adds a table.",
+      "verify": "Stub `_get_filter_client` with a fake that raises for exactly one of 3 leads; assert kept==2, failed==1 and that `pytest tests/ -q` still reports 239 passed."
+    },
+    {
+      "id": "T2B-B2-X3",
+      "finding": "T2B-B2-F4",
+      "file": "ai_filter.py",
+      "lines": "31-44,123-133",
+      "change": "Replace the OpenRouter client/header with the DeepSeek client used by ai_conversation: in `_get_filter_client`, set `headers={'Authorization': f\"Bearer {get_deepseek_key()}\"}` (import get_deepseek_key from ai_conversation) and drop KEYS.openrouter. In `_filter_single_lead`, set `\"model\": os.getenv('T2B_MODEL') or getattr(settings, 't2b_model', 'deepseek-flash')` and post to `f\"{os.getenv('T2B_BASE_URL','https://api.deepseek.com/v1')}/chat/completions\"`.",
+      "risk": "DeepSeek JSON-mode support may differ; extract_json (ai_filter.py:77) already falls back on malformed content.",
+      "verify": "`grep -n 'gpt-4o-mini|openrouter' ai_filter.py` returns nothing; a test stubbing the client asserts the POST model == 'deepseek-flash' and host == api.deepseek.com."
+    },
+    {
+      "id": "T2B-B2-X4",
+      "finding": "T2B-B2-F5",
+      "file": "lead_enrichment.py",
+      "lines": "147-206",
+      "change": "Add above _enrich_single: `def _is_transient_http_error(e: requests.exceptions.HTTPError) -> bool: code = getattr(getattr(e, 'response', None), 'status_code', 0); return code in (408, 425, 429, 500, 502, 503, 504)`. In the HTTPError handler, for non-transient 4xx set email='' and enrichment_status='invalid_request' and `return lead` WITHOUT caching (remove the `_enrich_cache[key]=('','error')` at line 200 for that branch).",
+      "risk": "Tests in tests/test_lead_enrichment.py may assert error caching; update expectations.",
+      "verify": "`pytest tests/test_lead_enrichment.py -q` passes; a unit test asserts _is_transient_http_error(fake429)==True and fake404==False."
+    },
+    {
+      "id": "T2B-B2-X5",
+      "finding": "T2B-B2-F6",
+      "file": "lead_enrichment.py",
+      "lines": "17-18,92-102,209-223",
+      "change": "Add `import os` and `ENRICH_MIN_SCORE = int(os.getenv('T2B_ENRICH_MIN_SCORE', '45'))` near the caches, then replace every literal 45 at lines 97, 153, 257 with ENRICH_MIN_SCORE. In enrich_emails' except at lines 220-222, build `lead = leads[idx]; lead['email']=''; lead['enrichment_status']='thread_error'; enriched[idx]=lead` instead of `enriched[idx]=leads[idx]`.",
+      "risk": "Downstream consumers that treat a missing enrichment_status as 'untouched' now see 'thread_error'; start_outreach does not depend on it.",
+      "verify": "Unit test raising inside a submitted worker asserts the returned lead has enrichment_status=='thread_error'; `grep -c ' 45' lead_enrichment.py` == 0."
+    },
+    {
+      "id": "T2B-B2-X6",
+      "finding": "T2B-B2-F9",
+      "file": "supervisor_handoff.py",
+      "lines": "61-127,154-199",
+      "change": "Make handoff reachable and persistent. In run_discovery_session: load prior state via get_user_state(user_number) at entry (merge history/collected), and before the `break` at line 120 call save_user_state(user_number, {'handoff_status':'in_discovery','handoff_history':history,'handoff_collected_fields':collected}, channel='sms'). Add `operator_number: str = ''` already exists; in trigger_supervisor_handoff set `user_data['handoff_status']='awaiting_operator'` after enqueue. In app.py, when a session starts (e.g. intent==schedule or explicit request) set user_data['handoff_status']='in_discovery' and call `trigger_supervisor_handoff(user_number, collected, operator_number=settings.operator_number)` once all_collected.",
+      "risk": "Adds an operator-notification dependency; without T2B_OPERATOR_NUMBER the operator leg is skipped (already guarded at supervisor_handoff.py:180).",
+      "verify": "Unit test drives run_discovery_session twice with a mocked generate_response returning all_collected=True; assert get_user_state holds handoff_collected_fields and trigger_supervisor_handoff was called (monkeypatch)."
+    },
+    {
+      "id": "T2B-B2-X7",
+      "finding": "T2B-B2-F8",
+      "file": "worker.py",
+      "lines": "97-217",
+      "change": "Dead-letter + atomic claim. (a) Change the claim at worker.py:105-109 to `UPDATE outbound_messages SET status='processing', started_at=?, worker_pid=? WHERE id=? AND status='pending'` and `return False` when `cur.rowcount==0`. (b) In drain_queue, the stale requeue becomes `... SET status = CASE WHEN retry_count >= 3 THEN 'dead' ELSE 'pending' END, started_at=NULL WHERE status='processing' AND started_at < ?`. (c) Add `failed = conn.execute(\"SELECT COUNT(*) FROM outbound_messages WHERE status IN ('failed','dead')\").fetchone()[0]` and expose it in /api/metrics (app.py:593 area); log a warning when failed grows.",
+      "risk": "Cap of 3 could drop a turn that would eventually succeed; acceptable vs infinite requeue.",
+      "verify": "Test with an adapter that always raises: drain 4 times, assert status=='dead', retry_count>=3; assert the metrics endpoint returns an outbound_dead count > 0."
+    },
+    {
+      "id": "T2B-B2-X8",
+      "finding": "T2B-B2-F10",
+      "file": "worker.py",
+      "lines": "111-132",
+      "change": "Start the follow-up sequence after the first successful turn. After the lead UPDATE at worker.py:127-132 add: `from src.core.sequences import start_sequence` and `if pipeline_res.status == 'ok': start_sequence(user_number)` guarded so it runs at most once (`if conn.execute(\"SELECT 1 FROM sequence_run WHERE lead_id=? AND status IN ('active','paused')\", (user_number,)).fetchone() is None`).",
+      "risk": "Enrolling every inbound lead in SMS follow-ups raises TCPA exposure; start_sequence already refuses without consent_at (sequences.py:66-68), so consent must be recorded first.",
+      "verify": "Test enqueues one inbound turn, drains it, asserts a sequence_run row exists with status='active' for that lead_id; a second drain does not create a duplicate run."
+    },
+    {
+      "id": "T2B-B2-X9",
+      "finding": "T2B-B2-F11",
+      "file": "start_outreach.py",
+      "lines": "32-46",
+      "change": "Persist the token before sending: build `lead_token = lead.get('lead_token') or mint_lead_token()` then, for the matching lead row, `from state_store import _get_conn; conn=_get_conn(); with conn: conn.execute(\"UPDATE lead SET lead_token=? WHERE phone_e164=? OR json_extract(lead_data,'$.phone')=?\", (lead_token, phone, phone))`; only send the SMS if rowcount==1 (else log and skip). Also add `lead_token` to the import-csv INSERT in main.py:120-125 (read from the CSV row) so tokens survive import.",
+      "risk": "Requires the lead to exist before outreach; otherwise no SMS is sent (correct - prevents dead links).",
+      "verify": "Integration test: insert a lead with phone + phone_e164, run initiate_outreach with ALLOWED_TEST_NUMBERS containing that phone, then handle_start_payload(chat_id, token) returns ok=True; without the UPDATE it returns invalid link."
+    },
+    {
+      "id": "T2B-B2-X10",
+      "finding": "T2B-B2-F12",
+      "file": "closing.py",
+      "lines": "76-82",
+      "change": "Make scheduling real: require a full Calendly event URL via a new `CALENDLY_EVENT_URL` setting (config.py) and have get_calendly_booking_link embed the lead's email plus `utm_source=t2b`; if the setting is empty raise/log an explicit error instead of emitting `https://calendly.com?name=...`. Separately, add `record_handoff(lead_id, kind, payload)` to state_store and call it when intent==schedule so a booking/handoff row exists for the contractor.",
+      "risk": "Adds a required config value; until set, the schedule path errors loudly rather than sending a dead link (desired).",
+      "verify": "Unit test sets CALENDLY_EVENT_URL='https://calendly.com/t2b/roof-estimate' and asserts the returned URL contains '/t2b/roof-estimate'; a test with the old default asserts it is NOT returned silently."
+    },
+    {
+      "id": "T2B-B2-X11",
+      "finding": "T2B-B2-F13",
+      "file": "api/leads.py",
+      "lines": "228-251",
+      "change": "Give terminal statuses an exit and persist pipeline outcome. Add an 'restore' action to lead_action that sets `status='new'` for disputed/archived leads (tenant-scoped), and in worker.py:127-132 add `status = ?` to the lead UPDATE using `pipeline_res.status` (map 'optout' to optout_at via record_optout if not already done). Write pipeline_res.status only when it is a terminal value ('ok','declined','optout','suppressed_recycled').",
+      "risk": "Restoring a disputed lead after a refund could enable re-dispute abuse; guard by requiring no refund in the last N days or an admin flag.",
+      "verify": "Test: dispute a lead, POST action='restore', assert status=='new' and unlock is allowed again; test that a worker turn writes status='ok' to the lead row."
+    },
+    {
+      "id": "T2B-B2-X12",
+      "finding": "T2B-B2-F14",
+      "file": "worker.py",
+      "lines": "134-143, 162-169",
+      "change": "Inspect the adapter result before marking sent. After `send_res = adapter.send_text(...)`, branch: if `send_res.get('status') == 'refused_optout'` -> `UPDATE outbound_messages SET status='blocked', error_message=? WHERE id=?`; elif `send_res.get('deferred')` -> `UPDATE ... SET status='pending', started_at=NULL, retry_count=retry_count+1 WHERE id=?` (so the next drain retries) and do NOT set sent; elif `send_res.get('ok') is False` -> raise/return False so the existing failed path applies; else mark sent. Apply the same branch in the legacy branch at worker.py:162-169.",
+      "risk": "A deferred message will be retried each drain until quiet hours end; cap retries via X7 to avoid tight looping.",
+      "verify": "Test with a stubbed adapter returning {'status':'deferred_quiet_hours','deferred':True}: drain once and assert the row remains status='pending' (not 'sent'); with {'status':'refused_optout'} assert status='blocked'."
+    }
+  ],
+  "verification_plan": "Two layers, both runnable without the repo DB. (1) Terminal-state proof (measured this session): `/tmp/t2b_pipeline_dryrun.py` builds 50 synthetic messages (roofing intents, STOP, spam, HELP, URLs), calls src.core.pipeline.run_inbound with a mocked LLM and asserts every result reaches a terminal status {ok,optout,help,declined,suppressed_recycled} with a non-empty reply. Measured result: `terminal-state: 50/50`, `reply-present: 50/50`, and `dedup collapse: 3 leads with no domain/phone -> 1 unique (expected 3, bug gives 1)` reproducing T2B-B2-F7. (2) Wire-level proof of the silent loss (measured this session): `/tmp/t2b_pipeline_dryrun.py --worker` points T2B_DB_PATH at a temp DB, migrates it, stubs the LLM, injects 5 synthetic inbound turns via worker.enqueue_inbound_turn and drains with worker.drain_queue. Measured: `worker wire test: 0/5 lead rows created from inbound turns (expected 5)` while all 5 turns were processed and marked sent - the direct reproduction of T2B-B2-F2, and the log shows a quiet-hours deferral being recorded as sent (T2B-B2-F14). After fixes X1/X7/X12 this assertion must read `5/5` and deferred rows must stay pending. Baseline suite: `.venv/bin/python -m pytest tests/ -q` from the repo root = 239 passed, 0 failed in 13.83s (measured this session); the reviewer confirms the count does not drop and the two dry-run assertions flip.",
+  "external_research": [
+    {
+      "what": "SQLite outbox / transactional inbox pattern (dead-letter + retry cap)",
+      "url": "https://www.cockroachlabs.com/blog/transactional-outbox-pattern/",
+      "why": "The outbound_messages queue has no dead-letter and no retry cap (T2B-B2-F8); this pattern documents the minimal claim/retry/DLQ schema the fix needs.",
+      "license": "public documentation / blog",
+      "verdict": "adapt - implement the claim-UPDATE + capped retry + dead state; do not add a broker."
+    },
+    {
+      "what": "Tenacity (retry library for Python)",
+      "url": "https://github.com/jd/tenacity",
+      "why": "ai_filter has no retry on 429/5xx and lead_enrichment reimplements retry by hand with a buggy branch; tenacity would give a tested exponential-backoff/retry decorator.",
+      "license": "Apache-2.0",
+      "verdict": "adapt - the repo already has error_handler.retry_with_backoff, so extend that rather than adding a dependency."
+    },
+    {
+      "what": "calendly.com URL structure for scheduling links",
+      "url": "https://help.calendly.com/hc/en-us/articles/223195488-Sharing-your-scheduling-page",
+      "why": "get_calendly_booking_link emits `{base}?name=` with base https://calendly.com, which is not a scheduling page; the fix needs a concrete event-type path format.",
+      "license": "third-party service docs",
+      "verdict": "adapt - require a full event URL config value (CALENDLY_EVENT_URL)."
+    }
+  ],
+  "open_questions": [
+    "Is any of sourcing/enrichment/filtering driven by an out-of-repo runner (cron, systemd unit, n8n, or a shell script) rather than an in-repo caller? No in-repo caller exists for lead_sourcing, ai_filter.filter_leads, lead_enrichment.enrich_emails, src.core.orchestrator, start_sequence, or trigger_supervisor_handoff; a deployment manifest would settle whether these are dead or externally invoked.",
+    "How are lead rows meant to be created for organic inbound prospects? The only INSERTs are seed/import-csv; a written funnel spec or the intended `ensure_lead` location would settle the fix shape for T2B-B2-F2.",
+    "What is the intended model policy for the filtering door - is `deepseek-flash` expected there, or is an OpenRouter classifier deliberately allowed? ai_filter.py:124 is the only non-DeepSeek model in wired code.",
+    "Was `_is_transient_http_error` deleted in an earlier refactor? git log/blame on lead_enrichment.py:195 would confirm whether the enrichment HTTP-error branch ever worked.",
+    "Are `status='disputed'`/`'archived'` meant to be reversible in the product? The API has no restore action today; product intent is needed before adding one."
+  ]
+}

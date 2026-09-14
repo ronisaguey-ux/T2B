@@ -1,0 +1,371 @@
+{
+  "track": "T2B-B1",
+  "agent": "economics-b1",
+  "summary": "The pricing table is internally consistent but the money side is unmeasured, and in two places unbounded. 1 credit = 1 lead unlock; the real gate is contractor_account.credit_balance at api/leads.py:174-186, not the advertised monthly_limit. The variable cost of a 5-turn lead is only ~$0.166 (SMS-dominated), so per-lead gross margin looks ~90% on paper. But (1) the only aggregate spend guard, TenantBudgetManager, has zero callers - free_tier.py:122-159 - so every inbound SMS/Telegram message spends 2 LLM calls plus 2 outbound SMS with no cap; one phone number can drive ~$2,871/day of unmetered cost through the public webhook at 1 msg/sec (app.py:47-48). (2) Dispute refunds (api/leads.py:254-319) auto-approve and refund the credit after the unmasked contact has already been returned, so a 3-credit trial reads unlimited leads for $0. (3) Every economics number the dashboard shows is a hardcoded fallback because turn_metrics is never written (api/metrics.py:136,145,149) and SMS is costed at the retired $0.0079/segment (api/metrics.py:131). Starter at $5/mo is below the ~$11.15/mo fixed Twilio cost of serving one tenant, and $1.20-$1.67/lead is ~1% of the $188-$228 average US roofing CPL. Headline fix: enforce the existing budget manager at the webhook entry and write real per-turn cost into turn_metrics so margin is observable.",
+  "severity": "blocker",
+  "findings": [
+    {
+      "id": "T2B-B1-F1",
+      "title": "No spend cap on the inbound conversation path - the only budget guard is dead code",
+      "symptom": "Any SMS/Telegram message to the business number triggers 2 LLM calls and 2 outbound SMS. Nothing stops a number doing this 86,400 times a day; the daily token/SMS caps shown in the UI are never applied. A trial user, or anyone who knows the number, consumes paid resources with no credit, token or spend gate.",
+      "root_cause": "TenantBudgetManager.check_and_consume_llm_tokens (free_tier.py:122) and check_and_consume_channel_budget (free_tier.py:141) have zero callers - grep 'check_and_consume' returns only their own definitions. api/usage.py:48-53 only REPORTS the caps. The live path app.py:352-353 / app.py:419-420 -> worker.enqueue_inbound_turn (worker.py:22) -> worker.process_one_turn (worker.py:97) -> pipeline.run_inbound (src/core/pipeline.py:50) calls generate_response_sync twice (src/core/pipeline.py:129 classify, src/core/pipeline.py:188 extract; a third at worker.py:156 when the pipeline raises) and sends two SMS (worker.py:83 ACK, worker.py:136 reply). None of those points checks tenant, credit balance or budget. The only limit is a per-user token bucket of 10 burst / 1 per second (app.py:47-48).",
+      "evidence": [
+        "free_tier.py:122-159 - check_and_consume_llm_tokens / check_and_consume_channel_budget defined; grep 'check_and_consume' -> only free_tier.py:122,141 (no call site)",
+        "api/usage.py:48-53 - /api/usage reports llm_tokens_cap=50000, sms_sends_cap=100, telegram_sends_cap=500 read from the same class, implying enforcement that does not exist",
+        "src/core/pipeline.py:129 and src/core/pipeline.py:188 - generate_response_sync called twice per eligible inbound turn",
+        "worker.py:83 and worker.py:136 - two outbound sends per turn (ACK + reply)",
+        "app.py:47-48 - MAX_BURST=10, REFILL_RATE=1.0 -> sustained 86,400 msgs/day per number",
+        "cost model measured: $0.0332/turn (see T1-F3) -> 86,400 x $0.0332 = $2,871/day per phone number"
+      ],
+      "confidence": "high",
+      "impact": "Unbounded, unmetered COGS. One abusive or simply chatty phone number can create ~$2,871/day of Twilio + LLM spend; 100 numbers ~$287k/day. This is the largest money risk in the product: not a retry loop, a missing gate."
+    },
+    {
+      "id": "T2B-B1-F2",
+      "title": "Unlimited free leads: dispute refund auto-approves with no cap, and the unmasked contact is already delivered",
+      "symptom": "A contractor with 3 trial credits can read the full unmasked phone/email of an unlimited number of leads while the credit balance never drops. Net revenue for those leads is $0.",
+      "root_cause": "api/leads.py:139-220 returns the full unmasked payload (format_lead_payload(updated_row, True) at api/leads.py:216-220) and debits 1 credit. api/leads.py:254-319 then accepts POST /leads/<id>/dispute for any of the 5 valid reasons, refunds exactly 1 credit (api/leads.py:291-295) and revokes the unlock (api/leads.py:288). pricing.calculate_dispute_refund (pricing.py:122-135) returns approved=True with refund_credits=1 for every valid reason: no evidence requirement, no per-tenant dispute counter, no monthly cap, no review. The same lead cannot be re-unlocked (api/leads.py:162 rejects status='disputed'), but the contact detail has already been returned, so unlock -> read -> dispute -> next lead is free forever.",
+      "evidence": [
+        "pricing.py:131-135 - calculate_dispute_refund returns {'approved': True, 'refund_credits': 1} for any valid reason",
+        "api/leads.py:291-295 - credit_balance = credit_balance + 1 on dispute whenever is_unlocked",
+        "api/leads.py:50-67 and 216-220 - unlock response contains the full unmasked phone/email via format_lead_payload(..., True)",
+        "api/leads.py:288 - UPDATE lead SET status='disputed', is_unlocked=0 (revokes, but data was already delivered)",
+        "grep for a dispute cap/counter: none; api/metrics.py:168-174 only reports m12_dispute_rate"
+      ],
+      "confidence": "high",
+      "impact": "Direct revenue leak: unlimited leads delivered, $0 collected. It also destroys the quality signal - genuine bad-lead claims are indistinguishable from farming."
+    },
+    {
+      "id": "T2B-B1-F3",
+      "title": "Every economics metric on the dashboard is a hardcoded default; real cost is never written",
+      "symptom": "The operator sees 'LLM cost per lead: $0.015' and 'cost per unlock: $1.25' regardless of usage, and SMS cost is understated. No authoritative cost-per-lead number exists - which is why nobody has checked.",
+      "root_cause": "api/metrics.py:136 reads SUM(cost) FROM turn_metrics, but no code ever INSERTs into turn_metrics: grep 'turn_metrics' finds only the CREATE TABLEs (state_store.py:1047, migrate_state.py:260) and the SELECTs in metrics.py. The sum is always empty, so M9 silently falls back to the literal 0.015 (api/metrics.py:145) and M10 cost/unlock to the literal 1.25 (api/metrics.py:149). M8 costs SMS at the retired $0.0079/segment (api/metrics.py:130-131) versus Twilio's current $0.0083 base plus ~$0.004 carrier fee, and counts outbound only, ignoring the inbound leg. The single real cost write is events.llm_intent (ai_conversation.py:330) with cost_cents = round(total_tokens * 0.0002, 3) (ai_conversation.py:327): the unit is ambiguous (if cents, $2.00/1M tokens is ~7-14x the real $0.14-0.28/1M rate; if dollars, $200/1M), and nothing aggregates it.",
+      "evidence": [
+        "api/metrics.py:136-145 - SUM(cost) FROM turn_metrics ... or 0.0 ; m9_llm_cost = ... if cur_leads else 0.015",
+        "api/metrics.py:147-149 - tot_cost = m8_sms_cost + (cur_leads * m9_llm_cost); m10_cost_per_unlock = ... else 1.25",
+        "api/metrics.py:130-131 - '# M8: SMS cost estimate ($0.0079 per segment)'",
+        "grep 'turn_metrics' -> state_store.py:1047 (CREATE), migrate_state.py:260 (CREATE), api/metrics.py:63-139 (SELECT). No INSERT anywhere.",
+        "ai_conversation.py:326-330 - total_tokens from usage; cost_cents = round(total_tokens * 0.0002, 3); record_event('llm_intent', props={'cost_cents': cost_cents})"
+      ],
+      "confidence": "high",
+      "impact": "Margin is unobservable and every plan/pricing decision is made against fabricated constants. The three metrics that would surface a money problem (LLM $0.015/lead, 98.5% delivery, $1.25/unlock) all look healthy by construction."
+    },
+    {
+      "id": "T2B-B1-F4",
+      "title": "Starter tier and the trial are priced below the fixed per-tenant cost of delivery",
+      "symptom": "A Starter subscriber pays $5/mo while the Twilio fixed cost of the A2P 10DLC campaign plus long-code number that makes the product work is ~$11.15/mo, before any message or token. A trial account generates 3 free leads for $0.",
+      "root_cause": "pricing.py:48-56 sets starter to monthly_price_cents=500 (3 credits); pricing.py:38-47 sets the trial to 0 cents, 3 credits, card_required=False. Twilio's 2025-2026 cost for one sending tenant is $1.15/mo per local long code plus a standard 10DLC campaign fee of $1.50-$10/mo (standard use case $10/mo), plus one-time brand registration/vetting ($44-46 + $41.50) and $15 campaign vetting. Those fixed costs do not scale per message, so they are unavoidable per active tenant. Trial registration needs only a non-disposable email and an 8-char password (api/auth.py:54-63); each trial yields 3 free credits (api/auth.py:74-75, free_tier.py:27).",
+      "evidence": [
+        "pricing.py:51 - starter monthly_price_cents=500, credits=3",
+        "pricing.py:41-46 - trial monthly_price_cents=0, credits=3, card_required=False, trial_days=7",
+        "api/auth.py:74-75 - signup inserts credit_balance=3; api/auth.py:88-89 grant_trial",
+        "external: Twilio long code $1.15/mo; standard 10DLC campaign $10/mo; brand vetting $41.50; campaign vetting $15"
+      ],
+      "confidence": "high",
+      "impact": "Every Starter subscriber is contribution-negative before a single message, and every trial is a pure loss that also consumes a paid 10DLC registration. At $5/mo Starter cannot be profitable at any usage level."
+    },
+    {
+      "id": "T2B-B1-F5",
+      "title": "Price is decoupled from lead value by roughly two orders of magnitude",
+      "symptom": "A verified roofing lead sells for $1.20-$1.67. The same lead in the open market is worth $25-$400, with a US average roofing CPL of $188-$228, and one closed roofing job is $8k-$15k.",
+      "root_cause": "The model treats a lead as a ~$1.50 software credit (pricing.py:48-75; rendered at frontend/pricing.html:70,85,97 and frontend/assets/api.js:149-151) while the input is a high-ticket home-services lead. Nothing anywhere anchors price to lead value: closing.create_stripe_payment_link charges plan.monthly_price_cents (closing.py:34) and no code computes expected lead value. Managed lead-gen industry practice is a subscription floor plus per-lead/per-meeting variable pricing, set at 40-70% of the value ceiling and targeting ~70% gross margin on client fees.",
+      "evidence": [
+        "pricing.py:53,62,71 - per_lead_usd = 1.67 / 1.50 / 1.20",
+        "frontend/pricing.html:70 - '3 credits ($1.66 per lead)'",
+        "external: LocaliQ analysis of 3,211 home-service campaigns - roofing average CPL $228.15, highest of any home service",
+        "external: Axis AI Nov 2025 - roofing Google search ads $187.79/lead; exclusive leads $150-$400; shared $15-$90",
+        "external: buyer ceiling = deal value x close rate x acceptable acquisition ratio; $8k-$15k ticket at 25% close makes a lead's expected value four figures"
+      ],
+      "confidence": "high",
+      "impact": "Revenue is roughly 1% of the value transferred. At $1.50/lead a contractor must buy ~1,300 leads/mo to reach $2k of spend, so ARPU is capped by a price the market would accept ~100x higher. This also makes the fixed-cost problem in T1-F4 unfixable without repricing."
+    },
+    {
+      "id": "T2B-B1-F6",
+      "title": "Stripe checkout idempotency key contains a random UUID, so retries create duplicate chargeable sessions",
+      "symptom": "A transient timeout during checkout can produce two distinct Stripe Checkout sessions for the same plan and contractor, each of which completes and each of which triggers a separate webhook credit grant. The customer can be charged twice.",
+      "root_cause": "closing.py:15-18 builds the key from sha256(f\"{plan_id}:{amount}:{contractor_id}:{uuid.uuid4()}\"); the uuid4 makes every invocation unique, so it can never suppress a duplicate. create_stripe_payment_link is also decorated with @retry_with_backoff(max_retries=2, base_delay=1.0) (closing.py:21-22), which retries the whole Session.create call on failure and mints a new key each attempt. Stripe's idempotency contract requires the SAME key for the same logical request within 24h.",
+      "evidence": [
+        "closing.py:15-18 - _make_idempotency_key appends str(uuid.uuid4())",
+        "closing.py:21-22 - @retry_with_backoff(max_retries=2, base_delay=1.0) over create_stripe_payment_link",
+        "closing.py:50,67 - idem_key = idempotency_key or _make_idempotency_key(...); passed as idempotency_key=idem_key"
+      ],
+      "confidence": "high",
+      "impact": "Duplicate charges and duplicate credit grants, plus refund/dispute handling and trust damage. A money-correctness bug with a trivial fix."
+    },
+    {
+      "id": "T2B-B1-F7",
+      "title": "Stripe webhook grants credits without checking payment_status or that the amount paid matches the plan",
+      "symptom": "A checkout.session.completed event credits the contractor from metadata alone. Async payment methods emit this event with payment_status='unpaid'; the handler never looks.",
+      "root_cause": "app.py:488-517 handles checkout.session.completed and invoice.payment_succeeded by reading data_obj['metadata'] for contractor_id/plan_id/credits and calling apply_payment_credit. amount_total is read at app.py:491 and then never used; data_obj['payment_status'] is never read at all. When plan_id is absent, credits falls back to metadata 'credits' or settings.credits_per_payment (app.py:496-500; config.py:59 default 5) and is only clamped to 1..40 (app.py:513). Signature verification itself is solid (app.py:465-475), so this is not remotely forgeable - but value is granted without being conditioned on money received.",
+      "evidence": [
+        "app.py:491 - amount_total = data_obj.get('amount_total', 0) (read, never compared to plan price)",
+        "app.py:496-500 - credits_raw = meta.get('credits', settings.credits_per_payment); credits = int(credits_raw)",
+        "app.py:513 - credits = min(max(credits, 1), 40)",
+        "app.py:517 - apply_payment_credit(contractor_id=..., credits=max(credits, 1), lead_id=lead_id)",
+        "grep 'payment_status' app.py -> no match"
+      ],
+      "confidence": "medium",
+      "impact": "Credits can be granted for sessions that never settled. Bounded to 40 credits per event, but event idempotency (app.py:481) only blocks replay of the same event id, not a sequence of distinct unpaid events."
+    },
+    {
+      "id": "T2B-B1-F8",
+      "title": "Monthly quota (monthly_limit) is advertised but never enforced; monthly_used is never written by the unlock path",
+      "symptom": "Every plan returns a monthly_limit and the UI shows usage, but no request is ever refused for exceeding a monthly lead limit, and /api/subscription always reports monthly_used = 0.",
+      "root_cause": "subscription.monthly_limit is written (subscriptions.py:36-46,162-164) and read (api/billing.py:62-75, api/subscription.py:19, subscriptions.py:248,276) but never compared against monthly_used - a grep for any comparison returns nothing. The only writer of monthly_used is SubscriptionManager.record_credit_spend (subscriptions.py:202), which has no production caller (only tests/test_pricing_model.py:60 and tests/test_concurrency_idempotency_credits.py:187). The real unlock path runs its own SQL and writes only audit_log (api/leads.py:174-205), so monthly_used stays 0 forever. The de facto quota is contractor_account.credit_balance, enforced atomically at api/leads.py:174-186 (HTTP 402 PAYWALL_CREDITS_EXHAUSTED) - and that balance can be topped up outside the plan at any time via the webhook grant (app.py:517).",
+      "evidence": [
+        "api/leads.py:174-186 - the only real gate: UPDATE ... WHERE credit_balance >= ? ; rowcount==0 -> 402",
+        "api/leads.py:201-205 - unlock writes audit_log directly and never touches subscription.monthly_used",
+        "subscriptions.py:185-218 - record_credit_spend is the only writer of monthly_used (line 202); no non-test caller",
+        "api/subscription.py:20 - 'monthly_used': sub.get('monthly_used', 0) -> always 0"
+      ],
+      "confidence": "high",
+      "impact": "The plan limit is decorative and overage behaviour is undefined: a Starter customer can hold unlimited credits (bought through the webhook) and unlock unlimited leads. Billing history and M11 credits are also unreliable because the plan counter never moves."
+    },
+    {
+      "id": "T2B-B1-F9",
+      "title": "Lead-filter stage calls OpenAI gpt-4o-mini with no max_tokens - off the DeepSeek pin and an unbounded completion",
+      "symptom": "A single lead-filter call can generate up to the model's full completion limit, on a model that is not DeepSeek.",
+      "root_cause": "ai_filter.py:123-128 builds the OpenRouter payload with \"model\": \"openai/gpt-4o-mini\" and no max_tokens key, so the provider default (model maximum) applies. Temperature is pinned to 0 (ai_filter.py:127) but length is unbounded. It authenticates with KEYS.openrouter (ai_filter.py:40) rather than the DeepSeek key, and it is the only non-DeepSeek model in the repo. Currently latent: filter_leads has no non-test caller (the enrichment and filter stages are not wired into worker.py).",
+      "evidence": [
+        "ai_filter.py:124 - \"model\": \"openai/gpt-4o-mini\"",
+        "ai_filter.py:123-128 - payload has response_format and temperature but no max_tokens",
+        "ai_filter.py:40 - Authorization: Bearer {KEYS.openrouter}",
+        "grep 'filter_leads' -> definition + filter_leads_sync + tests only; no production call site"
+      ],
+      "confidence": "high",
+      "impact": "Violates the owner's DeepSeek-only pin and is an unbounded per-lead token cost if the stage is ever wired in. Latent today, but it is exactly how a $0.002/lead filter becomes an arbitrary one."
+    },
+    {
+      "id": "T2B-B1-F10",
+      "title": "The LLM router deliberately spends 2-3x calls per turn, and the margin switch defaults to the expensive setting",
+      "symptom": "A conversational turn can bill two LLM calls even when the first succeeds; a high-intent turn bills three.",
+      "root_cause": "src/llm/router.py:93-129 (_race_tiers) launches the fallback tier concurrently with the primary on every call (src/llm/router.py:101-106) and only cancels the loser after the winner returns (src/llm/router.py:111-112). Cancelling an in-flight HTTP request does not un-generate or un-bill tokens the provider already produced, so the losing call is paid for. _route_race defaults to True (src/llm/router.py:36, T2B_ROUTE_RACE != '0'). The arbitration path (src/core/orchestrator.py:47) calls generate_candidates (2 models in parallel, src/llm/router.py:158-161) plus evaluate_and_decide (a third call, src/llm/router.py:196-198): 3 calls per turn. Latent today: process_incoming_message (src/core/orchestrator.py:19) has no caller, so the live path is ai_conversation.py, not this router.",
+      "evidence": [
+        "src/llm/router.py:36 - _route_race = os.getenv('T2B_ROUTE_RACE', '1') != '0'",
+        "src/llm/router.py:101-106 - both primary_task and fallback_task are ensure_future'd before either resolves",
+        "src/llm/router.py:111-112 - fallback_task.cancel() only after the primary has already returned",
+        "src/core/orchestrator.py:47-55 - is_arbitration -> generate_candidates + evaluate_and_decide",
+        "grep 'process_incoming_message' -> definition only, no call site"
+      ],
+      "confidence": "high",
+      "impact": "A 2-3x LLM cost multiplier that is dormant but wired, and documented in comments as the margin-vs-latency switch. Connecting the orchestrator without T2B_ROUTE_RACE=0 silently doubles LLM cost per turn."
+    },
+    {
+      "id": "T2B-B1-F11",
+      "title": "Unbounded requeue of stale processing rows re-runs the full pipeline on every pass",
+      "symptom": "A turn whose processing is interrupted (restart, crash, timeout) is returned to 'pending' every 300s and reprocessed indefinitely, each pass costing 1-3 LLM calls and up to 2 SMS.",
+      "root_cause": "worker.drain_queue (worker.py:190-217) requeues any row stuck in 'processing' longer than 300s (worker.py:197-205) with no predicate on retry_count. retry_count is incremented only on the exception path (worker.py:184) and is never read as a ceiling, so a crash that kills the worker mid-turn (before the handler runs) re-processes the same message forever.",
+      "evidence": [
+        "worker.py:197-205 - UPDATE outbound_messages SET status='pending', started_at=NULL WHERE status='processing' AND started_at < stale_ts",
+        "worker.py:184 - retry_count = retry_count + 1 (written, never used as a limit)",
+        "grep 'retry_count' -> no comparison against a maximum anywhere in worker.py"
+      ],
+      "confidence": "medium",
+      "impact": "A crash loop multiplies cost per lead without bound and can send the same lead repeated replies. This is the closest thing in the codebase to the '10x cost per lead' runaway the brief asked about."
+    },
+    {
+      "id": "T2B-B1-F12",
+      "title": "Deferred and refused sends are recorded as 'sent', so delivery is overstated and quiet-hours replies are dropped",
+      "symptom": "The dashboard reports ~100% delivery and the operator is charged for messages never delivered; a reply deferred by quiet hours is never retried, so the lead simply never gets an answer.",
+      "root_cause": "worker.py:136-143 sets status='sent', sent_at=datetime('now') unconditionally after adapter.send_text, ignoring the return value. SmsAdapter.send_text returns {'status': 'deferred_quiet_hours', 'deferred': True} (src/channels/sms.py:94-96), {'status': 'refused_optout'} (src/channels/sms.py:89-91) or {'status': 'rate_limited'} (src/channels/sms.py:101-103) in the non-send cases, and nothing re-queues a deferred message. api/metrics.py:84,92-96 counts status='sent' rows as delivered for M4.",
+      "evidence": [
+        "worker.py:136-143 - send_res = adapter.send_text(...); then UPDATE ... SET status='sent' with no branch on send_res",
+        "src/channels/sms.py:94-96 - quiet hours returns deferred without sending",
+        "src/channels/sms.py:89-91 - opt-out returns refused_optout without sending",
+        "api/metrics.py:84,92-96 - M4 = sent/total, defaulting to 98.5 when there are no rows"
+      ],
+      "confidence": "high",
+      "impact": "Cost is incurred and reported as delivered value while the lead receives nothing. The exact pair of facts that should trigger an alert (cost up, conversion down) is hidden by the metric."
+    },
+    {
+      "id": "T2B-B1-F13",
+      "title": "Referral discounts are computed but never applied to any price",
+      "symptom": "The referral programme advertises up to 45% off; no customer is ever charged less.",
+      "root_cause": "ReferralManager.calculate_final_price (referral.py:65-75) has no production caller (only tests/test_referral_caps.py:39,65). Checkout prices off plan.monthly_price_cents directly (closing.py:34) with no call into referral.py, and the webhook credit grant (app.py:517) ignores discount state. The compounding discount (15% per referral, capped at 45%: referral.py:10-11) is persisted in user_state but never reaches money.",
+      "evidence": [
+        "referral.py:10-11 - DISCOUNT_PER_REFERRAL_PCT = 15.0, MAX_DISCOUNT_PCT = 45.0",
+        "referral.py:65-75 - calculate_final_price defined; grep shows test-only callers",
+        "closing.py:34 - amount = plan.monthly_price_cents (no discount applied)"
+      ],
+      "confidence": "high",
+      "impact": "Not a leak, but a live-sounding growth promise with no fulfilment path. Any UI showing the discount would be a false claim."
+    }
+  ],
+  "fixes": [
+    {
+      "id": "T2B-B1-X1",
+      "finding": "T2B-B1-F1",
+      "file": "app.py, free_tier.py",
+      "lines": "app.py:351-354, app.py:418-421, free_tier.py:111-160",
+      "change": "Enforce the existing budget manager where money is committed. (1) In webhook_twilio_sms, immediately before `from worker import enqueue_inbound_turn` (app.py:352), resolve the tenant: `from state_store import get_contractor_subscription_cached` then `row = get_contractor_subscription_cached(from_phone)`; `tenant_id = row[0] if row else 'platform'`. Call `from free_tier import TenantBudgetManager`; `ok_tok, retry_tok = TenantBudgetManager.check_and_consume_llm_tokens(tenant_id, estimated_tokens=1000)`; `ok_ch, retry_ch = TenantBudgetManager.check_and_consume_channel_budget(tenant_id, 'sms')`; if not (ok_tok and ok_ch) return `jsonify({'status': 'budget_exhausted', 'retry_after_seconds': retry_tok or retry_ch}), 429` WITHOUT calling enqueue_inbound_turn. (2) Repeat the same two checks in webhook_telegram (app.py:419-420) with channel 'telegram' and chat_id. (3) In free_tier.py:113-115 add `MAX_DAILY_PLATFORM_LLM_TOKENS = 5_000_000` and `MAX_DAILY_PLATFORM_SMS = 5_000` and a classmethod `check_and_consume_platform_budget(estimated_tokens)` reading the state key `budget:platform`; call it alongside the tenant check in both webhooks so spend cannot be spread across many phone numbers to dodge one tenant budget. (4) Change the default `estimated_tokens: int = 400` to `1000` (free_tier.py:122), because one pipeline turn is 2 calls x up to ~1682 tokens.",
+      "risk": "Legitimate conversations can be cut off at the cap. Current caps are 50,000 tokens/tenant/day (~30 pipeline turns) and 100 SMS/day, which is generous for a single lead thread; raise them BEFORE deploy rather than removing them. The shared 'platform' bucket for non-contractor inbound must be sized from observed volume or it will refuse real consumer leads - set MAX_DAILY_PLATFORM_LLM_TOKENS from a measured day of traffic and alarm at 50% utilisation.",
+      "verify": "`.venv/bin/python -m pytest tests/ -q` must stay at 239 passed (plus any new test). Behavioural: run with `ENVIRONMENT=development ALLOW_MOCK_WEBHOOKS=1`, POST 101 messages to /webhooks/twilio-sms from the same From number, assert the 101st returns 429 with status budget_exhausted, and `SELECT COUNT(*) FROM outbound_messages WHERE user_number='<that number>'` stops increasing at <= MAX_DAILY_SMS (100). The number that must change: outbound_messages rows for one number per day bounded by 100, not 86,400."
+    },
+    {
+      "id": "T2B-B1-X2",
+      "finding": "T2B-B1-F2",
+      "file": "api/leads.py, pricing.py",
+      "lines": "api/leads.py:254-319, pricing.py:122-135",
+      "change": "Stop unlimited auto-refunds. In lead_dispute, after the lead row is loaded (api/leads.py:271-281) and before the refund (api/leads.py:291), add: `sub = conn.execute(\"SELECT tier, monthly_limit FROM subscription WHERE tenant_id = ? AND status = 'active'\", (contractor_id,)).fetchone()`; `tier = sub[0] if sub else 'trial'`; `max_disputes = max(1, (credits_for_plan(tier) if tier not in ('trial', 'free') else 1) // 2)`; `disputes_30d = conn.execute(\"SELECT COUNT(*) FROM audit_log WHERE tenant_id = ? AND action = 'dispute_refund' AND created_at >= datetime('now', '-30 days')\", (contractor_id,)).fetchone()[0] or 0`; if `disputes_30d >= max_disputes`: `conn.rollback()` and return `jsonify({'error': 'Dispute limit reached for this cycle. Contact support.', 'code': 'DISPUTE_LIMIT'}), 429`. Also change pricing.calculate_dispute_refund (pricing.py:131-135) to include `'requires_review': reason in ('spam_or_bot', 'already_contracted')`, and in the endpoint when `calc.get('requires_review')` is true skip the refund block (do not add the credit) while still setting `status='disputed'`.",
+      "risk": "Legitimate disputes past the cap are refused -> support burden. Keep max_disputes >= 1 per 30 days for the smallest tier; surface the counter in GET /api/billing so support can raise it manually. Removing auto-refund for two reasons requires matching UI copy.",
+      "verify": "`ENVIRONMENT=development .venv/bin/python -m pytest tests/test_pricing_model.py tests/test_api_leads.py -q`. New test: tenant on starter (3 credits) -> unlock lead A (balance 2), dispute A -> approved, refund, balance 3, one dispute_refund row; unlock lead B, dispute B -> HTTP 429 DISPUTE_LIMIT (max_disputes = 3//2 = 1). The number that must change: dispute_refund rows per tenant per 30 days <= max_disputes."
+    },
+    {
+      "id": "T2B-B1-X3",
+      "finding": "T2B-B1-F3",
+      "file": "ai_conversation.py, api/metrics.py, src/core/pipeline.py",
+      "lines": "ai_conversation.py:326-332, api/metrics.py:130-149, src/core/pipeline.py:129,188",
+      "change": "Write real cost and stop using fallback constants. (1) In ai_conversation.py replace line 327 `cost_cents = round(total_tokens * 0.0002, 3)` with an explicit USD computation from the prompt/completion split: `prompt_tokens = usage.get('prompt_tokens', 0) or 0`; `completion_tokens = usage.get('completion_tokens', 0) or 0`; `cost_usd = (prompt_tokens * 0.14 + completion_tokens * 0.28) / 1_000_000` (DeepSeek v4-flash/deepseek-chat published cache-miss input $0.14/1M, output $0.28/1M) and record `cost_usd` in the event props. (2) Add per-turn rows: in src/core/pipeline.py:run_inbound accept a `turn_id` and after each `generate_response_sync` call (src/core/pipeline.py:129 and 188) INSERT into turn_metrics (turn_id, lead_id, model, prompt_tokens, completion_tokens, cost, latency_ms) using the usage dict already returned (ai_conversation.py:334-338 returns 'usage'); have worker.process_one_turn pass `turn_id=row.turn_id` at worker.py:117. Schema already exists at state_store.py:1047 - no migration needed. (3) Update api/metrics.py:131 to the current Twilio rate and count both legs: `m8_sms_cost = round((tot_out + tot_in) * 0.0123, 2)` with a comment citing $0.0083 base + ~$0.004 carrier fee, and query tot_in the same way as tot_out. (4) If usage is ever missing, keep a fallback but remove the silent literal defaults at api/metrics.py:145 and 149 - return None and surface 'cost_unavailable' instead of 0.015/1.25, so a broken pipeline is visible.",
+      "risk": "The 0.14/0.28 rate is DeepSeek direct API pricing; if the deployment routes through OpenRouter there is markup and the constant must be keyed by provider. Do not hardcode without reading the response's provider or a config value (settings.t2b_model). Adding an INSERT per LLM call adds ~2 writes/turn - negligible next to the two HTTP calls, but confirm WAL throughput with tests/test_perf_db_remediation.py.",
+      "verify": "`.venv/bin/python -m pytest tests/ -q` stays 239 passed / `.venv/bin/python -m pytest tests/test_analytics_and_metrics.py tests/test_perf_db_remediation.py -q`. Then insert a synthetic turn and assert `SELECT SUM(cost) FROM turn_metrics WHERE created_at >= datetime('now','-1 day')` is > 0, and that GET /api/metrics returns m9_llm_cost_per_lead equal to SUM(cost)/leads_in rather than 0.015. The number that must change: m9_llm_cost_per_lead must no longer equal exactly 0.015 and m10 must no longer equal exactly 1.25 on a non-empty DB."
+    },
+    {
+      "id": "T2B-B1-X4",
+      "finding": "T2B-B1-F4, T2B-B1-F5",
+      "file": "pricing.py, api/auth.py, free_tier.py",
+      "lines": "pricing.py:37-75, free_tier.py:11-12, api/auth.py:74-75",
+      "change": "Reprice to cover fixed cost and capture lead value. (1) Minimum viable change: raise starter monthly_price_cents from 500 to at least 1900 (covers the ~$11.15/mo Twilio fixed cost plus ~$1.50 of variable SMS/LLM for 3 leads, at ~70% gross margin target) OR keep $5 as a card-required trial continuation and drop the standalone Starter tier. Pro should be >= 4900 for 25 credits. Recompute per_lead_usd = monthly_price_cents / 100 / credits so the displayed per-lead figure stays truthful (pricing.py:53,62,71) - today they are already equal. (2) Charge the trial's fixed cost: in TrialManager.grant_trial (free_tier.py:19-46) do not provision a dedicated sending identity on trial; route trial SMS through the shared platform number (src/channels/sms.py:79 already falls back to T2B_SMS_FROM when messaging_sid is absent) and set `card_required=True` for the trial in pricing.py:46. (3) Anchor the new price to lead value and record it: add `value_basis_cpl_usd = 228.15` and a comment citing LocaliQ, and price at 15-25% of shared-market CPL rather than ~1%.",
+      "risk": "Raising price 3-4x drops conversion if the leads are not demonstrably better than a $25 shared lead. This is a business decision, not a code defect - do not apply without an A/B test; the CODE defect is only that Starter is below its own fixed cost, which must at minimum be disclosed. Keep `trial_days=7` and the 3 free credits to preserve the funnel.",
+      "verify": "`.venv/bin/python -m pytest tests/test_pricing.py tests/test_pricing_model.py -q`. tests/test_pricing.py:6-15 asserts exact cents (500/1500/3000) and MUST be updated in the same commit, so the verify step is: new assertions match PRICING_TIERS and `GET /api/plans` returns price_per_lead_cents == round(monthly_price_cents/credits). The number that must change: starter monthly_price_cents >= 1900 and the Twilio fixed cost per tenant ($11.15) divided by starter price must be < 0.6."
+    },
+    {
+      "id": "T2B-B1-X5",
+      "finding": "T2B-B1-F6",
+      "file": "closing.py",
+      "lines": "15-18, 21-22, 50",
+      "change": "Make the idempotency key deterministic. Replace closing.py:15-18 with: `def _make_idempotency_key(plan_id: str, amount: int, contractor_id: str = \"\", cycle_iso: str = \"\") -> str:` and `raw = f\"{plan_id}:{amount}:{contractor_id}:{cycle_iso}\"; return hashlib.sha256(raw.encode()).hexdigest()[:32]` - no uuid. Pass a stable cycle marker from the caller: in app.py:201 and any other create_stripe_payment_link caller, pass `idempotency_key=_make_idempotency_key(plan_id, price_for_plan(plan_id), contractor_id, datetime.now().strftime('%Y-%m'))` so a retry within the same month reuses the key, and a genuine next-month purchase gets a fresh one. Keep the explicit `idempotency_key` parameter (closing.py:27) as the override.",
+      "risk": "If the same contractor legitimately buys the same plan twice in one month via this helper, Stripe will return the FIRST session instead of creating a second - the customer cannot pay twice. That is the desired behaviour for renewal links (app.py:201) but confirm there is no 'buy more credits' flow that needs a distinct key; if there is, include a per-purchase nonce that is stable across retries (e.g. generated once and stored in the session/state before the first call).",
+      "verify": "`.venv/bin/python -m pytest tests/ -q` stays 239 passed. Direct check: `python -c \"from closing import _make_idempotency_key as k; print(k('growth',1500,'ct_x','2026-09') == k('growth',1500,'ct_x','2026-09'))\"` must print True, and the same call with a different contractor must print False. The number that must change: two successive calls with identical arguments produce an identical key (previously always False)."
+    },
+    {
+      "id": "T2B-B1-X6",
+      "finding": "T2B-B1-F7",
+      "file": "app.py",
+      "lines": "488-517",
+      "change": "Condition crediting on money actually received. In the `if event_type in (\"checkout.session.completed\", \"invoice.payment_succeeded\")` block (app.py:488): (1) for checkout.session.completed read `payment_status = data_obj.get(\"payment_status\", \"\")` and return early with `{\"status\": \"ignored\", \"reason\": \"unpaid\"}, 200` unless payment_status == 'paid' (Stripe async methods use 'unpaid'/'no_payment_required'); (2) resolve the expected price and verify the amount: `expected = price_for_plan(plan_id) if plan_id else None`; if expected is not None and `amount_total` and `int(amount_total) < expected: logger.critical(...); return jsonify({\"error\": \"amount mismatch\"}), 400` (test mocks may omit amount_total, so only enforce when it is truthy); (3) when plan_id is absent, do NOT fall back to settings.credits_per_payment for a checkout completion - return `{\"status\": \"ignored\", \"reason\": \"no plan in metadata\"}, 200` instead of granting 5 credits (app.py:496-500).",
+      "risk": "A Stripe test-mode or mock event without payment_status/amount will now be rejected, breaking tests that post minimal mock payloads - update tests/test_stripe_webhook.py fixtures to include `payment_status: 'paid'` and `amount_total` matching the plan. Do not enforce the amount when amount_total is 0/missing (invoice events for $0 trials).",
+      "verify": "`.venv/bin/python -m pytest tests/test_stripe_webhook.py -q` (update fixtures as above) then `.venv/bin/python -m pytest tests/ -q` stays 239 passed. Behavioural: POST a mock checkout.session.completed with `payment_status:'unpaid'` and metadata credits=25 -> response is 200 status 'ignored' and `SELECT credit_balance FROM contractor_account WHERE contractor_id='<id>'` is unchanged. The number that must change: credit_balance delta after an unpaid event must be 0."
+    },
+    {
+      "id": "T2B-B1-X7",
+      "finding": "T2B-B1-F8",
+      "file": "api/leads.py, subscriptions.py",
+      "lines": "api/leads.py:139-220, subscriptions.py:184-218",
+      "change": "Make the plan counter real and enforce it. In unlock_lead, before the credit deduction (api/leads.py:173): fetch `sub = conn.execute(\"SELECT monthly_limit, monthly_used FROM subscription WHERE tenant_id = ? AND status = 'active' ORDER BY renewal_date DESC LIMIT 1\", (contractor_id,)).fetchone()`; if sub and sub[0] and sub[1] + credit_cost > sub[0], `conn.rollback()` and return `jsonify({'error': 'Monthly lead limit reached. Upgrade or buy credits.', 'code': 'MONTHLY_LIMIT'}), 402`. Inside the same BEGIN IMMEDIATE transaction, after the successful credit deduction (api/leads.py:179), add `conn.execute(\"UPDATE subscription SET monthly_used = monthly_used + ? WHERE tenant_id = ? AND status = 'active'\", (credit_cost, contractor_id))` so monthly_used actually advances; and in the dispute refund path (api/leads.py:291-295) add the mirror `UPDATE subscription SET monthly_used = MAX(0, monthly_used - 1) ...` so a refund releases quota. (Note SQLite MAX() with two args works; prefer `CASE WHEN monthly_used > 0 THEN monthly_used - 1 ELSE 0 END` for clarity.) Do not route through SubscriptionManager.record_credit_spend - it opens its own BEGIN IMMEDIATE and would deadlock inside the existing transaction.",
+      "risk": "This makes the plan limit genuinely binding, so a Starter customer who previously flowed past 3 leads will now be blocked - correct, but it will look like a regression to anyone relying on the soft limit. Set monthly_limit for legacy/no-subscription tenants (subscriptions.py:253-262 returns trial/3) or treat a missing subscription row as unlimited to avoid blocking trial users mid-conversation.",
+      "verify": "`.venv/bin/python -m pytest tests/test_api_leads.py tests/test_pricing_model.py -q` then the full suite. New test: create a subscription with monthly_limit=2, unlock two leads (200), unlock a third -> 402 MONTHLY_LIMIT; then dispute one -> monthly_used back to 1 and a fourth unlock succeeds. The number that must change: `SELECT monthly_used FROM subscription WHERE tenant_id=...` must be non-zero after unlocks (today it is always 0)."
+    },
+    {
+      "id": "T2B-B1-X8",
+      "finding": "T2B-B1-F9",
+      "file": "ai_filter.py",
+      "lines": "123-128",
+      "change": "Pin the model and bound the output. In the payload at ai_filter.py:123-128 replace `\"model\": \"openai/gpt-4o-mini\"` with the DeepSeek model used everywhere else: `\"model\": os.getenv('T2B_MODEL') or getattr(settings, 't2b_model', 'deepseek-flash')` (import os and `from config import settings`; config.py:62 defines t2b_model). Add `\"max_tokens\": 200` to the payload (a keep/reason JSON verdict does not need more). If the OpenRouter route is retained, set the model id to the OpenRouter form used in src/llm/router.py:15 (`deepseek/deepseek-v4.1-flash`) and keep `KEYS.openrouter`; if you move to the direct DeepSeek endpoint, switch the Authorization header at ai_filter.py:40 to the DeepSeek key via ai_conversation.get_deepseek_key().",
+      "risk": "Changing the model changes filter judgments; the TTLCache key is (lead_signature, criteria) and does NOT include the model, so old cached decisions will be served for up to 3600s after deploy. Bump the cache key by adding the model id (ai_filter.py:59-62) or flush _filter_cache on deploy. A 200-token cap could truncate verbose reasons - the schema only requires {keep, reason}.",
+      "verify": "`.venv/bin/python -m pytest tests/ -q` stays 239 passed. Add a test asserting the payload built by _filter_single_lead contains max_tokens and a deepseek/ model (mirror tests/test_latency_remediation.py:119-121 which already asserts payload['model']=='deepseek-flash' and max_tokens==350 for ai_conversation). The number that must change: no request payload in the repo carries 'openai/' as a model."
+    },
+    {
+      "id": "T2B-B1-X9",
+      "finding": "T2B-B1-F10",
+      "file": "src/llm/router.py",
+      "lines": "36, 93-129",
+      "change": "Default to the cheap path. Change src/llm/router.py:36 from `_route_race = os.getenv(\"T2B_ROUTE_RACE\", \"1\") != \"0\"` to `_route_race = os.getenv(\"T2B_ROUTE_RACE\", \"0\") == \"1\"` so the sequential chain (src/llm/router.py:79-90, fallback only on primary failure) is the default and racing is opt-in. If racing must stay, only start the fallback AFTER the primary has been running for a latency budget: in _race_tiers replace the immediate `fallback_task = asyncio.ensure_future(...)` (src/llm/router.py:104-106) with `fallback_task = asyncio.ensure_future(_delayed(_call_tier(fallback, messages, TOKEN_CLAMPS[\"fallback\"]), 2.0))` where `_delayed` awaits `asyncio.sleep(delay)` before calling, and cancel that task in the primary-success branch.",
+      "risk": "Sequential fallback adds latency on primary failure (the thing the race was added to fix - see the comment at src/llm/router.py:32-35 and tests/test_router_tiers.py which exercises both modes). Verify the failover latency test still passes; if it asserts the raced behaviour, set T2B_ROUTE_RACE=1 explicitly in that test's env rather than changing the default back.",
+      "verify": "`.venv/bin/python -m pytest tests/test_router_tiers.py -q` then the full suite. Instrument: monkeypatch call_openrouter to count invocations for one successful route_turn([...]) call and assert the count is 1 (it is 2 today with the default). The number that must change: LLM calls per successful conversational turn from 2 to 1."
+    },
+    {
+      "id": "T2B-B1-X10",
+      "finding": "T2B-B1-F11",
+      "file": "worker.py",
+      "lines": "190-217, 97-107",
+      "change": "Bound reprocessing. In drain_queue change the requeue statement (worker.py:200-205) to only requeue rows under a retry ceiling: `UPDATE outbound_messages SET status = 'pending', started_at = NULL WHERE status = 'processing' AND started_at < ? AND retry_count < 3` (keep stale_ts), and add a terminal sweep right after: `UPDATE outbound_messages SET status = 'failed', error_message = 'stale_processing_retry_exhausted' WHERE status = 'processing' AND started_at < ? AND retry_count >= 3`. Increment retry_count on the requeue so the ceiling is reachable: `SET status='pending', started_at=NULL, retry_count = retry_count + 1 WHERE ... AND retry_count < 3`.",
+      "risk": "A turn that legitimately needs a fourth attempt will be dropped instead of answered; 3 is arbitrary but each pass costs 1-3 LLM calls and 2 SMS, so 3 is already ~$0.20 per stuck message. Ensure the failed row is visible - it already lands in outbound_messages with an error_message and metrics count status='sent' only, so no metric changes.",
+      "verify": "`.venv/bin/python -m pytest tests/ -q` stays 239 passed. New test: insert an outbound_messages row with status='processing' and started_at 400s in the past, run drain_queue() four times, assert after the third requeue the row ends in status='failed' with retry_count=3 and `SELECT COUNT(*) FROM outbound_messages WHERE status IN ('pending','processing')` is 0. The number that must change: retry_count for one turn is capped at 3, not unbounded."
+    },
+    {
+      "id": "T2B-B1-X11",
+      "finding": "T2B-B1-F12",
+      "file": "worker.py",
+      "lines": "134-143",
+      "change": "Branch on the send result. Replace the unconditional status update at worker.py:139-143 with: `sent_ok = isinstance(send_res, dict) and send_res.get('status') in ('queued', 'sent', 'accepted')`; if sent_ok set `status='sent', sent_at=datetime('now'), body=?`; else set `status='deferred', body=?, error_message=?` with `str(send_res.get('status'))` and leave sent_at NULL. Add `deferred` to the status vocabulary and, in drain_queue, requeue deferred rows whose quiet-hours window has passed (compare the recipient's local hour again via src.channels.sms.is_quiet_hours) rather than dropping them. Make the same branch in the Layer-2 ACK path (worker.py:83) - it already swallows exceptions, but its row is inserted as 'sent' at worker.py:72-74 before the send is attempted; insert it as 'pending' and flip to 'sent' only on success.",
+      "risk": "Quiet-hours deferral now creates rows that a later sweep must deliver; an incorrect local-time computation could either send at night (TCPA risk) or never send. Reuse is_quiet_hours rather than reimplementing. New status values must be understood by api/metrics.py:84,92-96 (M4 counts 'sent' only, so deferred will correctly reduce the delivery rate).",
+      "verify": "`.venv/bin/python -m pytest tests/ -q` stays 239 passed. New test: monkeypatch SmsAdapter.send_text to return {'status':'deferred_quiet_hours','deferred':True} and run process_one_turn, assert `SELECT status FROM outbound_messages WHERE id=?` is 'deferred' and sent_at IS NULL, then assert GET /api/metrics m4_deliver_rate is < 100 for that tenant. The number that must change: rows recorded 'sent' while send_res['status'] != 'queued' must be 0."
+    },
+    {
+      "id": "T2B-B1-X12",
+      "finding": "T2B-B1-F13",
+      "file": "closing.py",
+      "lines": "23-70",
+      "change": "Either apply the referral discount or delete the programme. To apply: in create_stripe_payment_link, after `amount = plan.monthly_price_cents` (closing.py:34), add `from referral import ReferralManager; discount = ReferralManager.calculate_final_price(amount, contractor_id); amount = discount['final_price_cents']` and set metadata `credits` to `plan.credits` unchanged, plus `discount_pct` for the audit trail; log both base and final. If the discount is NOT meant to be live, remove the advertised copy and keep calculate_final_price unreferenced so nobody quotes it.",
+      "risk": "Applying up to 45% off shrinks an already-underpriced Starter tier toward zero; combined with T1-F4/T1-F5 repricing, apply the discount only to the repriced base. Never let final_price_cents reach 0 for a paid plan - the function already floors at 0 (referral.py:69) which would create a free checkout; add a floor of 100 cents.",
+      "verify": "`.venv/bin/python -m pytest tests/test_referral_caps.py -q` then the full suite. Behavioural: with a tenant whose user_state has cumulative_discount_pct=30, call create_stripe_payment_link('growth', tenant) with a stubbed stripe client and assert the line_items[0].price_data.unit_amount equals 1050 (30% off 1500), not 1500. The number that must change: unit_amount from 1500 to 1050 for a discounted tenant."
+    }
+  ],
+  "verification_plan": "Independent confirmation of this track, in order: (1) Reproduce the missing gate: grep -rn 'check_and_consume' --include='*.py' . must return ONLY free_tier.py:122,141 - zero call sites means unbounded spend; then confirm the live path app.py:352-353 -> worker.py:22 -> worker.py:97 -> src/core/pipeline.py:50 with generate_response_sync at src/core/pipeline.py:129 and src/core/pipeline.py:188. (2) Reproduce the money leak: read api/leads.py:174-186 (the only atomic gate), pricing.py:122-135 (auto-approve) and api/leads.py:288-295 (refund without a counter), then exercise it in a dev DB only - do NOT touch user_state.db: create a tenant with balance 1, unlock, dispute, unlock another, dispute, and show the balance is unchanged and no limit is hit. (3) Prove the telemetry is fabricated: grep -rn 'INSERT.*turn_metrics' --include='*.py' . returns nothing while api/metrics.py:136 reads SUM(cost); GET /api/metrics on any authenticated tenant returns m9_llm_cost_per_lead == 0.015 and m10_cost_per_unlock == 1.25 exactly, which are the literals at api/metrics.py:145 and 149. (4) Recompute cost-per-lead from source, not from this report: prompt sizes are ai_conversation.py:201-211 (539 chars), src/core/pipeline.py:121-127 (430 chars) and 181-186 (399 chars), the user cap is ai_conversation.py:227 (1000 chars), the output cap is ai_conversation.py:277 (350 tokens), and the send count is worker.py:83 + worker.py:136. With DeepSeek at $0.14/1M in and $0.28/1M out and Twilio at $0.0083/segment base plus ~$0.004 carrier, one turn is ~$0.0332, a 5-turn lead ~$0.166, against $1.20-$1.67 charged. (5) Run the suite once from the repo root for the measured baseline: `.venv/bin/python -m pytest tests/ -q` - observed this session: 239 passed in 24.19s, 0 failed (log /tmp/opencode/b1_pytest.log). (6) After any fix, the specific numbers that must move are listed per-fix in the verify fields: outbound_messages/day per number <= 100, dispute_refund rows/30d <= max_disputes, m9 != 0.015, _make_idempotency_key deterministic, credit_balance delta 0 on an unpaid Stripe event, monthly_used > 0 after unlocks, LLM calls per successful turn == 1, retry_count <= 3, 'sent' rows only when the adapter reported queued, and (if repriced) starter monthly_price_cents >= 1900.",
+  "external_research": [
+    {
+      "what": "DeepSeek API pricing (deepseek-chat / deepseek-v4-flash) per 1M tokens",
+      "url": "https://www.promptfoo.dev/docs/providers/deepseek/",
+      "why": "The LLM cost basis for every token number in this report: cache-miss input $0.14/1M, output $0.28/1M, cache-hit $0.0028/1M. Used to show that ai_conversation.py:327's 0.0002/token is ~7-14x the real rate. Note deepseek-chat and deepseek-reasoner are compatibility aliases scheduled for retirement 2026-07-24, which is why the repo's mixed model ids matter.",
+      "license": "vendor documentation / pricing page",
+      "verdict": "adopt - use $0.14/$0.28 as the cost constant, keyed to the provider actually called (Direct DeepSeek vs OpenRouter, which adds markup)"
+    },
+    {
+      "what": "Twilio SMS and A2P 10DLC pricing (US long code / toll-free)",
+      "url": "https://help.twilio.com/articles/1260803965530-What-is-A2P-10DLC-",
+      "why": "Gives both the variable rate ($0.0083/segment base in and out, plus carrier fees ~$0.0035-$0.005 outbound, ~$0.0123 all-in) and the FIXED per-tenant costs that make Starter loss-making: local number $1.15/mo, standard campaign fee $10/mo, brand registration/vetting $44-46 + $41.50, campaign vetting $15.",
+      "license": "vendor documentation / pricing page",
+      "verdict": "adopt - replace the retired $0.0079/segment constant at api/metrics.py:131 and include the fixed $11.15/mo per tenant in plan pricing"
+    },
+    {
+      "what": "LocaliQ 2025 home-services CPL study (via Axis AI release) - roofing average CPL $228.15",
+      "url": "https://markets.financialcontent.com/stocks/article/marketersmedia-2025-11-13-average-cost-per-lead-for-home-improvement-contractors-in-2025",
+      "why": "The strongest single external anchor for lead value: 3,211 home-service campaigns, roofing highest of any home service at $228.15/lead, versus the $1.20-$1.67 T2B charges.",
+      "license": "published marketing research (cite, do not copy)",
+      "verdict": "adopt - use as the value anchor for repricing and for the value_basis_cpl_usd constant"
+    },
+    {
+      "what": "Roofing lead cost benchmarks: shared $15-$90, exclusive $150-$400, high-intent $250-$400",
+      "url": "https://pipelineon.com/blog/roofing-leads-cost-per-lead-benchmarks/",
+      "why": "Confirms the brief's $25-$200 range and widens it; also gives the close-rate contrast (5-15% shared vs 25-40% exclusive) needed to argue that an exclusive, AI-qualified lead is worth at the top of the range, not the bottom.",
+      "license": "industry blog / secondary aggregation",
+      "verdict": "adapt - treat as directional market anchors, not audited figures"
+    },
+    {
+      "what": "Lead-gen pricing models and gross-margin benchmarks (subscription floor + per-lead/per-outcome variable; ~70% GM target on managed lead-gen)",
+      "url": "https://www.saashero.net/strategy/intelligent-resourcing-b2b-leadgen-pricing/",
+      "why": "Explains what model T2B should have: pure subscription with 75-85% GM, managed per-lead at 40-70%, and the buyer ceiling formula (deal value x close rate x acceptable acquisition ratio). T2B has the subscription shell of a SaaS and the COGS of a managed lead-gen service.",
+      "license": "industry analysis / secondary",
+      "verdict": "adapt - target a hybrid (subscription floor + per-lead above quota) and price at 15-25% of shared CPL instead of ~1%"
+    },
+    {
+      "what": "Findymail credit pricing: 1 email found = 1 credit, ~$0.0085-$0.049 per email by plan (1 phone number = 10 credits)",
+      "url": "https://fullenrich.com/content/findymail-pricing",
+      "why": "Prices the enrichment stage (lead_enrichment.py:169-183 calls api.findymail.com) if it is ever wired into the worker: $0.017-$0.049 per verified email is 1-3% of a $1.50 sale price, so enrichment is not the margin problem - SMS is.",
+      "license": "third-party pricing review",
+      "verdict": "adapt - keep the 24h TTLCache at lead_enrichment.py:18 (it is the only thing bounding enrichment cost) and note enrichment is currently unreachable from production"
+    },
+    {
+      "what": "Stripe idempotency keys - the same key must be reused for the same logical request (retries must not mint new keys)",
+      "url": "https://docs.stripe.com/api/idempotent_requests",
+      "why": "Directly contradicts closing.py:15-18, where uuid.uuid4() guarantees a new key per attempt. This is the authority for T1-F6 and T1-X5.",
+      "license": "Stripe API documentation",
+      "verdict": "adopt - make the key a deterministic function of (plan, amount, contractor, billing cycle)"
+    },
+    {
+      "what": "Stripe Checkout fulfillment - grant only on payment_status='paid' (async methods complete the session before funds settle)",
+      "url": "https://docs.stripe.com/payments/checkout/fulfillment",
+      "why": "The authority for T1-F7: checkout.session.completed fires with payment_status 'unpaid'/'no_payment_required' for async methods, so app.py:488-517 must branch on it before calling apply_payment_credit.",
+      "license": "Stripe API documentation",
+      "verdict": "adopt - gate crediting on payment_status and amount_total == plan price"
+    }
+  ],
+  "open_questions": [
+    "Which LLM route is actually deployed? config.py:62 defaults t2b_model='deepseek-flash' on https://api.deepseek.com/v1 (ai_conversation.py:267-268) while src/llm/router.py:14-16 and ai_filter.py:124 use different ids (deepseek/deepseek-chat, deepseek/deepseek-v4.1-flash, openai/gpt-4o-mini). Without a .env in this repo I cannot tell which provider is billed, so the exact per-token constant (Direct DeepSeek $0.14/$0.28 vs an aggregator markup) is unconfirmed. Settling it: read the deployed T2B_MODEL/T2B_BASE_URL from the prod environment, or log the response's model field from one live call.",
+    "What is the real observed conversation length per lead? I used 5 turns as a mid-case (3/5/8 computed as $0.0997/$0.1662/$0.2659). The actual number is in outbound_messages (turn rows per user_number) and conversation_turn, but the checked-in user_state.db has only 2 outbound rows and 0 leads, so it carries no real traffic. Settling it: run `SELECT user_number, COUNT(*) FROM outbound_messages GROUP BY user_number` against the production DB and use the median turns in the model.",
+    "Do the enrichment and filtering stages (lead_enrichment.py, ai_filter.py) run in production? Neither has a non-test caller today, so their cost is currently $0 - but if a scheduler or an external cron invokes filter_leads_sync / enrich_emails, the per-lead cost gains Findymail ($0.017-$0.049) plus an unbounded gpt-4o-mini completion (T1-F9). Settling it: grep the deployment cron/systemd units and the prod logs for 'Enriching email for' and 'Filtered ... leads down to'.",
+    "Is the trial actually one per business, or per email? Registration blocks disposable domains (api/auth.py:53-57) but nothing verifies a phone number or a business before granting 3 credits and a 10DLC-bearing sending identity. The real trial-farming loss depends on how many signups come from a single operator; user_state.db has 20 contractor_account rows with no subscription and no audit_log. Settling it: count registrations per /24 and per phone prefix in production.",
+    "Does any UI surface the referral discount (T1-F13)? If yes, T2B is advertising a discount it never applies; if no, the code is dead and should be deleted rather than wired. Settling it: grep the frontend for referral/discount strings and the referral_code query parameter.",
+    "What does Twilio bill in production - long code or toll-free, and with which campaign use-case fee? The fixed per-tenant cost ranges from $1.15-$2.15/mo plus a $1.50-$10/mo campaign fee, which changes how negative the Starter tier is. Settling it: read the Twilio console's Messaging > Regulatory Compliance campaign for the account SID and its monthly fee."
+  ]
+}

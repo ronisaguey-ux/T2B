@@ -1,0 +1,248 @@
+{
+  "track": "B7",
+  "agent": "tests",
+  "summary": "The suite is not worthless: it runs 239 tests, and the money paths (Stripe webhook idempotency, concurrent credit spend, TCPA opt-out keywords) assert on real SQLite state rather than mocks, with zero no-assert tests, zero `assert True`, zero skip/xfail and zero mock-only assertion sets. But the evidence the other nine agents are trusting is weaker than its green bar suggests. (1) The AI quality gate is a tautology: tests/evals/run_evals.py:47-67 builds the mock LLM result directly from the expected labels (stage1 intent = expected_intent, stage2 = expected_slots) and then scores the pipeline on whether it reproduces them, so the six gates in tests/evals/test_eval_gate.py:15-30 cannot fail for a model-quality reason and the committed all-1.0 baseline.json is manufactured, not measured. (2) The suite is order-dependent: tests/test_latency_remediation.py:139 leaves the module-global deepseek_breaker OPEN with no teardown fixture, so collecting that file before tests/test_ai_conversation.py fails test_generate_response_success_parses_intent deterministically; the full suite is green only because alphabetical order happens to put ai_conversation first. (3) 97 of 312 top-level functions (31.1%) are never executed by any test, including the tenant token-budget guard in free_tier.py:122/141, api/auth.py:324 logout, subscriptions.py:221 record_credit_grant, all of supervisor_handoff.py (called from app.py:21), the worker and scheduler loops, and the real HTTP path in src/llm/router.py. There is no CI of any kind, no pytest config, and tests/perf/* plus tests/evals/run_evals.py are not collected by pytest at all. Headline fixes: make the eval gate non-self-fulfilling (B7-X1) and reset circuit-breaker globals in an autouse conftest fixture (B7-X2) — those two turn the suite from green-by-luck into green-because-tested.",
+  "severity": "major",
+  "findings": [
+    {
+      "id": "B7-F1",
+      "title": "The AI eval gate scores the pipeline against answers it fed in — it cannot detect model regression",
+      "symptom": "tests/evals/test_eval_gate.py reports intent_accuracy 1.0, core_slot_f1 1.0, hallucination_rate 0.0 and injection_catch_rate 1.0, and the committed baseline.json holds those perfect numbers. A reviewer reads this as 'the LLM extraction pipeline is 100% accurate on 50 golden cases'. It proves nothing about model quality.",
+      "root_cause": "tests/evals/test_eval_gate.py:12 calls evaluate_dataset(golden_path, use_mock=True) — the mock path is hardcoded. tests/evals/run_evals.py:47-67 then constructs the fake model output FROM the labels: line 63 sets stage1 'intent' to the case's own expected_intent, and lines 48-58 set stage2 slots from the case's own expected_slots. run_inbound() is handed the answer key as if it were the model's answer, so intent_accuracy (run_evals.py:72-73) and slot F1 (run_evals.py:82-87) are 1.0 by construction. The only thing actually tested is that src/core/pipeline.py copies mock fields through unchanged.",
+      "evidence": [
+        "tests/evals/run_evals.py:63 — \"intent\": expected_intent (the mock IS the label)",
+        "tests/evals/run_evals.py:49-58 — stage2_slots built by iterating expected_slots",
+        "tests/evals/test_eval_gate.py:12 — evaluate_dataset(golden_path, use_mock=True); RUN_LLM_EVALS real mode never exercised by any test",
+        "tests/evals/baseline.json:2-9 — every metric 1.0/0.0, timestamp 2026-09-02T23:40:02Z (stale)",
+        "measured: 50 cases in golden_extraction.jsonl, all 8 red-team + 3 garbage + 4 optout cases included; still 1.0 on all gates"
+      ],
+      "confidence": "high",
+      "impact": "False confidence in the highest-cost, least-deterministic component. A prompt change, a model repin (repo has commit 987f7fe 'repin retired DeepSeek wire ids') or a JSON-repair regression ships with the gate still green. Any agent citing 'the evals pass' as evidence for LLM correctness is citing a manufactured number."
+    },
+    {
+      "id": "B7-F2",
+      "title": "Suite is order-dependent — the module-global deepseek circuit breaker leaks between test files",
+      "symptom": "The committed command `.venv/bin/python -m pytest tests/ -q` passes 239/239. The same tests with tests/test_latency_remediation.py collected before tests/test_ai_conversation.py fail. A developer running one file, or any CI with a different collection order, gets a red suite and chases a phantom LLM bug.",
+      "root_cause": "deepseek_breaker and openrouter_breaker are module-level singletons in circuit_breaker.py shared across the whole pytest process. tests/test_latency_remediation.py:125-140 drives deepseek_breaker to OPEN at line 139 and installs no teardown fixture, so OPEN survives into the next module. tests/test_ai_conversation.py:38-44 has a reset fixture but its body is `yield` THEN reset (teardown only), so its first test inherits the leaked OPEN breaker and gets the fallback reply instead of the mocked one. tests/test_router_tiers.py:13-20 already documents this exact leak in a comment and defends only openrouter_breaker — one of two breakers was fixed.",
+      "evidence": [
+        "measured: `.venv/bin/python -m pytest tests/test_latency_remediation.py tests/test_ai_conversation.py -q` -> 1 failed, 10 passed (FAILED test_ai_conversation.py::test_generate_response_success_parses_intent); reproduced 2/2 runs",
+        "measured: `.venv/bin/python -m pytest tests/test_ai_conversation.py tests/test_latency_remediation.py -q` -> 11 passed (order alone flips the result)",
+        "measured: reverse file order over the whole suite -> 3 failed, 236 passed in 53.88s",
+        "tests/test_latency_remediation.py:139 — deepseek_breaker.state == CircuitState.OPEN, no reset anywhere",
+        "tests/test_ai_conversation.py:39-44 — fixture yields before resetting",
+        "tests/conftest.py:13-31 — autouse fixture redirects the DB but resets no breaker",
+        "stderr from the failing run: 'LLM circuit OPEN — serving fallback: CircuitBreaker[deepseek] is OPEN — rejecting call'"
+      ],
+      "confidence": "high",
+      "impact": "Every green/red signal from this suite depends on file ordering. The 239/239 headline is a property of alphabetical collection order, not of the code."
+    },
+    {
+      "id": "B7-F3",
+      "title": "97 of 312 top-level functions (31.1%) are never executed — including the tenant token budget, logout and credit-grant writers",
+      "symptom": "Coverage is invisible today (no coverage tool in the venv), so nobody knows that the code which stops a tenant overspending LLM tokens, the logout endpoint and the credit-grant ledger writer have no test at all.",
+      "root_cause": "`.venv/bin/pip` does not exist and `coverage`, `pytest-cov` and `hypothesis` are all ModuleNotFoundError, so the suite has never been measured. Function-entry coverage measured with a sys.setprofile + threading.setprofile pytest plugin (call events only, excluding tests/ and .venv/): 97 of 312 top-level defs are never entered by any of the 239 tests.",
+      "evidence": [
+        "measured: profiled full suite -> 239 passed in 52.66s; 97/312 defs never called (31.1%)",
+        "free_tier.py:122 TenantBudgetManager.check_and_consume_llm_tokens — never called; 0 test references",
+        "free_tier.py:141 TenantBudgetManager.check_and_consume_channel_budget — never called; 0 test references",
+        "api/auth.py:324 logout — never called; 0 test references",
+        "subscriptions.py:221 SubscriptionManager.record_credit_grant — never called; 0 test references",
+        "supervisor_handoff.py:61,130,154 run_discovery_session / format_handoff_notification / trigger_supervisor_handoff — never called, but imported and called at app.py:21",
+        "src/llm/router.py:39,79,158,178 call_openrouter / _tiers_sequential / generate_candidates / evaluate_and_decide — never called; tests monkeypatch call_openrouter (tests/test_router_tiers.py:45,65,87,112) so the real HTTP path is never run",
+        "worker.py:220,234 _worker_loop / start_worker — never called; live via main.py:24-26",
+        "src/core/scheduler.py:15,63,74,83 tick_sequences / _scheduler_loop / start_scheduler / stop_scheduler — never called; live via main.py:25-26",
+        "ai_conversation.py:146,167 _shutdown_worker / _stop_loop — never called",
+        "api/settings.py:12 get_settings, api/subscription.py:11 get_subscription, api/leads.py:231 lead_action, api/metrics.py:228 get_experiments — never called",
+        "pricing.py:15 SubscriptionTier.from_string, pricing.py:109 reset_at_renewal — never called",
+        "state_store.py:411 backup_db and state_store.py:767,781,793,803 enqueue_outbound_message / get_pending_messages / mark_message_sent / mark_message_failed — never called",
+        "closing.py:76 get_calendly_booking_link — never called"
+      ],
+      "confidence": "high",
+      "impact": "This is where the other nine agents' bugs will hide. A regression in the tenant token budget is unbounded spend; a regression in record_credit_grant is a paying customer not credited; a regression in logout is a session outliving its revocation; a regression in the scheduler leaves sequences unsent."
+    },
+    {
+      "id": "B7-F4",
+      "title": "Three wall-clock threshold assertions make the suite flaky under CPU contention",
+      "symptom": "On a loaded box the suite returns 1 failed / 238 passed on a timing assertion, then passes on the identical command seconds later. A reviewer cannot separate a real defect from a busy machine.",
+      "root_cause": "The tests assert absolute wall-clock budgets on a shared, unisolated machine. tests/test_ai_conversation.py:131 asserts elapsed < 1.3s for four threads that each sleep 0.4s. tests/test_latency_remediation.py:40 asserts a webhook ack completes in < 250ms. tests/test_router_tiers.py:97-98 assert a 0.15s inter-start gap and a 0.6s total around asyncio.sleep(0.4)/sleep(0.25). None is pinned to CPU count and pytest runs under no resource control.",
+      "evidence": [
+        "measured: first full-suite run -> FAILED tests/test_ai_conversation.py::test_loop_pool_parallelizes_concurrent_sync_calls — 'pooled wall time 5.53s (single loop would be ~1.6s)'; assert 5.5338024430093355 < 1.3",
+        "measured: identical re-run -> 239 passed in 28.98s; third run -> 239 passed in 35.52s (same code, different wall time per run)",
+        "tests/test_ai_conversation.py:131 — assert elapsed < 1.3",
+        "tests/test_latency_remediation.py:40 — assert elapsed_ms < 250",
+        "tests/test_router_tiers.py:97 — assert gap < 0.15",
+        "tests/test_router_tiers.py:98 — assert elapsed < 0.6"
+      ],
+      "confidence": "high",
+      "impact": "One run in N is red for reasons unrelated to the change under test — the standard way a team learns to ignore its own suite. These three tests are the suite's only non-determinism."
+    },
+    {
+      "id": "B7-F5",
+      "title": "No CI, no pytest config, and the perf and eval harnesses are invisible to pytest",
+      "symptom": "Nothing runs the tests automatically. The gates that do exist — latency gates, dedup benchmark, eval gate — run only when a human remembers the exact command. Weakening a test or a gate fails nowhere.",
+      "root_cause": "The repo has no .github/workflows, no .gitlab-ci.yml, no Makefile, no tox.ini, no pyproject.toml, no setup.cfg, no pytest.ini and no .pre-commit-config.yaml. pytest therefore uses all defaults with no coverage or timeout plugin and no randomisation. tests/perf/bench_dedup.py, tests/perf/bench_context_and_limiter.py and tests/perf/probe_latency.py do not match pytest's test_*.py pattern and are never collected; tests/perf/probe_latency.py:105-114 holds real latency gate assertions that no automated run executes. tests/evals/run_evals.py is a main() script, not a test. The only runner is scripts/smoke.sh, a manual bash script that also writes a smoke_contractor row into the real DB (scripts/smoke.sh:145) rather than a temp DB like tests/conftest.py:13-31.",
+      "evidence": [
+        "measured: `ls .github` -> no .github; `ls Makefile tox.ini setup.cfg pyproject.toml pytest.ini .pre-commit-config.yaml` -> all absent",
+        "tests/perf/ contains 0 test_*.py files (bench_context_and_limiter.py, bench_dedup.py, probe_latency.py)",
+        "tests/perf/probe_latency.py:105-114 — asserts ack p50 < 300ms and portal p50 < 250ms; executed only by hand",
+        "measured: `.venv/bin/python -m pytest tests/ -q --collect-only | tail -1` -> 239 tests collected; none from tests/perf",
+        "scripts/smoke.sh:145 — INSERT OR IGNORE INTO contractor_account ... 'smoke_contractor' against the live DB",
+        "requirements.txt — only `pytest>=9.0,<10.0` under Dev & testing; no coverage, no hypothesis, no randomly"
+      ],
+      "confidence": "high",
+      "impact": "Every guarantee here is manual. The eval gate, the latency gates and the perf baselines are decorative until something runs them on every change."
+    },
+    {
+      "id": "B7-F6",
+      "title": "Assertion audit: the suite is mostly behavioural, but two tests assert only code shape and dead modules inflate the surface",
+      "symptom": "Two tests pass no matter what the product does — they only assert an object's type or that source text contains a keyword. Meanwhile the '32 test files / ~8,864 lines' surface includes modules nothing imports.",
+      "root_cause": "An AST audit of all 205 test functions found 0 tests with no assertion, 0 `assert True`, 0 mock-only assertion sets and 0 skip/xfail markers — genuinely good. But tests/test_channels.py:7-11 asserts isinstance(get_channel('sms'), SmsAdapter) and never exercises adapter behaviour (the siblings at :14-56 do the real work), and tests/test_tcpa_compliance.py:158-163 asserts hasattr(start_outreach,'ALLOWED_TEST_NUMBERS') and isinstance(...,set) while its docstring claims to verify that outreach skips non-allowlisted numbers — it never calls initiate_outreach, the function that actually enforces the allow-list at start_outreach.py:34. Two more assert on source text (tests/test_latency_remediation.py:155-160 greps inspect.getsource). Separately ai_filter.py (9 defs, 192 lines), lead_sourcing.py (4 defs), src/core/orchestrator.py:19, validator.py:14 and the verticals/* classes are imported by nothing but themselves (and by the manual verify_tests.py) — dead code counted in the module denominator.",
+      "evidence": [
+        "AST audit of 38 test modules / 205 test functions: no_assert=0, all-weak=1, skip-without-reason=0, xfail=0, mock-only=0",
+        "assert-kind counts: comparison=398, identity/membership=203, none-check=36, call-truthy=28, shape=6",
+        "tests/test_channels.py:9,11 — isinstance-only",
+        "tests/test_tcpa_compliance.py:161,163 — hasattr/isinstance-only; initiate_outreach (start_outreach.py:25) never called by any test",
+        "tests/test_latency_remediation.py:158-159 — inspect.getsource(state_store._checkpoint_wal) string assertions; source-text assertion, not behaviour",
+        "grep: 'filter_leads|LeadFilterResult' appears only inside ai_filter.py; 'sanitize_lead|deduplicate_leads|validate_leads' only inside lead_sourcing.py; 'process_incoming_message' only inside src/core/orchestrator.py",
+        "verify_tests.py:33-38 — the only exercise of ai_filter.extract_json is a manual script, not pytest"
+      ],
+      "confidence": "high",
+      "impact": "Small in itself — this is the good news of the audit — but the two shape-only tests give false cover for the cold-outreach allow-list and the channel factory, and dead modules will distort any future coverage percentage."
+    }
+  ],
+  "fixes": [
+    {
+      "id": "B7-X1",
+      "finding": "B7-F1",
+      "file": "tests/evals/run_evals.py",
+      "lines": "44-69",
+      "change": "Break the self-fulfilling loop. (1) Add tests/evals/mock_predictions.jsonl keyed by case id holding the pipeline's recorded stage1/stage2 output from a real run. (2) In evaluate_dataset(), when use_mock is True, load that file and use preds[case['id']] instead of building stage1/stage2 from expected_intent/expected_slots; if a case id is absent raise KeyError rather than fabricating a pass. Before -> after at run_evals.py:47-67: the `if use_mock:` block that reads expected_slots/stage2_slots becomes a block that reads mock_predictions.jsonl. (3) tests/evals/test_eval_gate.py:12 becomes `use_mock = not os.environ.get('LIVE_EVALS')` and passes it through, so the gate runs frozen predictions by default and the real model under LIVE_EVALS=1. (4) Keep the six thresholds at test_eval_gate.py:15-30 unchanged — they become meaningful once the input is no longer the answer key.",
+      "risk": "The frozen predictions will initially score below the all-1.0 baseline and the gate will go red. That red is the point; commit the honest baseline.json only after confirming each miss is a real pipeline gap and not a fixture error.",
+      "verify": "`.venv/bin/python -m pytest tests/evals/test_eval_gate.py -q` passes. Then corrupt one intent in mock_predictions.jsonl: the gate MUST fail. Currently intent_accuracy is 1.0 with no reachable failure mode; after the fix one corrupted prediction drops it below 0.95 and turns the test red."
+    },
+    {
+      "id": "B7-X2",
+      "finding": "B7-F2",
+      "file": "tests/conftest.py",
+      "lines": "11-31",
+      "change": "Add one autouse breaker-reset fixture in tests/conftest.py, after setup_test_db:\n\nimport circuit_breaker\nfrom circuit_breaker import CircuitState\n\n@pytest.fixture(autouse=True)\ndef reset_circuit_breakers():\n    breakers = [b for b in vars(circuit_breaker).values()\n                if isinstance(b, circuit_breaker.CircuitBreaker)]\n    def _reset():\n        for b in breakers:\n            b.state = CircuitState.CLOSED\n            b.failure_count = 0\n            b.last_failure_time = 0.0\n    _reset()   # BEFORE the test: a leak must never decide another test's outcome\n    yield\n    _reset()   # AFTER the test: leave no trace for the next file\n\nThen delete the now-redundant local fixtures tests/test_ai_conversation.py:38-44 (_reset_breaker) and tests/test_router_tiers.py:13-20 (_reset_router_breaker). Keep the inline setup line at tests/test_latency_remediation.py:129 (it is setup, not teardown).",
+      "risk": "Any test that silently relied on a breaker being left OPEN will now fail — correctly, and that failure is a bug you want surfaced. Confirm all breakers exported from circuit_breaker.py are CircuitBreaker instances before merging.",
+      "verify": "Both orders must agree. Today: `.venv/bin/python -m pytest tests/test_latency_remediation.py tests/test_ai_conversation.py -q` -> 1 failed / 10 passed, while the reverse order -> 11 passed. After the fix both must be 11 passed. Then: `cd /home/roni/Roni_workspace/t2b/roofing-lead-bot && .venv/bin/python -m pytest $(ls tests/test_*.py | tac) tests/evals -q` must go from 3 failed / 236 passed to 239 passed."
+    },
+    {
+      "id": "B7-X3",
+      "finding": "B7-F5",
+      "file": ".github/workflows/tests.yml",
+      "lines": "new file",
+      "change": "Create CI so the suite runs on every push. New file `.github/workflows/tests.yml`:\n\nname: tests\non: [push, pull_request]\njobs:\n  pytest:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-python@v5\n        with:\n          python-version: '3.12'\n      - run: python -m venv .venv\n      - run: .venv/bin/python -m pip install -r requirements.txt pytest-cov pytest-randomly pytest-timeout\n      - run: .venv/bin/python -m pytest tests/ -q --timeout=60 --cov=. --cov-branch --cov-report=term-missing --cov-fail-under=55\n\nAlso add root `pytest.ini` for local runs:\n\n[pytest]\ntestpaths = tests\naddopts = -q --timeout=120\n\n55 is deliberately low: measured function-entry coverage is 68.9% (215/312) but line coverage will read lower, and a gate that is red on day one gets disabled. Ratchet it 5 points per sprint. Land B7-X2 in the same PR — pytest-randomly will otherwise surface the order bug on the first run.",
+      "risk": "A too-high coverage gate is switched off within a week. Keep 55 initial; also note pytest-timeout will convert the flaky timing tests in B7-F4 into failures rather than hangs, which is the desired behaviour.",
+      "verify": "`cd /home/roni/Roni_workspace/t2b/roofing-lead-bot && .venv/bin/python -m pip install pytest-cov pytest-randomly pytest-timeout && .venv/bin/python -m pytest tests/ -q --cov=. --cov-branch --cov-fail-under=55` exits 0 and prints a coverage table naming api/, src/, ai_conversation.py and state_store.py. The GitHub Actions job shows green on the PR."
+    },
+    {
+      "id": "B7-X4",
+      "finding": "B7-F1",
+      "file": "tests/test_golden_transcript.py",
+      "lines": "new file",
+      "change": "Add the missing golden-transcript conversation test (multi-turn state evolution, not reply text). Skeleton:\n\nimport json, os, pytest\nfrom src.core.pipeline import run_inbound\n\nGOLDEN = os.path.join(os.path.dirname(__file__), 'evals', 'golden_transcript.jsonl')\n\ndef _load():\n    with open(GOLDEN) as f:\n        return [json.loads(l) for l in f if l.strip()]\n\n@pytest.mark.parametrize('case', _load(), ids=lambda c: c['id'])\ndef test_transcript_state_evolution(case):\n    lead_state = {}\n    for turn in case['turns']:\n        res = run_inbound(turn['input'], lead_state=lead_state,\n                          mock_llm_result=turn['stub_llm'])\n        exp = turn['expected']\n        assert res.intent.value == exp['intent']\n        assert res.needs_human_review is exp['needs_human_review']\n        populated = {k for k in res.extraction.model_fields\n                     if getattr(res.extraction, k).value is not None}\n        assert populated == set(exp['populated_slots'])\n    assert lead_state.get('injection_count', 0) == case['final_injection_count']\n\nstub_llm per turn is FROZEN data in the jsonl — never derived from exp. Cover at least: (a) a 3-turn emergency leak, vague turn 1 then sqft+address in turn 3, asserting the populated-slot set grows monotonically; (b) a returning lead whose turn 2 updates sqft 2000 -> 3800; (c) STOP mid-transcript asserting intent optout and no further slot extraction.",
+      "risk": "Hand-written stub replies measure the fixture author, not the pipeline. Record them once from a real run and commit, same discipline as mock_predictions.jsonl in B7-X1.",
+      "verify": "`.venv/bin/python -m pytest tests/test_golden_transcript.py -q` passes with >=3 cases collected. Then mutate src/core/pipeline.py (e.g. remove the hallucination-drop guard) and confirm the test goes red — a transcript test that cannot be broken by corrupting the pipeline is another tautology."
+    },
+    {
+      "id": "B7-X5",
+      "finding": "B7-F3",
+      "file": "tests/test_cost_regression.py",
+      "lines": "new file",
+      "change": "Add the missing cost-regression test: tokens and model calls per turn must not exceed a pinned budget, and the tenant budget guard must exist. Skeleton:\n\nimport json, pytest, ai_conversation\n\nTOKEN_BUDGET_PER_TURN = 350   # matches ai_conversation.py:277 max_tokens\nCALL_BUDGET_PER_TURN = 1\n\n@pytest.fixture\ndef capture(monkeypatch):\n    seen = {'calls': 0, 'max_tokens': []}\n    class C:\n        is_closed = False\n        async def post(self, url, json=None, headers=None):\n            seen['calls'] += 1\n            seen['max_tokens'].append(json.get('max_tokens'))\n            return type('R', (), {\n                'json': lambda s: {'choices': [{'message': {'content':\n                    json.dumps({'response': 'ok', 'intent': 'question'})}}],\n                    'usage': {'prompt_tokens': 10, 'completion_tokens': 4}},\n                'raise_for_status': lambda s: None})()\n    monkeypatch.setattr(ai_conversation, '_client', C())\n    return seen\n\ndef test_turn_cost_is_bounded(capture):\n    res = ai_conversation.generate_response_sync('Need a quote for a 2400 sqft TPO roof')\n    assert capture['calls'] <= CALL_BUDGET_PER_TURN\n    assert max(capture['max_tokens']) <= TOKEN_BUDGET_PER_TURN\n    assert res['usage']['completion_tokens'] <= TOKEN_BUDGET_PER_TURN\n\ndef test_tenant_token_budget_refuses_when_exhausted():\n    # free_tier.py:122 has ZERO test references today. This is the money guard.\n    from free_tier import TenantBudgetManager\n    ok, remaining = TenantBudgetManager.check_and_consume_llm_tokens(\n        't_budget_test', estimated_tokens=10**9)\n    assert ok is False\n    assert remaining >= 0\n\nAdd a third test running 20 sequential turns asserting mean prompt_tokens per turn stays under a pinned number, so system-prompt bloat fails the build.",
+      "risk": "Read free_tier.py:122 in full before writing the second test — match its real signature; if it takes a conn, pass state_store._get_conn(). If it is not wired into any call path at all, that is itself a finding for another track.",
+      "verify": "`.venv/bin/python -m pytest tests/test_cost_regression.py -q` passes. Then temporarily raise TOKEN_BUDGET_PER_TURN and confirm the assertion is genuinely comparing captured data to the constant (not constant-vs-constant)."
+    },
+    {
+      "id": "B7-X6",
+      "finding": "B7-F3",
+      "file": "tests/test_payment_idempotency.py",
+      "lines": "new file",
+      "change": "Widen payment idempotency beyond the one event type already covered. tests/test_stripe_webhook.py:108-112 proves checkout.session.completed does not double-credit; the other money events are untested. Skeleton:\n\nimport json, threading, pytest, state_store\nfrom app import app\n\n@pytest.fixture\ndef client(monkeypatch):\n    monkeypatch.setenv('ALLOW_MOCK_WEBHOOKS', '1')\n    app.config['TESTING'] = True\n    with app.test_client() as c:\n        yield c\n\n@pytest.mark.parametrize('event_type', [\n    'checkout.session.completed', 'invoice.paid',\n    'customer.subscription.updated', 'charge.refunded'])\ndef test_event_never_double_applies(client, event_type):\n    payload = {'id': f'evt_idem_{event_type}', 'type': event_type,\n               'data': {'object': {'customer': 'cus_idem', 'amount_total': 1500,\n                        'metadata': {'contractor_id': 'ct_idem_1', 'credits': '3'}}}}\n    assert client.post('/webhooks/stripe', json=payload).status_code == 200\n    bal1 = _balance('ct_idem_1')\n    r2 = client.post('/webhooks/stripe', json=payload)\n    assert r2.get_json().get('status') == 'duplicate'\n    assert _balance('ct_idem_1') == bal1\n\ndef test_concurrent_replay_delivers_credits_once(client):\n    payload = {'id': 'evt_replay_race', 'type': 'checkout.session.completed',\n               'data': {'object': {'amount_total': 1500,\n                        'metadata': {'contractor_id': 'ct_idem_2', 'credits': '3'}}}}\n    out = []\n    def fire():\n        with app.test_client() as c:\n            out.append(c.post('/webhooks/stripe', json=payload))\n    ts = [threading.Thread(target=fire) for _ in range(6)]\n    [t.start() for t in ts]; [t.join() for t in ts]\n    assert _balance('ct_idem_2') == 3   # exactly once, not 6x\n\nCreate ct_idem_1/ct_idem_2 with credit_balance 0 in a fixture and delete them after, as tests/test_stripe_webhook.py:17-32 does. _balance is the helper at tests/test_stripe_webhook.py:35-41.",
+      "risk": "If the webhook handler only credits on checkout.session.completed, the parametrized test will assert duplicate on events that never touch the balance — fine, but assert _balance before/after explicitly so the test cannot pass vacuously.",
+      "verify": "`.venv/bin/python -m pytest tests/test_payment_idempotency.py -q` passes. Remove the event-id dedupe in the handler and confirm the concurrent-replay test fails — that proves it is testing the guard, not the mock."
+    },
+    {
+      "id": "B7-X7",
+      "finding": "B7-F3",
+      "file": "tests/test_optout_enforcement.py",
+      "lines": "new file",
+      "change": "The opt-out keyword matrix exists (tests/test_tcpa_compliance.py:18-36) but enforcement at the send boundary is only checked for one direct SMS call, and the actual cold-outreach allow-list gate is never executed. Add the enforcement tests. Skeleton:\n\nimport pytest, state_store\nfrom src.channels.sms import SmsAdapter\nfrom src.channels.telegram import TelegramAdapter\n\ndef test_optout_is_channel_agnostic():\n    phone = '+19545550123'\n    state_store.record_optout('sms', phone, 'STOP')\n    for adapter in (SmsAdapter(), TelegramAdapter()):\n        res = adapter.send_text(phone, 'marketing follow-up')\n        assert res.get('status') in ('refused_optout', 'skipped_optout'), (\n            f'{type(adapter).__name__} sent to an opted-out number: {res}')\n\ndef test_optout_survives_new_session():\n    phone = '+19545550124'\n    state_store.record_optout('sms', phone, 'STOP')\n    state_store.cleanup_connections()\n    assert state_store.is_opted_out(phone) is True\n\ndef test_cold_outreach_allowlist_actually_blocks(monkeypatch):\n    # tests/test_tcpa_compliance.py:158-163 only asserts hasattr/isinstance today.\n    import start_outreach\n    sent = []\n    monkeypatch.setattr(start_outreach, 'send_sms',\n                        lambda to, body: sent.append(to), raising=False)\n    monkeypatch.setattr(start_outreach, 'ALLOWED_TEST_NUMBERS', {'+1234567890'})\n    monkeypatch.setenv('T2B_OUTREACH_NUMBERS', '+19995550000')\n    start_outreach.initiate_outreach()\n    assert sent == [], f'cold outreach escaped the allow-list to {sent}'\n\nRead start_outreach.py:25-49 first and match the real send function name; the point is that some non-allowlisted number must be attempted and then NOT sent.",
+      "risk": "start_outreach may read its target list from a different source than T2B_OUTREACH_NUMBERS; read the module before writing the monkeypatch, and monkeypatch whatever it actually reads.",
+      "verify": "`.venv/bin/python -m pytest tests/test_optout_enforcement.py -q` passes. Then delete the allow-list check at start_outreach.py:34 and confirm test_cold_outreach_allowlist_actually_blocks fails — that is what makes it a real test rather than the hasattr assertion it replaces."
+    },
+    {
+      "id": "B7-X8",
+      "finding": "B7-F3",
+      "file": "tests/test_pipeline_e2e.py",
+      "lines": "new file",
+      "change": "Add the missing pipeline end-to-end test: one inbound webhook through enqueue -> drain -> LLM stub -> outbound send -> persisted state, asserting the whole chain, not one stage. Skeleton:\n\nimport pytest, state_store\nfrom app import app\nfrom worker import enqueue_inbound_turn, drain_queue\n\n@pytest.fixture\ndef client():\n    app.config['TESTING'] = True\n    with app.test_client() as c:\n        yield c\n\ndef test_inbound_to_outbound_full_chain(client, monkeypatch):\n    phone = '+19545557700'\n    delivered = []\n    import worker, ai_conversation\n    class A:\n        def send_text(self, to, body):\n            delivered.append((to, body)); return {'sid': 'SM_e2e'}\n    monkeypatch.setattr(worker, 'get_channel', lambda ch: A())\n    monkeypatch.setattr(ai_conversation, 'generate_response_sync',\n        lambda *a, **k: {'response': 'Would you like:\\n1. Buy now\\n2. Schedule a call',\n                         'intent': 'buy', 'usage': {}})\n\n    r = client.post('/webhooks/twilio-sms',\n                    data={'From': phone, 'Body': 'Need a new roof, 2400 sqft'})\n    assert r.status_code == 200 and r.get_json()['status'] == 'accepted'\n    assert delivered == []                       # hot path must not send inline\n\n    assert drain_queue(limit=10) >= 1\n    assert [d for d in delivered if d[0] == phone], 'queued turn never delivered'\n    assert drain_queue(limit=10) == 0            # exactly once\n\n    turn = state_store._get_conn().execute(\n        'SELECT status FROM outbound_messages WHERE user_number = ?',\n        (phone,)).fetchone()\n    assert turn is not None and turn[0] in ('sent', 'delivered')\n\nThis is the union of tests/test_latency_remediation.py:48-72 (drain) and :19-45 (fast ack); today the two halves are never run as one chain.",
+      "risk": "Table names/columns must match worker.py:220-249; read it first. If the status value differs, assert membership in the real set rather than pinning a guess.",
+      "verify": "`.venv/bin/python -m pytest tests/test_pipeline_e2e.py -q` passes. Then break worker.process_one_turn (return early) and confirm the test fails at the delivered assertion — proving the chain is joined."
+    },
+    {
+      "id": "B7-X9",
+      "finding": "B7-F3",
+      "file": "tests/test_uncovered_guards.py",
+      "lines": "new file",
+      "change": "Give the remaining never-executed money/auth guards a direct test each, in one file. Skeleton:\n\nimport pytest, state_store\nfrom app import app\n\ndef test_logout_invalidates_session(client_auth):\n    # api/auth.py:324 logout — 0 test references today.\n    assert client_auth.post('/api/auth/logout').status_code in (200, 204)\n    # after logout the same session must not authenticate\n    assert client_auth.get('/api/me').status_code == 401\n\ndef test_credit_grant_writes_ledger():\n    # subscriptions.py:221 SubscriptionManager.record_credit_grant — 0 references.\n    from subscriptions import SubscriptionManager\n    cid = 'ct_grant_test'\n    conn = state_store._get_conn()\n    with conn:\n        conn.execute('INSERT OR REPLACE INTO contractor_account '\n                     '(contractor_id, email, credit_balance) VALUES (?,?,0)',\n                     (cid, 'grant@test.local'))\n    SubscriptionManager.record_credit_grant(cid, 5, reason='test_grant')\n    bal = conn.execute('SELECT credit_balance FROM contractor_account '\n                       'WHERE contractor_id=?', (cid,)).fetchone()[0]\n    assert bal == 5   # grant must actually land\n\ndef test_api_settings_and_subscription_routes_respond(client_auth):\n    # api/settings.py:12 and api/subscription.py:11 are never called (smoke.sh\n    # never hits them either).\n    assert client_auth.get('/api/settings').status_code in (200, 401)\n    assert client_auth.get('/api/subscription').status_code in (200, 401)\n\nwire client_auth to the create_session_token + set_cookie pattern at tests/test_concurrency_idempotency_credits.py:122-130. Read each target line before writing the assertion; the exact route paths and status codes must come from the code, not from this skeleton.",
+      "risk": "Route paths and the exact expected statuses must be read from api/settings.py and api/subscription.py — guessing a path produces a passing 404 assertion. If a route is intentionally admin-only, assert 403 explicitly.",
+      "verify": "`.venv/bin/python -m pytest tests/test_uncovered_guards.py -q` passes, and the profiled coverage run must show api/auth.py:324 logout and subscriptions.py:221 record_credit_grant leave the never-called set. Command: `.venv/bin/python -m pytest tests/ -q --cov=. --cov-report=term-missing` and grep the report for those lines."
+    }
+  ],
+  "verification_plan": "Reproduce every number in this report from the repo root /home/roni/Roni_workspace/t2b/roofing-lead-bot with the repo venv.\n\n1) SUITE, RUN TWICE (flakiness — finding B7-F4).\n   `.venv/bin/python -m pytest tests/ -q`   # run 1\n   `.venv/bin/python -m pytest tests/ -q`   # run 2\n   Measured here: run 1 = 1 failed / 238 passed in 25.61s (FAILED tests/test_ai_conversation.py::test_loop_pool_parallelizes_concurrent_sync_calls, 'pooled wall time 5.53s'); runs 2/3/4 = 239 passed in 28.98s / 35.52s / 27.33s. A suite whose result depends on machine load is a finding in itself. Collect count: `.venv/bin/python -m pytest tests/ -q --collect-only | tail -1` -> 239 tests collected.\n\n2) ORDER-DEPENDENCE (finding B7-F2).\n   `.venv/bin/python -m pytest tests/test_latency_remediation.py tests/test_ai_conversation.py -q`  -> expected 1 failed / 10 passed\n   `.venv/bin/python -m pytest tests/test_ai_conversation.py tests/test_latency_remediation.py -q`  -> expected 11 passed\n   Full suite reversed: `.venv/bin/python -m pytest $(ls tests/test_*.py | tac) tests/evals -q`   -> measured 3 failed / 236 passed in 53.88s (fails: test_latency_remediation.py::test_two_door_model_routing_payload, ::test_deepseek_breaker_trips_after_3_failures, test_ai_conversation.py::test_generate_response_success_parses_intent). The two-file pair is reproducible 2/2; the reverse full run is the broader signal.\n\n3) EVAL TAUTOLOGY (finding B7-F1).\n   Read tests/evals/run_evals.py:47-69 and tests/evals/test_eval_gate.py:12. Proof the gate cannot fail for a model reason: temporarily change one expected_intent in tests/evals/golden_extraction.jsonl AND leave the case's expected label untouched in the mock construction — the score does not move, because the mock is rebuilt from the same label. Cleanest single-command proof: `.venv/bin/python tests/evals/run_evals.py | grep intent_accuracy` prints 1.0 for the mocked path; the real path requires RUN_LLM_EVALS=1 and no test ever sets it.\n\n4) COVERAGE / NEVER-CALLED FUNCTIONS (finding B7-F3).\n   Canonical, once a coverage tool exists: `.venv/bin/pip install pytest-cov && .venv/bin/python -m pytest tests/ -q --cov=. --cov-branch --cov-report=term-missing` then look for 0% on free_tier.py, api/auth.py (logout), subscriptions.py, supervisor_handoff.py, src/core/scheduler.py, src/llm/router.py.\n   Tool-free reproduction used in this report (the venv has no pip and no coverage module): a pytest plugin that installs `sys.setprofile` AND `threading.setprofile` recording call events whose co_filename starts with the repo root and excludes /tests/ and /.venv/, then AST-diffing every top-level def against the recorded co_firstlineno/co_qualname set. Measured: 239 passed in 52.66s, 97 of 312 defs never entered (31.1%). Cross-check each named function with `grep -rn '<name>' tests/ --include='*.py' | wc -l` — e.g. check_and_consume_llm_tokens = 0, record_credit_grant = 0, logout = 0, trigger_supervisor_handoff = 0, start_scheduler = 0, generate_candidates = 0.\n\n5) ASSERTION AUDIT (finding B7-F6).\n   Re-derive with an AST walk over tests/**: for each test function collect ast.Assert nodes not nested in a nested function, classify the test expression (Constant / Name / Attribute / Compare-is-None / isinstance-hasattr / call), then report tests whose entire assertion set is weak or shape-only. Measured: 38 modules, 205 test functions, no_assert=0, all-weak=1, skip-without-reason=0, xfail=0, mock-only=0; kinds = comparison 398, identity/membership 203, none-check 36, call-truthy 28, shape 6. Cross-check: `grep -rn 'assert hasattr\\|assert isinstance\\|assert callable' tests/` returns the 6 shape assertions.\n\n6) ISOLATION.\n   `md5sum user_state.db` before and after the full suite -> identical (measured; suite never writes the real DB). tests/conftest.py:13-31 monkeypatches state_store.DB_FILE to tempfile.mkdtemp and calls cleanup_connections() both sides, which is why. The one real-DB write in the repo is scripts/smoke.sh:145 (manual, not pytest).\n\n7) CI ABSENCE.\n   `ls .github Makefile tox.ini setup.cfg pyproject.toml pytest.ini .pre-commit-config.yaml` all absent; `ls tests/perf/` shows no test_*.py, so the gates at tests/perf/probe_latency.py:105-114 are never collected.",
+  "external_research": [
+    {
+      "what": "pytest-cov (pytest plugin) + coverage.py (engine)",
+      "url": "https://pytest-cov.readthedocs.io/en/latest/",
+      "why": "The repo has no coverage measurement at all, which is why B7-F3 went unnoticed. `pytest --cov=. --cov-branch --cov-report=term-missing --cov-fail-under=55` gives the missing line/branch table and the CI gate. coverage.py 7.12+ reports statement and branch totals separately, so the branch number can be read honestly.",
+      "license": "MIT (pytest-cov) / Apache-2.0 (coverage.py)",
+      "verdict": "adopt"
+    },
+    {
+      "what": "mutmut 3.x — mutation testing for Python 3",
+      "url": "https://mutmut.readthedocs.io/en/latest/",
+      "why": "Line coverage says a function ran; mutmut says whether any assertion would have noticed it change. This is the exact instrument for B7-F6: it would kill the two shape-only tests and would expose tests that assert status codes without checking state. Run it nightly, scoped, not on every commit — a full run over this repo would be very slow.",
+      "license": "BSD-3-Clause",
+      "verdict": "adapt (nightly, scoped to free_tier.py, subscriptions.py, pricing.py, api/leads.py — the money paths — rather than the whole tree)"
+    },
+    {
+      "what": "Hypothesis — property-based testing",
+      "url": "https://hypothesis.readthedocs.io/en/latest/",
+      "why": "Three functions in this repo are pure input->output with wide input spaces and hand-picked examples: src/core/pipeline.py slot evidencing, state_store.find_fuzzy_duplicate_lead (already has a documented recall gap at tests/test_perf_db_remediation.py:120-128 that Hypothesis would find more of), src/channels/sms.py phone normalisation, and pricing.py. Property tests here find edge cases the 50 hand-written golden cases will never contain.",
+      "license": "MPL-2.0",
+      "verdict": "adapt (target the four named functions; do not property-test HTTP routes or the DB layer)"
+    },
+    {
+      "what": "pytest-randomly — random test order + seeded RNG",
+      "url": "https://github.com/pytest-dev/pytest-randomly",
+      "why": "Directly detects B7-F2. It shuffles modules/classes/functions, prints the seed, and forces hidden order dependencies to fail. The repo already suffered this and patched half of it by hand in tests/test_router_tiers.py:13-20; this makes the fix structural instead of per-file. Add `--randomly-seed=last` in CI.",
+      "license": "MIT",
+      "verdict": "adopt"
+    },
+    {
+      "what": "pytest-timeout — per-test wall-clock timeout",
+      "url": "https://pypi.org/project/pytest-timeout/",
+      "why": "Complements B7-F4. The suite already contains real sleeps (tests/test_ai_conversation.py:110, tests/test_router_tiers.py:82-84) plus one thread-pool stall that measured 5.53s; a timeout turns a hung or pathological run into a named failure instead of a CI job that burns the whole budget. Also add `@pytest.mark.slow` and deselect it on request using the markers block in pytest.ini (B7-X3).",
+      "license": "MIT",
+      "verdict": "adopt"
+    },
+    {
+      "what": "scripts/smoke.sh (existing in-repo, not pytest)",
+      "url": "scripts/smoke.sh",
+      "why": "It is the closest thing to an end-to-end check the repo has (13 curl assertions across pages, pricing strings, health circuit, authenticated endpoints). It should be wired into CI rather than rewritten — but line 145 writes a smoke_contractor row into the live DB, so it must first be pointed at a temp DB the way tests/conftest.py:13-31 does.",
+      "license": "in-repo, n/a",
+      "verdict": "adapt (convert to a CI step after the DB-path fix; do not run it against production)"
+    }
+  ],
+  "open_questions": [
+    "Is tests/evals the only quality gate anyone has actually run? baseline.json is timestamped 2026-09-02 and all-perfect; I could not determine whether it was ever produced by evaluate_dataset(..., use_mock=False). A single run with RUN_LLM_EVALS=1 and real DEEPSEEK credentials would settle the true intent/slot accuracy. No .env exists here, so I could not run it.",
+    "free_tier.py:122 check_and_consume_llm_tokens and :141 check_and_consume_channel_budget are never called by tests — but are they called by production code at all? If nothing calls them, the tenant spend cap is dead code, which is a money finding above my track's scope. Settle by grepping the call graph from app.py/worker.py, not by reading free_tier.py alone.",
+    "src/core/orchestrator.py, ai_filter.py, lead_sourcing.py, validator.py and verticals/* are never imported by production code they do not define themselves. Confirm whether they are legacy modules scheduled for deletion or reached by a dynamic import (importlib/entry point) I did not find. If dead, the '32 test files / ~117 tracked files' framing of the product surface needs correcting, and they should not count toward any coverage denominator.",
+    "The reverse-order full-suite run failed 3 tests and the two-file reversed pair passed with no code change between them, so at least one failure besides the breaker leak is load-sensitive. I could not isolate which without a quiet machine — a `pytest --randomly-seed=<seed>` run on an idle box would separate the deterministic order bug (B7-F2) from the timing flakes (B7-F4) exactly.",
+    "No coverage plugin can be installed here (`.venv/bin/pip` is absent and no coverage/hypothesis module is importable), so B7-F3 is measured by call-event tracing, which proves a function was never ENTERED but says nothing about branch coverage inside functions that were entered. Once pytest-cov is installed, the line/branch numbers may reveal a worse picture than 31.1% function-entry suggests."
+  ]
+}
