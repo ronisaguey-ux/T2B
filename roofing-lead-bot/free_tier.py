@@ -109,17 +109,29 @@ class TrialManager:
 
 
 class TenantBudgetManager:
-    """Enforces daily abuse budgets per tenant: LLM tokens, outbound SMS, and Telegram."""
+    """Enforces daily abuse budgets per tenant: LLM tokens, outbound SMS, and Telegram.
+
+    Also carries a PLATFORM-WIDE ceiling. A per-tenant budget alone is trivially
+    dodged by spreading traffic across many phone numbers — each one is a
+    different tenant key, so an attacker with N numbers gets N x the budget. The
+    platform check is the backstop that makes the total bounded regardless.
+    """
     MAX_DAILY_LLM_TOKENS = 50_000
     MAX_DAILY_SMS = 100
     MAX_DAILY_TELEGRAM = 500
+
+    # Platform ceiling. Generous enough that normal traffic never touches it —
+    # it exists to bound a runaway or an attack, not to ration real use.
+    MAX_DAILY_PLATFORM_LLM_TOKENS = 5_000_000
+    MAX_DAILY_PLATFORM_SMS = 5_000
+    PLATFORM_KEY = "platform"
 
     @staticmethod
     def _get_today_key() -> str:
         return datetime.now().strftime("%Y-%m-%d")
 
     @classmethod
-    def check_and_consume_llm_tokens(cls, tenant_id: str, estimated_tokens: int = 400) -> tuple[bool, int]:
+    def check_and_consume_llm_tokens(cls, tenant_id: str, estimated_tokens: int = 1000) -> tuple[bool, int]:
         """Check daily LLM budget. Returns (allowed: bool, retry_after_seconds: int)."""
         state = get_user_state(f"budget:{tenant_id}")
         today = cls._get_today_key()
@@ -135,6 +147,33 @@ class TenantBudgetManager:
         usage["llm_tokens"] = used + estimated_tokens
         state[today] = usage
         save_user_state(f"budget:{tenant_id}", state)
+        return True, 0
+
+    @classmethod
+    def check_and_consume_platform_budget(cls, estimated_tokens: int = 1000) -> tuple[bool, int]:
+        """The platform-wide ceiling. Returns (allowed: bool, retry_after_seconds: int).
+
+        Call alongside the per-tenant check. Bounds total daily spend no matter
+        how many distinct tenants the traffic is spread across.
+        """
+        state = get_user_state(f"budget:{cls.PLATFORM_KEY}")
+        today = cls._get_today_key()
+        usage = state.get(today, {})
+        used = usage.get("llm_tokens", 0)
+
+        if used + estimated_tokens > cls.MAX_DAILY_PLATFORM_LLM_TOKENS:
+            now = datetime.now()
+            midnight = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+            retry_after = int((midnight - now).total_seconds())
+            logger.critical(
+                "PLATFORM LLM BUDGET EXHAUSTED: %s + %s > %s tokens today — refusing LLM work",
+                used, estimated_tokens, cls.MAX_DAILY_PLATFORM_LLM_TOKENS,
+            )
+            return False, max(retry_after, 60)
+
+        usage["llm_tokens"] = used + estimated_tokens
+        state[today] = usage
+        save_user_state(f"budget:{cls.PLATFORM_KEY}", state)
         return True, 0
 
     @classmethod

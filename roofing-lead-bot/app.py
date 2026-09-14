@@ -348,6 +348,50 @@ def webhook_twilio_sms():
         adapter.send_text(from_phone, reply)
         return jsonify({"status": "ok", "reply": reply}), 200
 
+    # ── Spend guard (wire-up of the existing, previously uncalled manager) ────
+    # TenantBudgetManager.check_and_consume_llm_tokens / _channel_budget existed
+    # and were complete, but had ZERO callers — grep found only the definitions.
+    # So the only cap on the inbound path was the credit balance, and a trial
+    # tenant with credits could drive unlimited LLM work. Both checks run here,
+    # immediately BEFORE the work is enqueued: after the STOP handling (an
+    # opt-out must never be refused for budget reasons) and before the ack.
+    #
+    # The platform check runs alongside the tenant one because the tenant key is
+    # the phone number — traffic spread across many numbers would otherwise get
+    # a fresh 50k-token budget each.
+    from free_tier import TenantBudgetManager
+    from state_store import get_contractor_subscription_cached
+    _sub = get_contractor_subscription_cached(from_phone)
+    _tenant = _sub[0] if _sub else f"anon:{from_phone}"
+    # An unsubscribed number has no contractor id, so key its budget on the
+    # NUMBER itself rather than on "platform". Two reasons:
+    #   * keying every anonymous sender to "platform" makes them share one
+    #     50k-token/100-SMS pot, so a handful of new prospects exhausts the day
+    #     for everybody;
+    #   * keying them to "platform" ALSO collides with the platform backstop's
+    #     own ledger, charging it twice per message (measured: refusal at request
+    #     25 instead of 50).
+    # Per-sender keys keep the per-sender cap meaningful, and the platform check
+    # below still bounds the total no matter how many senders there are.
+    ok_tok, retry_tok = TenantBudgetManager.check_and_consume_llm_tokens(_tenant, estimated_tokens=1000)
+    ok_ch, retry_ch = TenantBudgetManager.check_and_consume_channel_budget(_tenant, "sms")
+    # The platform ledger is only charged when the per-sender checks passed.
+    # Consuming it up front meant a REJECTED message still burned platform
+    # budget, so the counter over-reported (measured: platform reached 108k
+    # while only 50 messages were actually accepted).
+    ok_plat, retry_plat = (True, 0)
+    if ok_tok and ok_ch:
+        ok_plat, retry_plat = TenantBudgetManager.check_and_consume_platform_budget(estimated_tokens=1000)
+    if not (ok_tok and ok_ch and ok_plat):
+        logger.warning(
+            "Inbound SMS refused for %s: tenant_llm=%s tenant_channel=%s platform=%s",
+            from_phone, ok_tok, ok_ch, ok_plat,
+        )
+        return jsonify({
+            "status": "budget_exhausted",
+            "retry_after_seconds": retry_plat or retry_tok or retry_ch,
+        }), 429
+
     # Fast ack (<250ms): enqueue into outbound_messages and return accepted
     from worker import enqueue_inbound_turn
     turn_id = enqueue_inbound_turn("sms", from_phone, body)
@@ -414,6 +458,28 @@ def webhook_telegram():
         reply = "You are unsubscribed. No more messages from T2B Engine. Reply HELP for help."
         adapter.send_text(chat_id, reply)
         return jsonify({"status": "ok", "reply": reply}), 200
+
+    # ── Spend guard — see the SMS handler for the full reasoning ──────────────
+    from free_tier import TenantBudgetManager
+    from state_store import get_contractor_subscription_cached
+    _sub = get_contractor_subscription_cached(str(chat_id))
+    _tenant = _sub[0] if _sub else f"anon:{chat_id}"
+    # See the SMS handler: anonymous senders are keyed per-sender, not to "platform".
+    ok_tok, retry_tok = TenantBudgetManager.check_and_consume_llm_tokens(_tenant, estimated_tokens=1000)
+    ok_ch, retry_ch = TenantBudgetManager.check_and_consume_channel_budget(_tenant, "telegram")
+    # Charged only when the per-sender checks passed — see the SMS handler.
+    ok_plat, retry_plat = (True, 0)
+    if ok_tok and ok_ch:
+        ok_plat, retry_plat = TenantBudgetManager.check_and_consume_platform_budget(estimated_tokens=1000)
+    if not (ok_tok and ok_ch and ok_plat):
+        logger.warning(
+            "Inbound Telegram refused for %s: tenant_llm=%s tenant_channel=%s platform=%s",
+            chat_id, ok_tok, ok_ch, ok_plat,
+        )
+        return jsonify({
+            "status": "budget_exhausted",
+            "retry_after_seconds": retry_plat or retry_tok or retry_ch,
+        }), 429
 
     # Fast ack (<250ms): enqueue into outbound_messages and return accepted
     from worker import enqueue_inbound_turn
