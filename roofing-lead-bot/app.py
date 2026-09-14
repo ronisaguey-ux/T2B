@@ -490,6 +490,26 @@ def webhook_stripe():
         data_obj = event.get("data", {}).get("object", {})
         amount_total = data_obj.get("amount_total", 0)
         meta = data_obj.get("metadata", {}) or {}
+
+        # ── Only credit money that has actually been collected ────────────────
+        # checkout.session.completed means the CHECKOUT finished, not that the
+        # payment settled: for asynchronous methods (bank debit, some wallets)
+        # the session completes while payment_status is still 'unpaid'. Nothing
+        # in this handler looked at payment_status, so an unpaid session granted
+        # credits and unlocked a lead immediately. Stripe's own guidance is to
+        # fulfil only on payment_status == 'paid'.
+        #
+        # invoice.payment_succeeded has no payment_status field; it is emitted
+        # only once an invoice is paid, so it is already the settled case.
+        if event_type == "checkout.session.completed":
+            pay_status = data_obj.get("payment_status")
+            if pay_status != "paid":
+                logger.warning(
+                    "Stripe checkout %s completed but payment_status=%r — not crediting "
+                    "(contractor=%s plan=%s). Will credit when the payment settles.",
+                    event_id, pay_status, meta.get("contractor_id", ""), meta.get("plan_id", ""),
+                )
+                return jsonify({"status": "awaiting_payment", "event_id": event_id}), 200
         contractor_id = meta.get("contractor_id", "") or data_obj.get("customer", "")
         plan_id = meta.get("plan_id", "")
 
@@ -499,6 +519,7 @@ def webhook_stripe():
         except (TypeError, ValueError):
             credits = settings.credits_per_payment
 
+        plan_obj = None
         if plan_id:
             from pricing import get_plan
             plan_obj = get_plan(plan_id)
@@ -511,6 +532,23 @@ def webhook_stripe():
 
         # M-04: Bound credits strictly to max plan limit (40) to prevent unauthenticated credit inflation
         credits = min(max(credits, 1), 40)
+
+        # ── Reconcile what was actually charged against the plan price ────────
+        # amount_total was read and written to the audit log but never compared
+        # to the plan, so a wrong amount credited exactly as happily as a right
+        # one. The webhook is signature-verified, so this cannot be forged — the
+        # value is knowing when a real event does not match, which means either
+        # a mis-configured price, a discount that was not intended, or a bug on
+        # the Stripe side. Alert loudly; do NOT block, because legitimate
+        # discounts and proration are expected to differ.
+        if plan_obj and amount_total:
+            expected_cents = plan_obj.monthly_price_cents
+            if int(amount_total) < int(expected_cents):
+                logger.critical(
+                    "Stripe amount mismatch: charged %s cents but %s costs %s cents "
+                    "(contractor=%s event=%s) — crediting anyway, investigate pricing config",
+                    amount_total, plan_id, expected_cents, contractor_id, event_id,
+                )
 
         lead_id = meta.get("lead_id", "")
         if contractor_id:

@@ -54,7 +54,7 @@ def test_stripe_webhook_idempotency(client, monkeypatch):
     event_payload = {
         "id": "evt_test_unique_998877",
         "type": "checkout.session.completed",
-        "data": {"object": {"customer": "cus_123", "amount_total": 4000}}
+        "data": {"object": {"payment_status": "paid", "customer": "cus_123", "amount_total": 4000}}
     }
     
     # First delivery
@@ -77,7 +77,7 @@ def test_stripe_webhook_production_rejects_unsigned_events(client, monkeypatch):
     res = client.post(
         "/webhooks/stripe",
         json={"id": "evt_prod_unsigned_1", "type": "checkout.session.completed",
-              "data": {"object": {"customer": "cus_hax"}}},
+              "data": {"object": {"payment_status": "paid", "customer": "cus_hax"}}},
     )
     assert res.status_code == 503
     assert "not configured" in res.get_json().get("error", "")
@@ -89,7 +89,7 @@ def test_stripe_webhook_credits_contractor_from_metadata(client, contractor, mon
     event_payload = {
         "id": "evt_test_credit_1",
         "type": "checkout.session.completed",
-        "data": {"object": {"customer": "cus_123", "amount_total": 1500, "metadata": {"contractor_id": contractor, "credits": "3"}}}
+        "data": {"object": {"payment_status": "paid", "customer": "cus_123", "amount_total": 1500, "metadata": {"contractor_id": contractor, "credits": "3"}}}
     }
     res = client.post("/webhooks/stripe", json=event_payload)
     assert res.status_code == 200
@@ -119,7 +119,7 @@ def test_stripe_webhook_clamps_mismatched_plan_credits(client, contractor, monke
     event_payload = {
         "id": "evt_test_clamp_1",
         "type": "checkout.session.completed",
-        "data": {"object": {"amount_total": 1500, "metadata": {"contractor_id": contractor, "plan_id": "growth", "credits": "999"}}}
+        "data": {"object": {"payment_status": "paid", "amount_total": 1500, "metadata": {"contractor_id": contractor, "plan_id": "growth", "credits": "999"}}}
     }
     res = client.post("/webhooks/stripe", json=event_payload)
     assert res.status_code == 200
@@ -174,7 +174,7 @@ def test_stripe_webhook_with_real_secret_rejects_unsigned_request(client, contra
     event_payload = {
         "id": "evt_unsigned_attack_1",
         "type": "checkout.session.completed",
-        "data": {"object": {"amount_total": 4000, "metadata": {"contractor_id": contractor, "credits": "40"}}}
+        "data": {"object": {"payment_status": "paid", "amount_total": 4000, "metadata": {"contractor_id": contractor, "credits": "40"}}}
     }
     before = _balance(contractor)
     res = client.post("/webhooks/stripe", json=event_payload)
@@ -189,7 +189,7 @@ def test_stripe_webhook_with_real_secret_rejects_invalid_signature(client, contr
     event_payload = {
         "id": "evt_bad_sig_attack_1",
         "type": "checkout.session.completed",
-        "data": {"object": {"amount_total": 4000, "metadata": {"contractor_id": contractor, "credits": "40"}}}
+        "data": {"object": {"payment_status": "paid", "amount_total": 4000, "metadata": {"contractor_id": contractor, "credits": "40"}}}
     }
     before = _balance(contractor)
     headers = {"Stripe-Signature": "t=1725200000,v1=invalid_forged_sig_deadbeef"}
@@ -208,8 +208,34 @@ def test_unsigned_stripe_events_cannot_mint_credits_in_production(client, contra
     event_payload = {
         "id": "evt_prod_fraud_mint",
         "type": "checkout.session.completed",
-        "data": {"object": {"amount_total": 5000, "metadata": {"contractor_id": contractor, "credits": "40"}}}
+        "data": {"object": {"payment_status": "paid", "amount_total": 5000, "metadata": {"contractor_id": contractor, "credits": "40"}}}
     }
     res = client.post("/webhooks/stripe", json=event_payload)
     assert res.status_code == 503
     assert _balance(contractor) == before  # Balance is strictly untouched!
+
+
+def test_unpaid_checkout_session_does_not_grant_credits(client, contractor, monkeypatch):
+    """A checkout that COMPLETED but has not been PAID must not credit.
+
+    checkout.session.completed means the checkout finished, not that the money
+    settled: asynchronous methods complete the session while payment_status is
+    still 'unpaid'. Before this guard, such a session granted credits and
+    unlocked a lead immediately. Fulfilment must key on payment_status == 'paid'.
+    """
+    monkeypatch.setenv("ALLOW_MOCK_WEBHOOKS", "1")
+    before = _balance(contractor)
+    event_payload = {
+        "id": "evt_test_unpaid_1",
+        "type": "checkout.session.completed",
+        "data": {"object": {
+            "payment_status": "unpaid",
+            "customer": "cus_123",
+            "amount_total": 1500,
+            "metadata": {"contractor_id": contractor, "credits": "3"},
+        }},
+    }
+    res = client.post("/webhooks/stripe", json=event_payload)
+    assert res.status_code == 200
+    assert res.get_json().get("status") == "awaiting_payment"
+    assert _balance(contractor) == before, "an unpaid session must not change the balance"
