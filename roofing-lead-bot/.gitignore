@@ -9,3 +9,6 @@ __pycache__/
 *.pyc
 .pytest_cache/
 backups/
+
+# Runtime caches
+geocode_cache.json
