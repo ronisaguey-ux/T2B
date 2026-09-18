@@ -1,4 +1,8 @@
 .env
+# Secret backups carry the SAME values as .env (rotation copies). `.env`
+# alone does not cover them, so `git add -A` would commit live rotated secrets.
+.env.bak*
+.env.*.bak*
 *.db
 *.db-wal
 *.db-shm
