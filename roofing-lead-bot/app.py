@@ -151,6 +151,15 @@ def add_security_headers(response):
     elif request.path.endswith(".html") or request.path == "/" or request.path in ("/app", "/auth", "/app/", "/auth/"):
         response.headers["Cache-Control"] = "no-cache"
 
+    # AUTH-VULN-05: auth responses carry the raw session token in the JSON body,
+    # and no Cache-Control was set for them — so an intermediary or a browser
+    # could cache and replay it. JSON API responses must never be stored.
+    # This is additive: it does not change which endpoints exist or what they
+    # return, so no client breaks.
+    if request.path.startswith("/api/") or request.path.startswith("/auth/"):
+        response.headers.setdefault("Cache-Control", "no-store")
+        response.headers.setdefault("Pragma", "no-cache")
+
     # Strict CORS configuration
     origin = request.headers.get("Origin", "")
     allowed = [o.strip() for o in settings.allowed_origins.split(",") if o.strip()]

@@ -98,7 +98,13 @@ def auth_required(f):
         row = _lookup_contractor(contractor_id)
         if row is None:
             return jsonify({"error": "Invalid or expired session"}), 401
-        if payload.get("epoch") is not None and payload["epoch"] != row["session_epoch"]:
+        # AUTH-VULN-02: the epoch claim is REQUIRED, not optional.
+        #
+        # This read `if payload.get("epoch") is not None and ...`, so a token
+        # minted without an epoch claim skipped the comparison entirely and
+        # stayed valid after logout-all or a password reset — which is precisely
+        # what revocation is for. Absence of the claim must fail closed.
+        if payload.get("epoch") != row["session_epoch"]:
             return jsonify({"error": "Invalid or expired session"}), 401
 
         g.user = payload

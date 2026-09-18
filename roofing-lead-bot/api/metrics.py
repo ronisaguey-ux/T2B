@@ -226,9 +226,20 @@ def get_metrics():
 
 @metrics_bp.route("/experiments", methods=["GET"])
 def get_experiments():
-    """Return active experiments and variant assignment for an identifier."""
+    """Return active experiments and variant assignment for an identifier.
+
+    AUTHZ-VULN-04: this is unauthenticated by design (the pricing page may call
+    it before login), but it used to WRITE — assign() persisted an assignments
+    row and an enrollment event, and `identifier` is caller-supplied, so an
+    anonymous loop grew the database without limit.
+
+    The variant is a deterministic hash of (key, identifier), so it is stable
+    without persistence. Persistence is therefore reserved for authenticated
+    callers, who can be attributed to a tenant.
+    """
     from src.core.experiments import assign
     identifier = request.args.get("identifier") or request.args.get("phone") or request.remote_addr or "anonymous"
     exp_key = request.args.get("key") or "Exp1"
-    assignment = assign(identifier, exp_key)
+    authenticated = bool(getattr(g, "contractor_id", None))
+    assignment = assign(identifier, exp_key, persist=authenticated)
     return jsonify(assignment), 200

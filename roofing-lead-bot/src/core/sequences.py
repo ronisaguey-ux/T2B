@@ -1,3 +1,4 @@
+import json
 import logging
 import secrets
 import sqlite3
@@ -63,6 +64,39 @@ def start_sequence(lead_id: str, sequence_id: str = "default_roofing") -> Option
         return None
 
     consent_at, optout_at, phone_e164, lead_data_str = row
+
+    # AUTHZ-VULN-01 pairing: consent may arrive two ways.
+    #
+    # `lead.consent_at` is set when an authenticated (tenant-scoped) caller
+    # records consent. The PUBLIC consent form cannot set it — it has no tenant
+    # to scope by, and doing so unscoped is what let an anonymous POST stamp
+    # consent across every tenant. That form writes consent_record instead, so
+    # the send gate has to consult it or a genuine opt-in would be ignored.
+    #
+    # Keyed by phone, which is also the correct TCPA semantic: consent belongs
+    # to the person holding the phone, not to one tenant's copy of their row.
+    # The lead's number lives in phone_e164 OR in lead_data.phone depending on how
+    # it was ingested, and consent.py normalises to E.164 from the same two
+    # places. Falling back only to phone_e164 would miss every lead whose number
+    # arrived via the JSON payload — caught by test_tcpa_compliance, which seeds
+    # exactly that shape.
+    lookup_phone = phone_e164
+    if not lookup_phone and lead_data_str:
+        try:
+            lookup_phone = (json.loads(lead_data_str) or {}).get("phone") or None
+        except (ValueError, TypeError):
+            lookup_phone = None
+
+    if not consent_at and lookup_phone:
+        try:
+            rec = conn.execute(
+                "SELECT 1 FROM consent_record WHERE phone = ? LIMIT 1", (lookup_phone,)
+            ).fetchone()
+        except sqlite3.Error:
+            rec = None
+        if rec:
+            consent_at = "consent_record"
+
     if not consent_at or optout_at:
         logger.info(f"Refusing sequence start for lead {lead_id}: consent_at={consent_at}, optout_at={optout_at}")
         return None

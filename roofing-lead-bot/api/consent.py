@@ -97,18 +97,26 @@ def capture_consent():
         # NOT trust a client-supplied tenant_id (cross-tenant write). Consent is
         # a per-phone compliance record: mark matching leads' FIRST consent only
         # (consent_at IS NULL) so an existing consent can never be overwritten.
+        # AUTHZ-VULN-01: the lead UPDATE is TENANT-SCOPED or it does not run.
+        #
+        # This endpoint is a public web form, so it is deliberately
+        # unauthenticated — and that is exactly why it must not touch lead rows:
+        # there is no tenant in the request to scope by. The previous `else`
+        # branch ran the same UPDATE with NO tenant predicate, so an anonymous
+        # POST of any phone number stamped consent on EVERY tenant's lead with
+        # that number — a forged TCPA compliance record — and, via the
+        # `lead_id = ?` arm, on any lead at all, since the parameter is a phone.
+        #
+        # The legal artifact is the consent_record row written above, which
+        # happens either way. Consent is resolved by phone at SEND time
+        # (sequences.py), so a genuine opt-in still lets the lead be messaged —
+        # it just no longer rewrites other tenants' rows to achieve it.
         caller_tenant = getattr(g, "contractor_id", None)
         if caller_tenant and isinstance(caller_tenant, str):
             conn.execute(
                 "UPDATE lead SET consent_at = ?, consent_source = 'web_form' "
                 "WHERE (json_extract(lead_data, '$.phone') = ? OR phone_e164 = ? OR lead_id = ?) AND tenant_id = ? AND consent_at IS NULL",
                 (now, e164_phone, e164_phone, e164_phone, caller_tenant)
-            )
-        else:
-            conn.execute(
-                "UPDATE lead SET consent_at = ?, consent_source = 'web_form' "
-                "WHERE (json_extract(lead_data, '$.phone') = ? OR phone_e164 = ? OR lead_id = ?) AND consent_at IS NULL",
-                (now, e164_phone, e164_phone, e164_phone)
             )
 
     logger.info(f"Recorded 10DLC consent for phone {e164_phone} (id: {consent_id})")

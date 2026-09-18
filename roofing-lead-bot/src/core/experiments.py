@@ -11,10 +11,22 @@ def _hash_phone(phone: str) -> str:
     return hashlib.sha256(phone.strip().encode()).hexdigest()[:16]
 
 
-def assign(identifier: str, experiment_key: str = "Exp1") -> Dict[str, Any]:
+def assign(identifier: str, experiment_key: str = "Exp1", persist: bool = True) -> Dict[str, Any]:
     """Assign an identifier (phone, lead_token, session_id) deterministically to an experiment variant.
     Results are consistent, sticky with a 7-day TTL.
     Exp2 is gated at >= 800 pricing_view events in the past 30 days.
+
+    `persist=False` computes the assignment WITHOUT writing to the database.
+
+    AUTHZ-VULN-04: GET /api/experiments is unauthenticated, and this function
+    writes (INSERT OR REPLACE into assignments, plus an experiment_enrolled
+    event). So an anonymous GET performed a database write, and with a
+    caller-chosen `identifier` it was unbounded — every request a new row, a
+    cheap way to grow the DB without limit.
+
+    Persistence is only needed for stickiness, and stickiness here is already a
+    property of the deterministic hash, so an unauthenticated caller still gets
+    a stable answer. The write therefore simply does not happen for them.
     """
     conn = _get_conn()
     p_hash = _hash_phone(identifier)
@@ -46,7 +58,10 @@ def assign(identifier: str, experiment_key: str = "Exp1") -> Dict[str, Any]:
     h_val = int(hashlib.sha256(f"{experiment_key}:{identifier}".encode()).hexdigest(), 16) % 100
     variant = "variant_b" if h_val >= 50 else "variant_a"
 
-    # 4. Save assignment with 7-day TTL
+    # 4. Save assignment with 7-day TTL — authenticated callers only.
+    if not persist:
+        return {"key": experiment_key, "variant": variant, "enrolled": False}
+
     assign_id = f"asgn_{hashlib.md5(f'{p_hash}:{experiment_key}'.encode()).hexdigest()[:12]}"
     try:
         with conn:

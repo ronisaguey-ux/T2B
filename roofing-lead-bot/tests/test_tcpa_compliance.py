@@ -44,7 +44,23 @@ def test_consent_api_requires_checkbox(client):
 
 
 def test_consent_api_captures_valid_consent(client):
-    """B4-T2: POST /api/consent with checkbox true records consent and updates lead."""
+    """B4-T2 / AUTHZ-VULN-01: the public form records consent WITHOUT touching leads.
+
+    This test previously asserted that an unauthenticated POST set
+    `lead.consent_at` — which is exactly the vulnerability. That endpoint is a
+    public web form: it has no tenant in the request, so the UPDATE it ran had no
+    tenant predicate and stamped consent on EVERY tenant's lead holding that
+    number. A forged TCPA compliance record, from an anonymous request.
+
+    The contract now:
+
+      1. the consent_record row is still written — it is the legal artifact;
+      2. no lead row is mutated by an unauthenticated caller;
+      3. consent still REACHES the send gate, because sequences.resolve consent
+         by phone from consent_record. Step 3 is what stops (2) from being a
+         silent feature removal — without it this "fix" would just break
+         consent for every lead who used the public form.
+    """
     phone = "+19545551234"
     conn = state_store._get_conn()
     conn.execute(
@@ -61,18 +77,33 @@ def test_consent_api_captures_valid_consent(client):
         assert data["status"] == "success"
         assert "consent_id" in data
 
-        # Verify DB record
+        # 1. the legal artifact is recorded
         c_row = conn.execute("SELECT phone, checkbox_copy_hash FROM consent_record WHERE phone = ?", (phone,)).fetchone()
         assert c_row is not None
         assert c_row[0] == phone
 
+        # 2. no lead was mutated — the anonymous caller has no tenant to scope by
         l_row = conn.execute("SELECT consent_at, consent_source FROM lead WHERE lead_id = 'lead_cns_1'").fetchone()
         assert l_row is not None
-        assert l_row[0] is not None
-        assert l_row[1] == "web_form"
+        assert l_row[0] is None, (
+            "an unauthenticated consent POST must not stamp lead.consent_at — "
+            "it cannot know which tenant the lead belongs to"
+        )
+
+        # 3. the send gate still honours it, resolved by phone
+        from src.core.sequences import start_sequence
+        run_id = start_sequence("lead_cns_1", "default_roofing")
+        assert run_id is not None, (
+            "consent captured via the public form must still allow the sequence "
+            "to start — otherwise the cross-tenant fix silently disabled consent"
+        )
+        conn.execute("DELETE FROM sequence_run WHERE run_id = ?", (run_id,))
+        conn.execute("UPDATE lead SET sequence_id = NULL, sequence_state = NULL WHERE lead_id = 'lead_cns_1'")
+        conn.commit()
     finally:
         conn.execute("DELETE FROM lead WHERE lead_id = 'lead_cns_1'")
         conn.execute("DELETE FROM consent_record WHERE phone = ?", (phone,))
+        conn.execute("DELETE FROM sequence_run WHERE lead_id = 'lead_cns_1'")
         conn.commit()
 
 
