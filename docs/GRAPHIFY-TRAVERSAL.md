@@ -2,8 +2,9 @@
 
 A code knowledge graph of this repo lives at `graphify-out/graph.json`.
 
-    Built from commit  : 03fdaff9   (verify with `git rev-parse HEAD`)
-    1443 nodes · 3139 edges · 90 communities · 97% EXTRACTED / 3% INFERRED
+    Built from commit  : cd4918f2   (code-only build)
+    HEAD at time of writing: 43c1ca73
+    1,447 nodes · 3,143 edges · 68 communities · 97% EXTRACTED / 3% INFERRED
     Token cost        : 0 (pure AST — no model was called)
 
 It answers questions grep cannot: *who calls this*, *what breaks if I change it*,
@@ -66,28 +67,28 @@ name when unique. A leading underscore may be dropped in the ID form — if
 These have the most edges, so a change to any of them is felt widest. Treat them
 as the review checklist for any refactor.
 
-| # | node | edges | why it matters |
-|---|---|---|---|
-| 1 | `_get_conn()` | **155** | the single DB connection accessor — every query funnels through it |
-| 2 | `create_session_token()` | 31 | session issuance |
-| 3 | `auth_required()` | 27 | the auth decorator on the API surface |
-| 4 | `get_user_state()` | 27 | per-tenant state read |
-| 5 | `run_inbound()` | 24 | the inbound-message pipeline entry |
-| 6 | `save_user_state()` | 23 | per-tenant state write |
-| 7 | `CircuitState` | 21 | breaker |
-| 8 | `find_fuzzy_duplicate_lead()` | 21 | dedupe |
-| 9 | `SubscriptionManager` | 18 | billing |
-| 10 | `request_otp()` | 18 | OTP issuance |
-| 11 | `TelegramAdapter` | 17 | channel |
-| 12 | `get_channel()` | 17 | channel dispatch |
-| 13 | `SmsAdapter` | 16 | channel |
-| 14 | `VerticalConfig` | 16 | per-industry config |
-| 15 | `TokenBucketRateLimiter` | 16 | rate limiting |
-| 16 | `TrialManager` | 16 | trial lifecycle |
-| 17 | `get_plan()` | 16 | plan lookup |
-| 18 | `generate_response()` | 16 | LLM reply |
-| 19 | `_append_context()` | 16 | conversation window |
-| 20 | `handle_inbound_message()` | 16 | message handling |
+| # | node | edges |
+|---|---|---|
+| 1 | `_get_conn()` | 155 |
+| 2 | `state_store.py` | 90 |
+| 3 | `app.py` | 74 |
+| 4 | `logging` | 43 |
+| 5 | `typing` | 43 |
+| 6 | `test_security_remediation.py` | 42 |
+| 7 | `pytest` | 39 |
+| 8 | `test_sequences_and_speed.py` | 38 |
+| 9 | `ai_conversation.py` | 36 |
+| 10 | `os` | 36 |
+| 11 | `lead_enrichment.py` | 36 |
+| 12 | `test_perf_db_remediation.py` | 33 |
+| 13 | `test_perf_fixes.py` | 33 |
+| 14 | `create_session_token()` | 31 |
+| 15 | `json` | 31 |
+| 16 | `auth.py` | 30 |
+| 17 | `leads.py` | 30 |
+| 18 | `sessions.py` | 28 |
+| 19 | `time` | 28 |
+| 20 | `get_user_state()` | 27 |
 
 ## Communities — the real module structure
 
@@ -96,20 +97,20 @@ majority of a community's members live in, so they point at where to open the fi
 
 | nodes | community |
 |---|---|
-| 74 | `tests/test_sequences_and_speed.py` (+10 files) |
-| 50 | `pricing.py` (+5 files) |
-| 50 | `tests/test_security_remediation.py` |
-| 48 | `tests/test_perf_db_remediation.py` |
-| 47 | `ai_conversation.py` |
-| 40 | `verticals/base.py` (+4 files) |
-| 40 | `state_store.py` |
-| 38 | `delivery.py` (+3 files) |
-| 34 | `tests/test_latency_remediation.py` (+2 files) |
-| 33 | `free_tier.py` (+4 files) |
-| 33 | `lead_enrichment.py` (+3 files) |
-| 33 | `tests/test_perf_fixes.py` |
-| 30 | `src/channels/sms.py` (+3 files) |
-| 30 | `api/leads.py` |
+| 76 | `roofing-lead-bot/pricing.py  (+10 files)` |
+| 74 | `roofing-lead-bot/api/leads.py  (+7 files)` |
+| 71 | `roofing-lead-bot/src/channels/sms.py  (+12 files)` |
+| 54 | `roofing-lead-bot/tests/test_ai_conversation.py  (+4 files)` |
+| 52 | `roofing-lead-bot/tests/test_pipeline_stages.py  (+8 files)` |
+| 50 | `roofing-lead-bot/ai_conversation.py` |
+| 50 | `roofing-lead-bot/tests/test_security_remediation.py` |
+| 47 | `roofing-lead-bot/verticals/base.py  (+5 files)` |
+| 47 | `roofing-lead-bot/state_store.py` |
+| 44 | `roofing-lead-bot/tests/test_perf_fixes.py` |
+| 43 | `roofing-lead-bot/tests/test_perf_db_remediation.py` |
+| 41 | `roofing-lead-bot/tests/test_latency_remediation.py  (+4 files)` |
+| 39 | `roofing-lead-bot/tests/test_overture_source.py  (+2 files)` |
+| 34 | `roofing-lead-bot/app.py  (+4 files)` |
 
 Note how many of the largest communities are **test files**. That is a finding in
 itself: the suite clusters tightly around remediation work (`security_remediation`,
