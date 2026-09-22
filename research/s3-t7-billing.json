@@ -1,0 +1,121 @@
+{
+  "agent": "s3-t7",
+  "repo": "t2b",
+  "track": "billing",
+  "commit": "524e7365890951251146a2f46b0345ee7bd1567a",
+  "findings": [
+    {
+      "id": "BILLING-01",
+      "severity": "critical",
+      "confidence": "high",
+      "title": "Stripe checkout session completion does not activate subscription, causing paid credits to be wiped on trial expiration",
+      "evidence": "roofing-lead-bot/app.py:620-643 and roofing-lead-bot/free_tier.py:89-106. In app.py:620-643, when checkout.session.completed arrives, it calls apply_payment_credit but never calls SubscriptionManager.create_subscription(contractor_id, plan_id) or records an active row in the subscription table. In free_tier.py:89-106, check_and_expire_trial checks SELECT tier, status FROM subscription WHERE tenant_id = ? AND status = 'active'. Finding none, it executes UPDATE contractor_account SET credit_balance = 0 WHERE contractor_id = ? AND credit_balance > 0, wiping out all paid credits.",
+      "impact": "Any contractor who registers (receiving a 7-day trial) and then pays $5, $15, or $30 for a Starter, Growth, or Pro subscription will have their purchased credits wiped out to 0 as soon as their trial period expires (7 days after registration). Furthermore, their dashboard reports them as having no active subscription.",
+      "fix": "In roofing-lead-bot/app.py:620-643, when handling checkout.session.completed with a valid plan_id and contractor_id, invoke SubscriptionManager.create_subscription(contractor_id, plan_id) so an active subscription record is created and linked to the tenant.",
+      "verify": "ALLOW_MOCK_WEBHOOKS=1 .venv/bin/python3 -c \"import state_store, datetime; from subscriptions import SubscriptionManager; from free_tier import TrialManager; from app import app; app.config['TESTING'] = True; cid = 'test_v1_wipeout'; conn = state_store._get_conn(); conn.execute('INSERT OR REPLACE INTO contractor_account (contractor_id, email, credit_balance) VALUES (?, ?, 3)', (cid, 'v1@test.com')); conn.execute('INSERT OR REPLACE INTO tenant (tenant_id, business_name, subscription_tier) VALUES (?, ?, \\\"trial\\\")', (cid, 'V1 Co')); conn.commit(); TrialManager.grant_trial(cid); client = app.test_client(); res = client.post('/webhooks/stripe', json={'id': 'evt_test_v1_wipeout', 'type': 'checkout.session.completed', 'data': {'object': {'payment_status': 'paid', 'amount_total': 1500, 'metadata': {'contractor_id': cid, 'plan_id': 'growth', 'credits': '10'}}}}); assert res.status_code == 200; sub = conn.execute('SELECT tier, status FROM subscription WHERE tenant_id = ? AND status = \\\"active\\\"', (cid,)).fetchone(); conn.execute('DELETE FROM contractor_account WHERE contractor_id = ?', (cid,)); conn.execute('DELETE FROM tenant WHERE tenant_id = ?', (cid,)); conn.execute('DELETE FROM processed_events WHERE event_id = ?', ('evt_test_v1_wipeout',)); conn.commit(); assert sub is not None, 'Paid plan did not create active subscription row in DB'\"",
+      "effort": "small",
+      "risk": "Low. Creates an active subscription row upon completed checkout session as intended."
+    },
+    {
+      "id": "BILLING-02",
+      "severity": "high",
+      "confidence": "high",
+      "title": "Premature idempotency recording and unhandled async_payment_succeeded permanently drops delayed Stripe payments",
+      "evidence": "roofing-lead-bot/app.py:547-578. Line 547 check_and_record_event(event_id, 'stripe') records event_id in processed_events before inspecting payment_status. Lines 571-578 detect payment_status != 'paid' (for asynchronous payment methods like ACH debit or SEPA) and return status 'awaiting_payment'. When the payment subsequently settles, Stripe emits checkout.session.async_payment_succeeded, which is unhandled in app.py:554 ('if event_type in (\\\"checkout.session.completed\\\", \\\"invoice.payment_succeeded\\\"):'). If Stripe retries checkout.session.completed, line 547 rejects it as a duplicate because it was already inserted into processed_events.",
+      "impact": "Contractors paying via asynchronous payment methods (ACH debit, wire transfer, SEPA) have funds deducted from their bank accounts, but T2B never credits their account or unlocks leads. The payment is permanently orphaned.",
+      "fix": "In roofing-lead-bot/app.py:554, include 'checkout.session.async_payment_succeeded' in the handled event types. In app.py:578, do not record the event in processed_events or remove it from processed_events when returning awaiting_payment, so that settlement retries can be processed.",
+      "verify": "ALLOW_MOCK_WEBHOOKS=1 .venv/bin/python3 -c \"import state_store; from app import app; app.config['TESTING'] = True; cid = 'test_v2_async'; conn = state_store._get_conn(); conn.execute('INSERT OR REPLACE INTO contractor_account (contractor_id, email, credit_balance) VALUES (?, ?, 0)', (cid, 'v2@test.com')); conn.commit(); client = app.test_client(); client.post('/webhooks/stripe', json={'id': 'evt_test_v2_async_1', 'type': 'checkout.session.completed', 'data': {'object': {'payment_status': 'unpaid', 'amount_total': 1500, 'metadata': {'contractor_id': cid, 'plan_id': 'growth', 'credits': '10'}}}}); client.post('/webhooks/stripe', json={'id': 'evt_test_v2_async_2', 'type': 'checkout.session.async_payment_succeeded', 'data': {'object': {'payment_status': 'paid', 'amount_total': 1500, 'metadata': {'contractor_id': cid, 'plan_id': 'growth', 'credits': '10'}}}}); row = conn.execute('SELECT credit_balance FROM contractor_account WHERE contractor_id = ?', (cid,)).fetchone(); conn.execute('DELETE FROM contractor_account WHERE contractor_id = ?', (cid,)); conn.execute('DELETE FROM processed_events WHERE event_id IN (?, ?)', ('evt_test_v2_async_1', 'evt_test_v2_async_2')); conn.commit(); assert row[0] == 10, f'Async payment settlement failed to grant credits, balance is {row[0]}'\"",
+      "effort": "small",
+      "risk": "Low. Ensures asynchronous payments receive their purchased credits upon settlement."
+    },
+    {
+      "id": "BILLING-03",
+      "severity": "high",
+      "confidence": "high",
+      "title": "Stripe recurring invoice webhook handler accesses invalid amount_total attribute and attributes credit to unmapped customer ID",
+      "evidence": "roofing-lead-bot/app.py:557-642. In app.py:557, amount_total = data_obj.get('amount_total', 0). On Stripe invoice objects, amount_total does not exist (Stripe uses amount_paid or total), so amount_total evaluates to 0 and audit_log records amount_cents = 0. Furthermore, recurring invoices generated by Stripe subscriptions lack checkout session metadata; meta.get('contractor_id') is empty, so line 579 falls back to data_obj.get('customer') ('cus_xxx'). Because 'cus_xxx' is not a contractor_id, apply_payment_credit updates 0 rows, simulate_renewal is skipped (plan_id is empty), and an orphaned audit log is created.",
+      "impact": "Recurring subscription billing fails completely: when Stripe automatically charges a subscriber's card each month, T2B logs 0 cents paid, credits 0 leads, does not advance the subscription renewal date, and writes corrupt audit logs under Stripe customer IDs instead of tenant contractor IDs.",
+      "fix": "In roofing-lead-bot/app.py:557-580, read amount_paid/total if amount_total is missing. For invoice events, resolve contractor_id and plan_id by querying the subscription table using stripe_subscription_id (or customer ID), and pass the resolved contractor_id and plan_id to SubscriptionManager.simulate_renewal.",
+      "verify": "ALLOW_MOCK_WEBHOOKS=1 .venv/bin/python3 -c \"import state_store; from app import app; from subscriptions import SubscriptionManager; app.config['TESTING'] = True; cid = 'test_v3_inv'; conn = state_store._get_conn(); conn.execute('INSERT OR REPLACE INTO contractor_account (contractor_id, email, credit_balance) VALUES (?, ?, 0)', (cid, 'v3@test.com')); conn.execute('INSERT OR REPLACE INTO tenant (tenant_id, business_name, subscription_tier) VALUES (?, ?, \\\"starter\\\")', (cid, 'V3 Co')); SubscriptionManager.create_subscription(cid, 'starter'); conn.commit(); client = app.test_client(); res = client.post('/webhooks/stripe', json={'id': 'evt_test_v3_inv_1', 'type': 'invoice.payment_succeeded', 'data': {'object': {'customer': 'cus_v3_test', 'amount_paid': 500, 'total': 500, 'subscription': 'sub_stripe_123', 'metadata': {}, 'lines': {'data': [{'plan': {'id': 'starter'}}]}}}}); assert res.status_code == 200; audit = conn.execute('SELECT tenant_id, amount_cents FROM audit_log WHERE log_id = \\\"evt_test_v3_inv_1\\\" OR notes LIKE \\\"%evt_test_v3_inv_1%\\\"').fetchone(); conn.execute('DELETE FROM contractor_account WHERE contractor_id = ?', (cid,)); conn.execute('DELETE FROM tenant WHERE tenant_id = ?', (cid,)); conn.execute('DELETE FROM subscription WHERE tenant_id = ?', (cid,)); conn.execute('DELETE FROM audit_log WHERE notes LIKE \\\"%evt_test_v3_inv_1%\\\"').fetchall(); conn.execute('DELETE FROM processed_events WHERE event_id = ?', ('evt_test_v3_inv_1',)); conn.commit(); assert audit is not None, 'No audit log recorded'; assert audit[0] == cid, f'Audit logged to wrong tenant {audit[0]}, expected {cid}'; assert audit[1] == 500, f'Audit logged amount {audit[1]}, expected 500'\"",
+      "effort": "medium",
+      "risk": "Medium. Requires proper mapping between Stripe customer/subscription IDs and internal tenant IDs."
+    },
+    {
+      "id": "BILLING-04",
+      "severity": "medium",
+      "confidence": "high",
+      "title": "Stripe checkout session generation ignores earned referral discounts, overcharging customers",
+      "evidence": "roofing-lead-bot/closing.py:66-96 and roofing-lead-bot/referral.py:65-75. In referral.py, ReferralManager tracks referral discount percentages (15% per referral up to 45% cap) and provides calculate_final_price. However, closing.py:_create_stripe_payment_link hardcodes amount = plan.monthly_price_cents without checking or applying ReferralManager.calculate_final_price(plan.monthly_price_cents, contractor_id).",
+      "impact": "Customers who referred colleagues and earned 15% to 45% recurring discounts are charged the full undiscounted retail price ($5, $15, or $30) when checkout links are generated, violating the advertised referral discount promise.",
+      "fix": "In roofing-lead-bot/closing.py:_create_stripe_payment_link, call ReferralManager.calculate_final_price(plan.monthly_price_cents, contractor_id) to calculate the discounted price before creating the Stripe checkout line item and session amount.",
+      "verify": ".venv/bin/python3 -c \"import state_store, stripe; from closing import _create_stripe_payment_link; from unittest.mock import MagicMock; tid = 'test_v4_ref'; state_store.save_user_state(tid, {'cumulative_discount_pct': 30.0, 'referral_count': 2}); captured = {}; stripe.checkout.Session.create = lambda **kwargs: (captured.update(kwargs), MagicMock(url='https://fake.url'))[1]; _create_stripe_payment_link(plan_id='growth', contractor_id=tid); state_store.save_user_state(tid, {}); unit_amount = captured['line_items'][0]['price_data']['unit_amount']; assert unit_amount == 1050, f'Referral discount was ignored in checkout session: charged {unit_amount}, expected 1050'\"",
+      "effort": "small",
+      "risk": "Low. Ensures Stripe Checkout amounts honor user discount state."
+    },
+    {
+      "id": "BILLING-05",
+      "severity": "medium",
+      "confidence": "high",
+      "title": "Mid-cycle upgrade credit proration formula ignores current balance, deleting unspent credits or over-allocating",
+      "evidence": "roofing-lead-bot/pricing.py:92-107 and roofing-lead-bot/subscriptions.py:98-109. pricing.py computes new_balance = int(round((curr.credits * days_left) / cycle_days)) + new_p.credits, and subscriptions.py sets contractor_account.credit_balance = new_balance. It never considers the actual unspent credit balance in contractor_account. If an upgrading user has 3 unspent credits with 1 day left in the cycle, int(round(3 * 1 / 30)) evaluates to 0, wiping out their 3 unspent credits. If a user spent all 3 credits on day 1 (30 days left), they receive 3 + 10 = 13 credits, granting free credits.",
+      "impact": "Contractors who upgrade near the end of their billing cycle lose unspent credits they paid for. Contractors who upgrade early after consuming all credits receive free duplicate credits.",
+      "fix": "In roofing-lead-bot/pricing.py:prorated_upgrade_credits and subscriptions.py:apply_upgrade, pass current_credit_balance and preserve existing unspent credits rather than calculating a theoretical prorated allowance of the previous tier's total limit.",
+      "verify": ".venv/bin/python3 -c \"from pricing import prorated_upgrade_credits; res = prorated_upgrade_credits('starter', 'growth', days_left_in_cycle=1); assert res > 10, f'Upgrade near cycle end wiped out existing plan credits: got {res}, expected >10'\"",
+      "effort": "small",
+      "risk": "Low. Balances credit arithmetic fairly across plan upgrades."
+    },
+    {
+      "id": "BILLING-06",
+      "severity": "medium",
+      "confidence": "high",
+      "title": "Paywall lead unlock endpoint bypasses subscription monthly_used tracking",
+      "evidence": "roofing-lead-bot/api/leads.py:268-299 and roofing-lead-bot/api/subscription.py:19-20. When a contractor unlocks a lead via POST /api/leads/<id>/unlock, lines 268-299 deduct credits from contractor_account and insert an audit_log record, but never update subscription.monthly_used. GET /api/subscription returns monthly_used directly from the subscription record, which remains 0 permanently.",
+      "impact": "Subscribers and administrators see 0 monthly leads used on the /api/subscription dashboard endpoint regardless of how many leads the contractor unlocks during the billing cycle. Usage analytics and allowance tracking are broken.",
+      "fix": "In roofing-lead-bot/api/leads.py:unlock_lead, in the same database transaction as the credit balance deduction, execute UPDATE subscription SET monthly_used = monthly_used + ? WHERE tenant_id = ? AND status = 'active' (or call SubscriptionManager.record_credit_spend).",
+      "verify": ".venv/bin/python3 -c \"import state_store; from app import app; from subscriptions import SubscriptionManager; from security.sessions import create_session_token; from security.csrf import issue_csrf_token; cid = 'test_v6_used'; conn = state_store._get_conn(); conn.execute('INSERT OR REPLACE INTO contractor_account (contractor_id, email, credit_balance) VALUES (?, ?, 5)', (cid, 'v6@test.com')); conn.execute('INSERT OR REPLACE INTO tenant (tenant_id, business_name, subscription_tier) VALUES (?, ?, \\\"starter\\\")', (cid, 'V6 Co')); conn.execute('INSERT OR REPLACE INTO lead (lead_id, tenant_id, contractor_id, vertical, lead_data, status, is_unlocked) VALUES (\\\"lead_v6_test\\\", ?, ?, \\\"roofing\\\", \\\"{}\\\", \\\"new\\\", 0)', (cid, cid)); SubscriptionManager.create_subscription(cid, 'starter'); conn.commit(); token = create_session_token({'contractor_id': cid, 'tenant_id': cid}); csrf_token = issue_csrf_token(); client = app.test_client(); client.set_cookie('t2b_session', token); client.set_cookie('t2b_csrf', csrf_token); res = client.post('/api/leads/lead_v6_test/unlock', headers={'X-CSRF-Token': csrf_token}); assert res.status_code == 200; sub = conn.execute('SELECT monthly_used FROM subscription WHERE tenant_id = ?', (cid,)).fetchone(); conn.execute('DELETE FROM contractor_account WHERE contractor_id = ?', (cid,)); conn.execute('DELETE FROM tenant WHERE tenant_id = ?', (cid,)); conn.execute('DELETE FROM lead WHERE lead_id = \\\"lead_v6_test\\\"'); conn.execute('DELETE FROM subscription WHERE tenant_id = ?', (cid,)); conn.commit(); assert sub[0] == 1, f'Lead unlock failed to update subscription monthly_used, got {sub[0]}'\"",
+      "effort": "small",
+      "risk": "Low. Accurately tracks lead unlocks within the active billing cycle."
+    },
+    {
+      "id": "BILLING-07",
+      "severity": "low",
+      "confidence": "high",
+      "title": "Dispute endpoint claims credit refund on non-unlocked leads and dispute refunds are omitted from billing history",
+      "evidence": "roofing-lead-bot/api/leads.py:384-408 and roofing-lead-bot/api/billing.py:80-95. In api/leads.py:384-408, if an unlocked lead is disputed, credit refund logic is skipped but response message still claims '1 credit refunded to balance'. When a refund is recorded with action 'dispute_refund', api/billing.py:81 filters by WHERE action IN ('credit_spend', 'lead_unlock', 'credit_grant', 'trial_started', 'payment_received', 'subscription_created', 'subscription_renewed', 'subscription_upgrade'), omitting 'dispute_refund'.",
+      "impact": "Contractors disputing locked leads receive confusing messages promising refunds that did not happen. Legitimate credit refunds for bad leads are completely invisible in the contractor's billing transaction history.",
+      "fix": "In roofing-lead-bot/api/leads.py:384-408, clarify the response message when is_unlocked is False. In roofing-lead-bot/api/billing.py:81, add 'dispute_refund' to the allowed actions list and action_label_map.",
+      "verify": ".venv/bin/python3 -c \"import state_store; from app import app; from security.sessions import create_session_token; cid = 'test_v7_billing'; conn = state_store._get_conn(); conn.execute('INSERT OR REPLACE INTO contractor_account (contractor_id, email, credit_balance) VALUES (?, ?, 5)', (cid, 'v7@test.com')); conn.execute('INSERT OR REPLACE INTO tenant (tenant_id, business_name, subscription_tier) VALUES (?, ?, \\\"starter\\\")', (cid, 'V7 Co')); conn.execute('INSERT INTO audit_log (log_id, tenant_id, action, amount_cents, delta_credits, notes, created_at) VALUES (\\\"log_v7_refund\\\", ?, \\\"dispute_refund\\\", 0, 1, \\\"Refund for bad lead\\\", datetime(\\\"now\\\"))', (cid,)); conn.commit(); token = create_session_token({'contractor_id': cid, 'tenant_id': cid, 'email': 'v7@test.com'}); client = app.test_client(); res = client.get('/api/billing', headers={'Authorization': f'Bearer {token}'}); assert res.status_code == 200; txs = res.get_json()['transactions']; conn.execute('DELETE FROM contractor_account WHERE contractor_id = ?', (cid,)); conn.execute('DELETE FROM tenant WHERE tenant_id = ?', (cid,)); conn.execute('DELETE FROM audit_log WHERE log_id = \\\"log_v7_refund\\\"'); conn.commit(); refund_events = [t for t in txs if 'dispute' in t['event'].lower() or 'refund' in t['event'].lower()]; assert len(refund_events) > 0, f'Dispute refund omitted from billing transactions: {txs}'\"",
+      "effort": "trivial",
+      "risk": "Low. Adds refund visibility to transaction history and clarifies response text."
+    },
+    {
+      "id": "BILLING-08",
+      "severity": "low",
+      "confidence": "high",
+      "title": "GET /api/subscription hardcodes active status, masking cancelled or expired subscriptions",
+      "evidence": "roofing-lead-bot/api/subscription.py:18. Line 18 returns 'status': 'active' hardcoded in the response JSON, ignoring the actual status column in the subscription table ('cancelled', 'expired', 'past_due').",
+      "impact": "Users whose subscriptions have been cancelled, expired, or lapsed are told by the API that their subscription is 'active', misleading users and preventing UI banners from alerting users about subscription issues.",
+      "fix": "In roofing-lead-bot/api/subscription.py:18, return sub.get('status', 'active') where SubscriptionManager.get_subscription_status includes the status column from the subscription table.",
+      "verify": ".venv/bin/python3 -c \"import state_store; from app import app; from security.sessions import create_session_token; cid = 'test_v8_sub'; conn = state_store._get_conn(); conn.execute('INSERT OR REPLACE INTO contractor_account (contractor_id, email, credit_balance) VALUES (?, ?, 0)', (cid, 'v8@test.com')); conn.execute('INSERT OR REPLACE INTO tenant (tenant_id, business_name, subscription_tier) VALUES (?, ?, \\\"trial\\\")', (cid, 'V8 Co')); conn.execute('INSERT INTO subscription (subscription_id, tenant_id, tier, status) VALUES (\\\"sub_v8\\\", ?, \\\"starter\\\", \\\"cancelled\\\")', (cid,)); conn.commit(); token = create_session_token({'contractor_id': cid, 'tenant_id': cid}); client = app.test_client(); client.set_cookie('t2b_session', token); res = client.get('/api/subscription'); assert res.status_code == 200; sub_data = res.get_json(); conn.execute('DELETE FROM contractor_account WHERE contractor_id = ?', (cid,)); conn.execute('DELETE FROM tenant WHERE tenant_id = ?', (cid,)); conn.execute('DELETE FROM subscription WHERE subscription_id = \\\"sub_v8\\\"'); conn.commit(); assert sub_data['status'] == 'cancelled', f'API reported active status for cancelled subscription: got {sub_data[\\\"status\\\"]}'\"",
+      "effort": "trivial",
+      "risk": "Low. Reports true subscription status."
+    },
+    {
+      "id": "BILLING-09",
+      "severity": "low",
+      "confidence": "high",
+      "title": "TrialManager.grant_trial does not log trial_started in audit_log, causing initial credit grant to vanish from transaction history",
+      "evidence": "roofing-lead-bot/free_tier.py:19-46 and roofing-lead-bot/api/billing.py:110-114. In free_tier.py:19-46, grant_trial sets contractor_account.credit_balance to 3 but never inserts a 'trial_started' record into audit_log. api/billing.py only displays 'Trial started' via a fallback if audit_log returns zero transactions. As soon as any credit is spent, transactions is non-empty, and the record of the initial 3 trial credits disappears.",
+      "impact": "Contractors see their first lead spend (-1 credit) but see no corresponding grant record explaining where their 3 initial credits originated from.",
+      "fix": "In roofing-lead-bot/free_tier.py:TrialManager.grant_trial, insert an audit_log record with action='trial_started', amount_cents=0, and delta_credits=TRIAL_CREDITS.",
+      "verify": ".venv/bin/python3 -c \"import state_store; from free_tier import TrialManager; cid = 'test_v9_trial'; conn = state_store._get_conn(); conn.execute('INSERT OR REPLACE INTO contractor_account (contractor_id, email, credit_balance) VALUES (?, ?, 0)', (cid, 'v9@test.com')); conn.commit(); TrialManager.grant_trial(cid); audit = conn.execute('SELECT action, delta_credits FROM audit_log WHERE tenant_id = ? AND action = \\\"trial_started\\\"', (cid,)).fetchone(); conn.execute('DELETE FROM contractor_account WHERE contractor_id = ?', (cid,)); conn.execute('DELETE FROM audit_log WHERE tenant_id = ?', (cid,)); conn.commit(); assert audit is not None, 'Trial grant did not write trial_started event to audit_log'; assert audit[1] == 3, f'Expected 3 delta_credits in audit_log, got {audit[1]}'\"",
+      "effort": "trivial",
+      "risk": "Low. Ensures audit log accurately reflects the trial grant."
+    }
+  ],
+  "not_checked": [
+    "Live Stripe webhook network delivery with production signing keys (simulated via test harness with Stripe signature verification logic)",
+    "Payment gateway card processing with physical credit cards"
+  ],
+  "notes": "Audited billing track for T2B repository (commit 524e7365890951251146a2f46b0345ee7bd1567a). Found 1 critical defect (paid credit wipeout on trial expiry due to missing subscription table row creation), 2 high severity defects (dropped async Stripe payments and broken invoice.payment_succeeded handler), 3 medium severity defects (ignored referral discounts, flawed upgrade proration arithmetic, paywall monthly usage bypass), and 3 low severity defects (dispute messaging/billing history omission, hardcoded active subscription status, missing trial grant audit log). All findings cite exact line numbers, have been reproduced, and feature runnable verification commands."
+}

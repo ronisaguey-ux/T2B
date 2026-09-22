@@ -1,0 +1,133 @@
+{
+  "agent": "s3-t8",
+  "repo": "t2b",
+  "track": "ops",
+  "commit": "524e7365890951251146a2f46b0345ee7bd1567a",
+  "findings": [
+    {
+      "id": "T2B-OPS-F1",
+      "severity": "critical",
+      "confidence": "high",
+      "title": "Crontab backup and alert jobs fail silently due to non-existent redirect directory",
+      "evidence": "Host crontab -l specifies '33 3 * * * /home/roni/Roni_workspace/t2b/scripts/t2b_backup.sh >> /home/roni/Roni_workspace/t2b/backups/backup.log 2>&1' and '*/2 * * * * ... >> /home/roni/Roni_workspace/t2b/backups/alert.log 2>&1'. Directory /home/roni/Roni_workspace/t2b/backups does not exist. Journalctl confirms CRON exits with 'No MTA installed, discarding output' every 2 minutes and at 03:33 UTC daily. Newest backup in roofing-lead-bot/backups is user_state_backup_20260902_025503.db (13 days old).",
+      "impact": "No database backups have been created since September 2, 2026. Any database corruption, accidental deletion, or host crash will result in catastrophic, unrecoverable data loss of all customer leads, payments, and state.",
+      "fix": "Create directory /home/roni/Roni_workspace/t2b/backups or update crontab to redirect to an existing directory such as /home/roni/Roni_workspace/t2b/roofing-lead-bot/backups/backup.log. Update docs/RUNBOOK.md:92,95 to point to a user-writable path instead of /var/log.",
+      "verify": "bash -c 'test -d /home/roni/Roni_workspace/t2b/backups && test -w /home/roni/Roni_workspace/t2b/backups'",
+      "effort": "trivial",
+      "risk": "None; ensures cron logs and backups can write without failing before invocation."
+    },
+    {
+      "id": "T2B-OPS-F2",
+      "severity": "critical",
+      "confidence": "high",
+      "title": "Port 5000 collision with Helpotron and phantom Cloudflare ingress deployment",
+      "evidence": "Dockerfile:29,35, docker-compose.yml:9, and docs/RUNBOOK.md:31 bind T2B to port 5000. On the host, port 5000 is occupied by helpotron-api.service (ss -ltnp shows uvicorn pid 3975163 on 0.0.0.0:5000). ~/.cloudflared/helpotron.yml:7-8 routes t2b.helpotron.dpdns.org to localhost:5000. curl http://localhost:5000/health returns Helpotron's {'status':'ok'}, not T2B's {'service':'t2b-engine'}. T2B process is not running anywhere.",
+      "impact": "T2B cannot start on port 5000 (fails with OSError: [Errno 98] Address already in use). All production webhooks (Twilio SMS, Stripe) and users accessing t2b.helpotron.dpdns.org reach Helpotron. Health monitoring in scripts/t2b_alert.sh queries port 5000, receives 200 OK from Helpotron, and falsely reports T2B as healthy.",
+      "fix": "Allocate a distinct port for T2B (e.g. 5001). Update docker-compose.yml:9 to '5001:5000', docs/RUNBOOK.md:31,49 to 5001, scripts/t2b_alert.sh:11 to http://localhost:5001/health, scripts/t2b_metrics_alert.sh:7-8 to 5001, and ~/.cloudflared/helpotron.yml ingress for t2b.helpotron.dpdns.org to http://localhost:5001.",
+      "verify": "curl -s http://127.0.0.1:5000/health | grep -q 't2b-engine'",
+      "effort": "small",
+      "risk": "Requires reloading Cloudflare tunnel configuration and adjusting any webhook endpoints registered with Twilio and Stripe."
+    },
+    {
+      "id": "T2B-OPS-F3",
+      "severity": "high",
+      "confidence": "high",
+      "title": "Docker Compose crashes on boot in infinite restart loop due to missing production secrets",
+      "evidence": "docker-compose.yml:10-14 sets ENVIRONMENT=production and T2B_DB_PATH=/app/data/user_state.db with no env_file and no secrets. roofing-lead-bot/config.py:77-86 raises RuntimeError('missing token configuration: DEEPSEEK_API_KEY, STRIPE_SECRET_KEY, ...') when ENVIRONMENT=production without keys. docker-compose.yml:17 specifies restart: unless-stopped.",
+      "impact": "Running 'docker compose up' as documented in README.md:130 crashes immediately on startup and loops infinitely, consuming CPU cycles and filling container logs.",
+      "fix": "Add 'env_file: .env' to service 'app' in docker-compose.yml:10, and document the requirement to configure .env before starting Docker.",
+      "verify": "docker compose config | grep -q 'env_file'",
+      "effort": "trivial",
+      "risk": "Operators must provide valid production environment secrets when booting containers."
+    },
+    {
+      "id": "T2B-OPS-F4",
+      "severity": "high",
+      "confidence": "high",
+      "title": "Docker named volume mounts /app/data owned by root while container runs as appuser",
+      "evidence": "Dockerfile:16-17,27 creates and switches to non-root USER appuser (UID 10001, GID 10001). Dockerfile never creates /app/data. docker-compose.yml:14-16 mounts named volume app_data to /app/data and sets T2B_DB_PATH=/app/data/user_state.db. Docker daemon creates newly mounted directory /app/data as root:root mode 0755.",
+      "impact": "When appuser starts SQLite via state_store.py:13, the process raises sqlite3.OperationalError: unable to open database file due to lack of write permissions on /app/data, crashing the container.",
+      "fix": "In Dockerfile:17, add 'RUN mkdir -p /app/data && chown -R appuser:appgroup /app/data'. Also add --chown=appuser:appgroup to Dockerfile:19.",
+      "verify": "grep -q '/app/data' Dockerfile",
+      "effort": "trivial",
+      "risk": "None; ensures non-root appuser has write access to the mounted database volume."
+    },
+    {
+      "id": "T2B-OPS-F5",
+      "severity": "high",
+      "confidence": "high",
+      "title": "CI Secret Scan Gate logic is completely no-op and cannot fail on leaked secrets",
+      "evidence": ".github/workflows/ci.yml:27-28: 'grep -rE \"sk_(live|test)_|test_token|dev_secret\" roofing-lead-bot --include=*.py | grep -v \".env.example\" || echo \"SECRET_SCAN_CLEAN\"'. When grep matches leaked secrets, grep returns exit code 0 (passes). When grep does not match, grep returns 1 and triggers '|| echo ...' which returns exit code 0 (passes).",
+      "impact": "The secret scan gate is an illusion. Any pull request or commit adding live API keys, Stripe secret keys, or authentication tokens will pass CI without being blocked.",
+      "fix": "Replace .github/workflows/ci.yml:28 with a failing assertion when matches are found: '! grep -rE \"sk_(live|test)_|dev_secret\" roofing-lead-bot --include=*.py | grep -v \".env.example\"'.",
+      "verify": "bash -c '! echo \"sk_live_dummy\" | grep -E \"sk_(live|test)_\"'",
+      "effort": "trivial",
+      "risk": "None; properly blocks CI when unauthorized production tokens are committed."
+    },
+    {
+      "id": "T2B-OPS-F6",
+      "severity": "medium",
+      "confidence": "high",
+      "title": "Healthcheck endpoint returns constant 200 and checks a disconnected shadow breaker",
+      "evidence": "roofing-lead-bot/app.py:695-706 defines /health and /api/health returning constant 200 without checking database connectivity (SELECT 1) or background thread liveness (worker._worker_thread.is_alive(), scheduler._scheduler_thread.is_alive()). Furthermore, app.py:697 imports findymail_breaker from circuit_breaker.py:127, while lead_enrichment.py:21 instantiates a separate findymail_breaker instance (verified cb.findymail_breaker is le.findymail_breaker is False).",
+      "impact": "Docker and monitoring health probes report healthy even when SQLite is unresponsive or locked, background message processing threads have crashed, or external enrichment circuits are tripped.",
+      "fix": "In roofing-lead-bot/app.py:695-706, execute a DB ping and check worker/scheduler thread liveness, returning 503 if any check fails. In lead_enrichment.py:21, import findymail_breaker from circuit_breaker.py instead of instantiating a duplicate.",
+      "verify": "roofing-lead-bot/.venv/bin/python -c 'import circuit_breaker as cb, lead_enrichment as le; assert cb.findymail_breaker is le.findymail_breaker'",
+      "effort": "small",
+      "risk": "Healthcheck could report unhealthy if worker thread terminates; requires proper thread supervision."
+    },
+    {
+      "id": "T2B-OPS-F7",
+      "severity": "medium",
+      "confidence": "high",
+      "title": "Metrics alert script permanently fails authentication due to unseeded system_admin account",
+      "evidence": "roofing-lead-bot/scripts/t2b_metrics_alert.sh:45 generates an admin token with contractor_id='system_admin'. roofing-lead-bot/security/sessions.py:98-100 validates contractor_id against the contractor_account database table. Querying contractor_account for system_admin returns 0 rows. Every request to /api/metrics receives 401 Unauthorized, and line 47 swallows the error into '{}'.",
+      "impact": "Metrics alert script evaluates all thresholds (latency p50, cost per unlock, breaker status) to 0. Critical production degradation alerts (A1-A6) can never fire.",
+      "fix": "Add a migration or seed script ensuring a system_admin contractor account exists with role='admin', or allow a configured secret token for internal monitoring.",
+      "verify": "roofing-lead-bot/.venv/bin/python -c 'from security.sessions import _lookup_contractor; assert _lookup_contractor(\"system_admin\") is not None'",
+      "effort": "small",
+      "risk": "Ensure the system_admin account cannot be logged into via password if password_hash is not explicitly managed."
+    },
+    {
+      "id": "T2B-OPS-F8",
+      "severity": "medium",
+      "confidence": "high",
+      "title": "Retention purge script overwrites daily_metrics rollups and retains unredacted PII",
+      "evidence": "roofing-lead-bot/scripts/t2b_purge.sh:27-30 executes 'INSERT OR REPLACE INTO daily_metrics (date, tenant_id, metrics_json, updated_at) VALUES (?, \"system\", ?, datetime(\"now\"))' per event type. daily_metrics PRIMARY KEY is (date, tenant_id). Processing multiple event types on the same date overwrites the previous event type, losing data before deleting raw events in line 31. Additionally, lines 43-51 redact only phone, name, email, leaving normalized_name, normalized_address, extraction_json, and consent_record cleartext.",
+      "impact": "Running the monthly retention purge destroys historical event analytics and violates retention privacy guarantees by leaving cleartext customer names and addresses in the database.",
+      "fix": "In t2b_purge.sh:21-30, aggregate all event counts by date into a single metrics dictionary before insertion. In lines 49-51, clear normalized_name, normalized_last_name, normalized_address, and extraction_json, and purge aged rows from consent_record and user_state.",
+      "verify": "python3 -c 'import sqlite3, json; c = sqlite3.connect(\":memory:\"); c.execute(\"CREATE TABLE daily_metrics (date TEXT, tenant_id TEXT, metrics_json TEXT, PRIMARY KEY(date, tenant_id))\"); c.execute(\"INSERT OR REPLACE INTO daily_metrics VALUES (?, ?, ?, datetime(\\\"now\\\"))\", (\"2025-01-01\", \"system\", json.dumps({\"e1\": 1}))); c.execute(\"INSERT OR REPLACE INTO daily_metrics VALUES (?, ?, ?, datetime(\\\"now\\\"))\", (\"2025-01-01\", \"system\", json.dumps({\"e2\": 2}))); assert \"e1\" in json.loads(c.execute(\"SELECT metrics_json FROM daily_metrics\").fetchone()[0])'",
+      "effort": "small",
+      "risk": "Requires updating any analytical dashboards consuming daily_metrics schema."
+    },
+    {
+      "id": "T2B-OPS-F9",
+      "severity": "medium",
+      "confidence": "high",
+      "title": "Absence of systemd service unit, restart supervision, and SIGTERM graceful shutdown",
+      "evidence": "systemctl list-unit-files finds 0 T2B units. docs/RUNBOOK.md:31 instructs running via bare 'python3 main.py serve'. main.py:20-33 defines cmd_serve with no SIGTERM/SIGINT signal handlers and no atexit registration. worker.py:245 stop_worker() and src/core/scheduler.py:83 stop_scheduler() are defined but have 0 call sites in cmd_serve.",
+      "impact": "Process crashes or OS reboots leave T2B stopped indefinitely. Stopping the server terminates worker and scheduler threads abruptly, abandoning in-flight webhook responses and leaving message queue rows locked in 'processing' status.",
+      "fix": "Add a systemd user unit ~/.config/systemd/user/t2b.service with Restart=always. In main.py:cmd_serve, install signal handlers for SIGTERM and SIGINT that invoke stop_worker(), stop_scheduler(), and close_connection().",
+      "verify": "grep -rn 'SIGTERM' roofing-lead-bot/main.py",
+      "effort": "medium",
+      "risk": "Shutdown timeout must allow adequate drain time for active worker turns."
+    },
+    {
+      "id": "T2B-OPS-F10",
+      "severity": "low",
+      "confidence": "high",
+      "title": "Missing log rotation across application logging, Docker compose, and cron jobs",
+      "evidence": "roofing-lead-bot/config.py:8-11 and main.py:16 configure logging.basicConfig() to stderr without FileHandler or RotatingFileHandler. docker-compose.yml has no logging section defining max-size or max-file. /etc/logrotate.d/ contains no T2B configuration.",
+      "impact": "Uncapped log accumulation in Docker json-file driver or cron redirected log files can lead to disk exhaustion over time on production servers.",
+      "fix": "Add logging configuration to docker-compose.yml with 'max-size: 50m' and 'max-file: 5'. Provide a logrotate configuration file in scripts/logrotate-t2b for host deployments.",
+      "verify": "docker compose config | grep -q 'max-size'",
+      "effort": "small",
+      "risk": "None; prevents disk exhaustion."
+    }
+  ],
+  "not_checked": [
+    "Could not test live Stripe webhook delivery end-to-end because STRIPE_WEBHOOK_SECRET and STRIPE_SECRET_KEY are not configured on this host.",
+    "Could not verify live Twilio SMS webhook signature validation over the public network because the Cloudflare tunnel routes to Helpotron."
+  ],
+  "notes": "Full audit completed for OPS track of T2B. 10 findings identified (2 critical, 3 high, 4 medium, 1 low) covering backups, host collisions, docker compose/dockerfile defects, CI secret scan bypass, healthcheck illusions, metrics authentication failures, purge data loss, lack of systemd supervision, and log rotation."
+}

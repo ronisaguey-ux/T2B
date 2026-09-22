@@ -1,0 +1,182 @@
+{
+  "agent": "s3-t10",
+  "repo": "t2b",
+  "track": "maintainability",
+  "commit": "524e7365890951251146a2f46b0345ee7bd1567a",
+  "findings": [
+    {
+      "id": "S3-T10-1",
+      "severity": "medium",
+      "confidence": "high",
+      "title": "Orphaned conversation orchestrator and LLM router modules never called in production",
+      "evidence": "roofing-lead-bot/src/core/orchestrator.py:19 defines 'async def process_incoming_message' and roofing-lead-bot/src/llm/router.py:133 defines 'async def route_turn'. A repo-wide grep confirms neither process_incoming_message nor route_turn is ever invoked by the production webhook worker path (worker.py / app.py). Inbound webhooks enqueue to worker.py which runs src/core/pipeline.py:run_inbound and ai_conversation.py:generate_response_sync.",
+      "impact": "Developers are misled into modifying src/core/orchestrator.py and src/llm/router.py believing they manage live multi-turn LLM routing, when runtime inbound traffic bypasses them entirely. Tests like tests/test_router_tiers.py pass while validating unreachable code.",
+      "fix": "Remove roofing-lead-bot/src/core/orchestrator.py and consolidate LLM routing directly into ai_conversation.py, or remove src/llm/router.py if deprecated.",
+      "verify": "test ! -f roofing-lead-bot/src/core/orchestrator.py",
+      "effort": "small",
+      "risk": "None; neither module is referenced in any active runtime webhook or worker queue."
+    },
+    {
+      "id": "S3-T10-2",
+      "severity": "medium",
+      "confidence": "high",
+      "title": "Dead verticals module hierarchy never imported or used across application",
+      "evidence": "roofing-lead-bot/verticals/ contains base.py:15, roofing.py:7, hvac.py:7, solar.py:7, and the repo root has symlink 'verticals -> roofing-lead-bot/verticals'. A grep for 'import verticals' or 'from verticals' across all python modules in the repo yields 0 matches. Furthermore, verticals/roofing.py:10 specifies legacy price tiers {'budget': 10, 'standard': 30, 'premium': 80} that contradict pricing.py.",
+      "impact": "Clutters the codebase with 4 dead modules and a root symlink, misleading maintainers into believing dynamic multi-vertical configuration is live and creating confusion regarding pricing tier models.",
+      "fix": "Delete roofing-lead-bot/verticals/ directory and remove the root symlink 'verticals'.",
+      "verify": "test ! -d roofing-lead-bot/verticals && test ! -L verticals",
+      "effort": "trivial",
+      "risk": "None; 0 production or test files import or reference verticals."
+    },
+    {
+      "id": "S3-T10-3",
+      "severity": "medium",
+      "confidence": "high",
+      "title": "Dead synchronous handler handle_inbound_message in app.py bypassed by async worker",
+      "evidence": "roofing-lead-bot/app.py:166 defines 'def handle_inbound_message(channel: str, channel_key: str, incoming_msg: str, user_number: str = None) -> tuple[dict, int]:'. Webhooks at app.py:397 and app.py:430 invoke worker.enqueue_inbound_turn, bypassing handle_inbound_message. The only callers in the repository are legacy tests in tests/test_tcpa_compliance.py. Additionally, handle_inbound_message contains the sole reference to closing.get_calendly_booking_link and causes unused imports of create_stripe_payment_link and get_calendly_booking_link at app.py:10.",
+      "impact": "Maintains an outdated synchronous execution branch that offers Stripe subscription plans directly to homeowners and diverts test verification away from the true worker execution path.",
+      "fix": "Remove handle_inbound_message from roofing-lead-bot/app.py:166-255, remove unused imports create_stripe_payment_link and get_calendly_booking_link at app.py:10, and migrate tests/test_tcpa_compliance.py to verify worker/pipeline STOP handling.",
+      "verify": "python3 -c \"import sys; sys.path.insert(0, 'roofing-lead-bot'); import app; assert not hasattr(app, 'handle_inbound_message')\"",
+      "effort": "small",
+      "risk": "Requires updating tests/test_tcpa_compliance.py to exercise the worker or src/core/pipeline opt-out logic instead."
+    },
+    {
+      "id": "S3-T10-4",
+      "severity": "low",
+      "confidence": "high",
+      "title": "Duplicated CSV BOM-handling utility between lead_enrichment and lead_sourcing",
+      "evidence": "roofing-lead-bot/lead_enrichment.py:45 and roofing-lead-bot/lead_sourcing.py:72 both define 'def read_csv_with_bom_handling(filename: str) -> List[Dict]:' with identical DictReader logic.",
+      "impact": "Code duplication; encoding fixes, dialect detection improvements, or security sanitization applied to one function will not apply to the other.",
+      "fix": "Remove the duplicate definition in roofing-lead-bot/lead_sourcing.py:72-84 and import read_csv_with_bom_handling from lead_enrichment.",
+      "verify": "python3 -c \"import sys; sys.path.insert(0, 'roofing-lead-bot'); import inspect, lead_sourcing; assert 'def read_csv_with_bom_handling' not in inspect.getsource(lead_sourcing)\"",
+      "effort": "trivial",
+      "risk": "None."
+    },
+    {
+      "id": "S3-T10-5",
+      "severity": "medium",
+      "confidence": "high",
+      "title": "Duplicated STOP keyword regex across app.py and src/core/pipeline.py",
+      "evidence": "roofing-lead-bot/app.py:173, app.py:343, and roofing-lead-bot/src/core/pipeline.py:13 duplicate the exact same STOP regex pattern: r'^(STOP|END|CANCEL|UNSUBSCRIBE|UNSUB|QUIT|REMOVE|STOPALL|STOP)[!. ]*$'.",
+      "impact": "Maintenance hazard; updating opt-out keyword logic (such as supporting conversational revocation phrases) in one location risks omitting it from another, creating divergence between the fast webhook filter and the pipeline.",
+      "fix": "Centralize the opt-out regex and matching logic into a single helper function (e.g. is_stop_optout in a shared module) and call it from app.py:343 and src/core/pipeline.py:75.",
+      "verify": "python3 -c \"import re; assert not re.search(r'stop_pattern\\s*=', open('roofing-lead-bot/app.py').read())\"",
+      "effort": "small",
+      "risk": "None as long as existing keyword semantics are preserved."
+    },
+    {
+      "id": "S3-T10-6",
+      "severity": "low",
+      "confidence": "high",
+      "title": "Stale unused pricing imports in subscriptions.py",
+      "evidence": "roofing-lead-bot/subscriptions.py:8: 'from pricing import PRICING_TIERS, get_plan, credits_for_plan, price_for_plan, prorated_upgrade_credits, reset_at_renewal'. PRICING_TIERS, credits_for_plan, price_for_plan, and reset_at_renewal are never referenced anywhere in subscriptions.py.",
+      "impact": "Misleads maintainers into thinking subscriptions.py directly executes renewal resets and price calculations using pricing.py helpers rather than its own SubscriptionManager methods.",
+      "fix": "Clean up subscriptions.py:8 to import only the symbols actually used: 'from pricing import get_plan, prorated_upgrade_credits'.",
+      "verify": "python3 -c \"import ast; tree = ast.parse(open('roofing-lead-bot/subscriptions.py').read()); imports = [a.name for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module == 'pricing' for a in n.names]; assert not any(x in imports for x in ['PRICING_TIERS', 'credits_for_plan', 'price_for_plan', 'reset_at_renewal'])\"",
+      "effort": "trivial",
+      "risk": "None."
+    },
+    {
+      "id": "S3-T10-7",
+      "severity": "medium",
+      "confidence": "high",
+      "title": "Unrelated file mess: 27.4 MB of design mockup directories tracked in git root",
+      "evidence": "Directories stitch-output/ (3.6 MB), stitch-output-v2/ (6.5 MB), stitch-output-v3/ (7.6 MB), and stitch-output-v4/ (9.7 MB) in git root contain over 100 mockup HTML, PNG, and prompt files tracked by git ('git ls-files stitch-output*').",
+      "impact": "Bloats git clone size by 27.4 MB, pollutes repository-wide search queries, and mixes design generation scratch output with production codebase.",
+      "fix": "Untrack and remove stitch-output/ and its versioned variants via 'git rm -r stitch-output*' and add 'stitch-output*' to .gitignore.",
+      "verify": "test -z \"$(git ls-files 'stitch-output*' | head -n 1)\"",
+      "effort": "small",
+      "risk": "None; no production or test code accesses these design mockups."
+    },
+    {
+      "id": "S3-T10-8",
+      "severity": "low",
+      "confidence": "high",
+      "title": "Outdated test count claim in README.md",
+      "evidence": "README.md:82 claims the repo contains 'Comprehensive test suite (29 pytest tests)'. The actual test suite contains 289 passing pytest tests across 40 test files ('pytest tests/ -q' output: 289 passed).",
+      "impact": "Gives false impression that test coverage is minimal (29 tests) when comprehensive coverage (289 tests) exists.",
+      "fix": "Update README.md:82 to state 'Comprehensive test suite (289+ pytest tests across 40 test files)'.",
+      "verify": "python3 -c \"content = open('README.md').read(); assert '29 pytest tests' not in content\"",
+      "effort": "trivial",
+      "risk": "None."
+    },
+    {
+      "id": "S3-T10-9",
+      "severity": "medium",
+      "confidence": "high",
+      "title": "False architectural claim of Property/Permit ETL stage in README.md",
+      "evidence": "README.md:7 and the system architecture diagram at README.md:15 assert an automated 'Property / Permit ETL' pipeline. No code exists in the repository for county GIS, building permit, or property record ETL (lead acquisition is implemented via Overture Maps in overture_source.py or manual CSV import in main.py).",
+      "impact": "Misrepresents platform capabilities to stakeholders, developers, and prospective buyers regarding automated permit ingestion.",
+      "fix": "Revise README.md:7 and README.md:15 to replace 'Property / Permit ETL' with the actual acquisition mechanisms ('Overture Maps Places & CSV Sourcing').",
+      "verify": "python3 -c \"content = open('README.md').read(); assert 'Property / Permit ETL' not in content\"",
+      "effort": "trivial",
+      "risk": "None."
+    },
+    {
+      "id": "S3-T10-10",
+      "severity": "high",
+      "confidence": "high",
+      "title": "Import-time side effect in state_store.py connects to database and starts background daemon thread",
+      "evidence": "roofing-lead-bot/state_store.py:1127 executes '_ensure_tenant_tables()' at top-level module scope. Because conn defaults to None, line 819 calls '_get_conn()', connecting to DB_FILE ('user_state.db'), executing table DDL, and launching a background WAL checkpoint thread ('_start_checkpoint_thread').",
+      "impact": "Simply importing state_store in any test or CLI script automatically connects to SQLite, mutates the database schema, and spawns an unmanaged background thread. When imported from different working directories, this creates duplicate user_state.db files in the current working directory.",
+      "fix": "Remove the top-level '_ensure_tenant_tables()' call at roofing-lead-bot/state_store.py:1127. Rely on '_ensure_tenant_tables(conn)' called lazily inside '_get_conn()' at line 490.",
+      "verify": "python3 -c \"content = open('roofing-lead-bot/state_store.py').read(); assert '_ensure_tenant_tables()' not in content.splitlines()[-130:]\"",
+      "effort": "trivial",
+      "risk": "None; '_get_conn()' already calls '_ensure_tenant_tables(conn)' on line 490 whenever a connection is established."
+    },
+    {
+      "id": "S3-T10-11",
+      "severity": "medium",
+      "confidence": "high",
+      "title": "Bare except-pass silently swallows database errors in api/leads.py metrics aggregation",
+      "evidence": "roofing-lead-bot/api/leads.py:442-443 catches all exceptions with 'except Exception: pass' around the sequence_event step counts SQL query, with zero logging or error explanation.",
+      "impact": "If the database is locked, table schema is missing, or the query fails, sequence funnel metrics silently report all zeros to the API caller without alerting operators.",
+      "fix": "In roofing-lead-bot/api/leads.py:442-443, catch sqlite3.Error specifically, log the failure with logger.error, and add a comment explaining that step_counts gracefully falls back to empty counters.",
+      "verify": "python3 -c \"import ast; tree = ast.parse(open('roofing-lead-bot/api/leads.py').read()); passes = [h for h in ast.walk(tree) if isinstance(h, ast.ExceptHandler) and len(h.body)==1 and isinstance(h.body[0], ast.Pass)]; assert len(passes) == 0\"",
+      "effort": "trivial",
+      "risk": "None."
+    },
+    {
+      "id": "S3-T10-12",
+      "severity": "medium",
+      "confidence": "high",
+      "title": "migrate_state.py migrate() accepts db_path argument but silently ignores it",
+      "evidence": "roofing-lead-bot/migrate_state.py:25 defines 'def migrate(db_path: str = None) -> None:'. The db_path argument is never used in the function body; instead, line 30 calls '_get_conn()' from state_store which always connects to state_store.DB_FILE ('user_state.db'). Furthermore, lines 9, 10, and 29 import unused symbols 'os', 'time', and 'DB_FILE'.",
+      "impact": "Callers invoking migrate(db_path='/custom/path.db') expecting to migrate a specific database (e.g. in automated tests or deployment scripts) have their argument silently ignored while migrations run against the default user_state.db.",
+      "fix": "In roofing-lead-bot/migrate_state.py:25-33, if db_path is provided, connect to sqlite3.connect(db_path) or set state_store.DB_FILE = db_path before acquiring the connection, and remove the unused imports os, time, and DB_FILE.",
+      "verify": "python3 -c \"import sys; sys.path.insert(0, 'roofing-lead-bot'); import inspect, migrate_state; src = inspect.getsource(migrate_state.migrate); assert 'db_path' in src and '_get_conn()' not in src\"",
+      "effort": "small",
+      "risk": "None."
+    },
+    {
+      "id": "S3-T10-13",
+      "severity": "medium",
+      "confidence": "high",
+      "title": "Contradictory pricing tiers documented across codebase, owner explainer, and profitability model",
+      "evidence": "Four conflicting pricing tier models exist across the repository: 1) pricing.py:37-75 and frontend/pricing.html:5, 140 define Starter $5 (3 credits), Growth $15 (10 credits), Pro $30 (25 credits); 2) EXPLAINER-FOR-OWNER.md:95 defines Pro as '$50/mo: 40 lead unlocks'; 3) docs/PROFITABILITY_MODEL.md:16-18 defines Budget $10, Standard $30, Premium $80; 4) verticals/base.py:25 defines default_price_tiers = {'budget': 10, 'standard': 30, 'premium': 80}.",
+      "impact": "Destroys single-source-of-truth integrity for billing. Developers, customers, and executives see conflicting plan costs and credit allocations across marketing materials, documentation, and the billing codebase.",
+      "fix": "Designate pricing.py as the single authoritative source of pricing truth; update EXPLAINER-FOR-OWNER.md:95 and docs/PROFITABILITY_MODEL.md:16-18 to align with pricing.py ($5, $15, $30).",
+      "verify": "python3 -c \"content = open('EXPLAINER-FOR-OWNER.md').read(); assert '$50/mo' not in content\"",
+      "effort": "small",
+      "risk": "None."
+    },
+    {
+      "id": "S3-T10-14",
+      "severity": "low",
+      "confidence": "high",
+      "title": "Module-level asyncio.Lock in lead_enrichment.py risks runtime error across event loops",
+      "evidence": "roofing-lead-bot/lead_enrichment.py:249 instantiates '_enrich_client_lock: asyncio.Lock = asyncio.Lock()' at module scope outside any active running event loop.",
+      "impact": "In Python 3.10+, instantiating asyncio.Lock at module level attaches to an implicit loop or None. If _get_enrich_client is called in threads with different event loops, it raises 'RuntimeError: Task got Future attached to a different loop'.",
+      "fix": "Replace the module-level asyncio.Lock with a threading.Lock or initialize the asyncio.Lock lazily within the running event loop.",
+      "verify": "python3 -c \"content = open('roofing-lead-bot/lead_enrichment.py').read(); assert '_enrich_client_lock: asyncio.Lock = asyncio.Lock()' not in content\"",
+      "effort": "trivial",
+      "risk": "None."
+    }
+  ],
+  "not_checked": [
+    "Live third-party API endpoints (Twilio SMS gateway, Telegram Bot API webhook verification, Stripe payment checkout creation, OpenRouter LLM completions, Findymail enrichment) were not exercised with live credentials.",
+    "Outbound carrier deliverability of SMS across physical telecom networks.",
+    "Real-time database performance and WAL contention under high multi-tenant concurrency (>50 concurrent worker threads)."
+  ],
+  "notes": "Maintainability track audit complete for T2B (commit 524e7365890951251146a2f46b0345ee7bd1567a). Total of 14 high-confidence findings identified across dead code, duplicated logic, false documentation claims, repository file mess, stale imports, import-time side effects, and silent error suppression. All findings include verified reproduction commands."
+}

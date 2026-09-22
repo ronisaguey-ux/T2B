@@ -1,0 +1,97 @@
+{
+  "agent": "s3-t4",
+  "repo": "t2b",
+  "track": "lead-pipeline",
+  "commit": "524e7365890951251146a2f46b0345ee7bd1567a",
+  "findings": [
+    {
+      "id": "T2B-PIPE-1",
+      "severity": "critical",
+      "confidence": "high",
+      "title": "overture_source.deduplicate drops distinct businesses that share a social or directory platform website domain",
+      "evidence": "overture_source.py:182-200 and overture_source.py:40. by_domain dedup keys on domain_from_url(website). For businesses whose website is a Yelp page (e.g. http://www.yelp.com/biz/...) or Facebook/Instagram/Wix page, domain_from_url returns 'yelp.com' or 'facebook.com'. Any second business on the same platform is discarded by `if domain and domain in by_domain: continue`. Also seen_ids = set() at line 186 is dead unused code.",
+      "impact": "Real local contractors who use Yelp, Facebook, Instagram, LinkedIn, or hosting subdomains as their business website are silently deleted during acquisition, losing valid leads for customers.",
+      "fix": "overture_source.py:182-200: Do not deduplicate on bare platform domains (define a PLATFORM_DOMAINS set including yelp.com, facebook.com, instagram.com, linkedin.com, etc.), and fall back to (company, city) or source_id deduplication. Check and populate seen_ids with lead.get('source_id').",
+      "verify": ".venv/bin/python -c \"from overture_source import deduplicate; leads = [{'company': 'Acme', 'company_domain': 'yelp.com', 'phone_number': '5121111111'}, {'company': 'Beta', 'company_domain': 'yelp.com', 'phone_number': '5122222222'}]; assert len(deduplicate(leads)) == 2\"",
+      "effort": "small",
+      "risk": "Duplicates that share a domain but have different phone numbers could be kept if phone is used as primary identity."
+    },
+    {
+      "id": "T2B-PIPE-2",
+      "severity": "high",
+      "confidence": "high",
+      "title": "overture_source.normalize_phone does not normalize E.164 country code, causing identical phone numbers to survive dedup",
+      "evidence": "overture_source.py:64-73: normalize_phone strips non-digits except a leading +: '(512) 265-1428' -> '5122651428', but '+15122651428' stays '+15122651428'.",
+      "impact": "Duplicate records for the same business with international vs national format phone numbers (e.g. +15122651428 and (512) 265-1428) do not match, surviving deduplicate() and resulting in duplicate deliveries and double billing.",
+      "fix": "overture_source.py:64-74: Normalize 10-digit US numbers and +1 10-digit numbers to a canonical E.164 format (+1XXXXXXXXXX) using phonenumbers or digit strip + NANP prefixing.",
+      "verify": ".venv/bin/python -c \"from overture_source import deduplicate, normalize_phone; leads = [{'company': 'A', 'phone_number': normalize_phone('+15122651428'), 'company_domain': ''}, {'company': 'A', 'phone_number': normalize_phone('(512) 265-1428'), 'company_domain': ''}]; assert len(deduplicate(leads)) == 1\"",
+      "effort": "small",
+      "risk": "Non-US numbers must be parsed carefully with phonenumbers.parse."
+    },
+    {
+      "id": "T2B-PIPE-3",
+      "severity": "high",
+      "confidence": "high",
+      "title": "delivery.to_markdown corrupts table layout and column alignment on cell pipe characters and newlines",
+      "evidence": "delivery.py:111-117: to_markdown joins row cells with ' | ' without escaping pipe characters '|' or neutralizing embedded newlines in addresses or company names.",
+      "impact": "Exporting leads to Markdown generates broken tables: cells containing '|' shift every subsequent field into the wrong column (phone numbers appear in email column, etc.), and multi-line addresses break the table rendering completely.",
+      "fix": "delivery.py:59-66: In _cell or to_markdown, replace or escape '|' with '\\|' and replace newlines ('\\r', '\\n') with space or '<br>' for markdown export.",
+      "verify": ".venv/bin/python -c \"from delivery import to_markdown; text = to_markdown([{'company': 'Smith | Jones Roofing', 'city': 'Austin\\nTX'}]).decode(); lines = text.strip().split('\\n'); assert len(lines) == 3 and lines[2].count('|') == 15\"",
+      "effort": "small",
+      "risk": "Markdown viewers must support escaped pipes in tables (standard GFM)."
+    },
+    {
+      "id": "T2B-PIPE-4",
+      "severity": "high",
+      "confidence": "high",
+      "title": "pipeline.run_lead_campaign masks filter failures as rejections and never populates rejected_reasons or failed count",
+      "evidence": "pipeline.py:75-98: report is initialized with 'rejected_reasons': []. In line 82, filter_fn is called without a report collector (filter_leads_sync does not take or return report). Line 91 sets report['rejected'] = len(raw) - len(kept), and line 98 sets report['failed'] = sourced - kept - rejected (always 0).",
+      "impact": "If an LLM API error, rate limit, or timeout occurs, failed leads are reported to the user as having been rejected for criteria failure. report['failed'] is always 0 and report['rejected_reasons'] is always empty, blinding operators and customers to provider outages.",
+      "fix": "pipeline.py:78-99: Pass a report dict to the filter function or invoke filter_leads directly with report=report; populate report['failed'] and report['rejected'] with actual filter outcome counts and reasons.",
+      "verify": ".venv/bin/python -c \"from pipeline import run_lead_campaign; out = run_lead_campaign(place='Austin', category_terms=['plumber'], criteria='Licensed only', _filter=lambda leads, c: [leads[0]]); assert 'rejected_reasons' in out['report'] and (len(out['report']['rejected_reasons']) > 0 or out['report']['rejected'] == 0)\"",
+      "effort": "small",
+      "risk": "Synchronous callers of filter_leads_sync may expect a list return type, so the report parameter should be optional."
+    },
+    {
+      "id": "T2B-PIPE-5",
+      "severity": "critical",
+      "confidence": "high",
+      "title": "lead_sourcing.sanitize_lead formula-injection escaping prepends apostrophe to E.164 phone numbers, causing validate_leads to reject them",
+      "evidence": "lead_sourcing.py:63-66 and validator.py:16-18: _CSV_INJECTION_RE matches '+'. sanitize_lead prepends \"'\" to any string starting with '+', turning '+13055550199' into \"'+13055550199\". validator.LeadSchema.validate_phone requires re.match(r'^\\+?[0-9]{5,20}$', v_clean), which fails on the leading apostrophe.",
+      "impact": "All leads containing E.164 phone numbers (+1...) fail LeadSchema validation and are dropped by validate_leads, causing 100% loss of international-formatted leads.",
+      "fix": "lead_sourcing.py:64: Only apply _CSV_INJECTION_RE if the field is not a phone number or does not match a phone regex (or apply CSV injection escaping at export time in delivery.py, not on ingestion).",
+      "verify": ".venv/bin/python -c \"from lead_sourcing import sanitize_lead, validate_leads; lead = {'first_name':'A','last_name':'B','company':'C','company_domain':'c.com','phone_number':'+13055550199'}; assert len(validate_leads([sanitize_lead(lead)])) == 1\"",
+      "effort": "small",
+      "risk": "Ensuring phone fields in CSV export are still protected if opened in Excel (handled by delivery.py)."
+    },
+    {
+      "id": "T2B-PIPE-6",
+      "severity": "medium",
+      "confidence": "high",
+      "title": "lead_sourcing.deduplicate_leads collapses all leads missing both domain and phone into a single lead",
+      "evidence": "lead_sourcing.py:86-96: deduplicate_leads keys on (lead.get('company_domain', ''), lead.get('phone_number', '')). When both fields are empty, the key is ('', ''). The first record is added to seen, and all subsequent records are discarded.",
+      "impact": "Valid registry or business leads that lack both a domain and phone number collide and are discarded, retaining only 1 lead for the entire batch.",
+      "fix": "lead_sourcing.py:91-95: When both company_domain and phone_number are empty, fallback to company name and address, or bypass deduplication for key ('', '').",
+      "verify": ".venv/bin/python -c \"from lead_sourcing import deduplicate_leads; leads = [{'company': 'A', 'company_domain': '', 'phone_number': ''}, {'company': 'B', 'company_domain': '', 'phone_number': ''}]; assert len(deduplicate_leads(leads)) == 2\"",
+      "effort": "small",
+      "risk": "Exact duplicates with neither field might be kept if no other fields are used."
+    },
+    {
+      "id": "T2B-PIPE-7",
+      "severity": "medium",
+      "confidence": "high",
+      "title": "overture_source._build_query bbox query uses strict inner inequality and hardcodes release date without override",
+      "evidence": "overture_source.py:126-137: WHERE bbox.xmin > {west} AND bbox.xmax < {east} AND bbox.ymin > {south} AND bbox.ymax < {north}. DEFAULT_RELEASE is hardcoded to '2026-08-19.0' with no environment variable or parameter override.",
+      "impact": "Places exactly on the bounding box boundary or polygon places that cross the query boundary are excluded. When Overture rolls the S3 release date forward, queries cannot target the new release without source code edits.",
+      "fix": "overture_source.py:29 and 133-134: Use os.getenv('OVERTURE_RELEASE', DEFAULT_RELEASE), and adjust query to spatial intersection (bbox.xmin <= {east} AND bbox.xmax >= {west} AND bbox.ymin <= {north} AND bbox.ymax >= {south}).",
+      "verify": ".venv/bin/python -c \"import os; from overture_source import _build_query; os.environ['OVERTURE_RELEASE'] = '2026-09-15.0'; q = _build_query(['plumb'], (-97.95, 30.10, -97.55, 30.52), 10); assert '2026-09-15.0' in q\"",
+      "effort": "small",
+      "risk": "Bounding box intersection may return places slightly outside the boundary, which can be clipped."
+    }
+  ],
+  "not_checked": [
+    "Live S3 DuckDB query execution against overturemaps-us-west-2 (network-dependent / egress disabled during unit tests)",
+    "Live OpenRouter LLM filtering calls (requires active OPENROUTER_API_KEY and network access)"
+  ],
+  "notes": "Audited focus files: overture_source.py, geocode.py, lead_enrichment.py, name_normalize.py, disposable_domains.py, delivery.py, pipeline.py, validator.py, lead_sourcing.py. Confirmed 7 verified findings across deduplication, formula injection, delivery export formatting, and pipeline orchestration error reporting."
+}

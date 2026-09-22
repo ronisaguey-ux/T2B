@@ -1,0 +1,61 @@
+{
+  "agent": "s3-t3",
+  "repo": "t2b",
+  "track": "tests",
+  "commit": "524e7365890951251146a2f46b0345ee7bd1567a",
+  "findings": [
+    {
+      "id": "T2B-TESTS-01",
+      "severity": "high",
+      "confidence": "high",
+      "title": "Test discovery and startup mutates live production database (user_state.db) via unisolated conftest import",
+      "evidence": "tests/conftest.py:11 imports state_store before redirecting DB path. At module level, state_store.py:1127 executes _ensure_tenant_tables(), calling _get_conn(). At import time DB_FILE defaults to 'user_state.db' (state_store.py:13). This opens user_state.db in CWD, touches user_state.db-shm/wal, and starts WAL checkpoint background thread _start_checkpoint_thread() before setup_test_db fixture ever runs.",
+      "impact": "Running the test suite from roofing-lead-bot mutates the live/development database user_state.db, creating lock contention and background threads that checkpoint the wrong database during testing.",
+      "fix": "In tests/conftest.py, set os.environ['T2B_DB_PATH'] = os.path.join(tempfile.mkdtemp(), 'test_user_state.db') BEFORE importing state_store, or remove the module-level _ensure_tenant_tables() call at state_store.py:1127.",
+      "verify": ".venv/bin/python -c \"import os, time; t0 = os.stat('user_state.db').st_mtime if os.path.exists('user_state.db') else 0; import conftest; t1 = os.stat('user_state.db').st_mtime if os.path.exists('user_state.db') else 0; assert t0 == t1, 'user_state.db was modified during import'\"",
+      "effort": "trivial",
+      "risk": "low"
+    },
+    {
+      "id": "T2B-TESTS-02",
+      "severity": "medium",
+      "confidence": "high",
+      "title": "Global in-memory rate limiter state is not reset between tests causing cross-test leakage",
+      "evidence": "rate_limiter.py:100-118 stores rate limits in global _sliding_limiters dict. In tests/test_otp_abuse.py:35-48, test_api_request_otp_rate_limiting exhausts OTP limit for +19545550099 and IP 127.0.0.1 (limit 10/day in api/auth.py:211). The phone +19545550099 is reused in tests/test_api_auth.py:19 and tests/test_otp_abuse.py:90 without resetting _sliding_limiters.",
+      "impact": "Tests leak rate limit state across executions; adding tests or running tests in a different order causes unexpected HTTP 429 failures and test flakiness.",
+      "fix": "In tests/conftest.py, add an autouse fixture that clears rate_limiter._sliding_limiters.clear() and security.otp._otp_store.clear() before and after every test.",
+      "verify": ".venv/bin/python -m pytest tests/test_otp_abuse.py::test_api_request_otp_rate_limiting tests/test_otp_abuse.py::test_api_request_otp_rate_limiting -q",
+      "effort": "trivial",
+      "risk": "low"
+    },
+    {
+      "id": "T2B-TESTS-03",
+      "severity": "medium",
+      "confidence": "high",
+      "title": "Critical authentication and account lifecycle flows lack negative test coverage",
+      "evidence": "tests/test_api_auth.py contains only 2 tests spanning 48 lines: test_auth_register_and_login and test_auth_unauthorized_access. There is zero test coverage for: incorrect password rejection (401), duplicate registration handling (400/409), session token tampering against /api/auth/me, session token expiration, and CSRF enforcement on auth routes.",
+      "impact": "Security regressions allowing duplicate accounts, silent authentication failures, or session hijacking can pass CI unnoticed.",
+      "fix": "Add test_auth_login_invalid_password, test_auth_register_duplicate_email, test_auth_tampered_token, and test_auth_expired_session in tests/test_api_auth.py.",
+      "verify": ".venv/bin/python -m pytest tests/test_api_auth.py -q",
+      "effort": "small",
+      "risk": "low"
+    },
+    {
+      "id": "T2B-TESTS-04",
+      "severity": "low",
+      "confidence": "high",
+      "title": "Redundant client fixtures across test modules shadow tests/conftest.py",
+      "evidence": "tests/conftest.py:35-39 defines the standard client fixture. Duplicate client fixtures are redundantly defined in tests/test_stripe_webhook.py:10-14, tests/test_api_auth.py:7-11, tests/test_sweep_remediations.py:11-15, tests/test_static_serving.py:9-14, and tests/test_pricing.py:17-18.",
+      "impact": "Fixture duplication causes divergence when conftest.py client settings (e.g. headers, test cookies, error handling) are updated, leading to configuration drift.",
+      "fix": "Remove local client fixtures across test files and use the shared fixture provided by tests/conftest.py.",
+      "verify": ".venv/bin/python -m pytest tests/test_static_serving.py tests/test_pricing.py tests/test_api_auth.py -q",
+      "effort": "trivial",
+      "risk": "low"
+    }
+  ],
+  "not_checked": [
+    "Load/stress testing under multi-process waitress server",
+    "Real Twilio and Stripe third-party API webhook signature verification with live provider keys (mocked in test suite)"
+  ],
+  "notes": "Audit completed for T2B tests track. Baseline is 289 passed / 0 failed. All findings cite verified file locations and code behavior."
+}

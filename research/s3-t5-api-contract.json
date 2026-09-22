@@ -1,0 +1,170 @@
+{
+  "agent": "s3-t5",
+  "repo": "t2b",
+  "track": "api-contract",
+  "commit": "524e7365890951251146a2f46b0345ee7bd1567a",
+  "findings": [
+    {
+      "id": "S3-T5-01",
+      "severity": "critical",
+      "confidence": "high",
+      "title": "Lead action endpoint permits state transition on disputed leads, enabling infinite credit refund loops",
+      "evidence": "roofing-lead-bot/api/leads.py:322-346 and roofing-lead-bot/api/leads.py:365-385: lead_action sets status = 'hot' or 'archived' without verifying whether the lead is currently 'disputed'. When a lead is disputed, it receives a 1 credit refund and its status is marked 'disputed', blocking re-unlock (line 256: if row[5] == 'disputed': return 409). Calling POST /api/leads/<id>/action with {'action': 'hot'} overwrites status to 'hot', clearing the dispute lock. The contractor can re-unlock and dispute again, repeatedly gaining credits in a loop.",
+      "impact": "Contractors can cycle a single credit to unlock unlimited leads or continuously drain platform revenue and compute by repeatedly disputing and re-unlocking leads.",
+      "fix": "In roofing-lead-bot/api/leads.py in lead_action(), query the current status of the lead and return jsonify({'error': 'Cannot modify a disputed lead'}), 409 if status == 'disputed'. Additionally, record an immutable boolean or audit check in lead_dispute() preventing repeated dispute refunds on previously refunded leads.",
+      "verify": ".venv/bin/python -c \"import os, json; os.environ['ENVIRONMENT'] = 'development'; from app import app; from security.sessions import create_session_token; from security.csrf import issue_csrf_token; import state_store; conn = state_store._get_conn(); cid = 'test_dispute_verify'; conn.execute('INSERT OR REPLACE INTO contractor_account (contractor_id, email, password_hash, credit_balance) VALUES (?, ?, ?, ?)', (cid, 'test@disp.com', 'h', 1)); conn.execute('INSERT OR REPLACE INTO lead (lead_id, tenant_id, lead_data, status, is_unlocked) VALUES (?, ?, ?, ?, ?)', ('lead_disp_v', cid, json.dumps({'phone': '+19998887777'}), 'unlocked', 1)); conn.commit(); client = app.test_client(); token = create_session_token({'contractor_id': cid, 'tenant_id': cid}); csrf = issue_csrf_token(); client.set_cookie('t2b_session', token); client.set_cookie('t2b_csrf', csrf); headers = {'HTTP_X_CSRF_TOKEN': csrf}; client.post('/api/leads/lead_disp_v/dispute', json={'reason': 'wrong_number'}, environ_base=headers); r = client.post('/api/leads/lead_disp_v/action', json={'action': 'hot'}, environ_base=headers); assert r.status_code == 409, f'Expected 409, got {r.status_code}'\"",
+      "effort": "small",
+      "risk": "Low; prevents unauthorized state changes on leads pending or finalized in dispute."
+    },
+    {
+      "id": "S3-T5-02",
+      "severity": "high",
+      "confidence": "high",
+      "title": "POST /api/leads/<lead_id>/action returns 200 OK success on non-existent lead IDs instead of 404",
+      "evidence": "roofing-lead-bot/api/leads.py:333-346: lead_action executes DELETE/UPDATE queries without checking if any rows were affected (cur.rowcount == 0), and returns {'success': True, 'action': ...} even for lead IDs that do not exist or belong to other tenants. For action 'export', it returns success without even querying SQLite.",
+      "impact": "Clients receive a false confirmation that non-existent leads were deleted, marked hot, or exported. Violates REST contracts where operating on an invalid resource ID must return 404 Not Found.",
+      "fix": "In roofing-lead-bot/api/leads.py:333-346, check if lead exists and belongs to the caller tenant prior to executing action: row = conn.execute('SELECT lead_id FROM lead WHERE lead_id = ? AND (tenant_id = ? OR contractor_id = ?)', (lead_id, contractor_id, contractor_id)).fetchone(); if not row: return jsonify({'error': 'Lead not found'}), 404.",
+      "verify": ".venv/bin/python -c \"import os; os.environ['ENVIRONMENT'] = 'development'; from app import app; from security.sessions import create_session_token; from security.csrf import issue_csrf_token; import state_store; conn = state_store._get_conn(); cid = 'test_verify_action404'; conn.execute('INSERT OR REPLACE INTO contractor_account (contractor_id, email, password_hash) VALUES (?, ?, ?)', (cid, 'test404@example.com', 'h')); conn.commit(); client = app.test_client(); token = create_session_token({'contractor_id': cid, 'tenant_id': cid}); csrf = issue_csrf_token(); client.set_cookie('t2b_session', token); client.set_cookie('t2b_csrf', csrf); headers = {'HTTP_X_CSRF_TOKEN': csrf}; r = client.post('/api/leads/totally_nonexistent_lead_9999/action', json={'action': 'delete'}, environ_base=headers); assert r.status_code == 404, f'Expected 404 for nonexistent lead, got {r.status_code}: {r.get_json()}'\"",
+      "effort": "small",
+      "risk": "Low; ensures consistent 404 responses across all resource endpoints."
+    },
+    {
+      "id": "S3-T5-03",
+      "severity": "high",
+      "confidence": "high",
+      "title": "Unhandled exceptions and non-dict JSON input cause 500 HTML responses instead of standard JSON error shape",
+      "evidence": "roofing-lead-bot/api/settings.py:39: data = request.get_json(silent=True) or {}; roofing-lead-bot/api/leads.py:327: body = request.get_json(silent=True) or {}; roofing-lead-bot/api/leads.py:354: body = request.get_json(silent=True) or {}. When a client submits a non-dict JSON payload (such as a list ['business_name']), data.get() raises AttributeError: 'list' object has no attribute 'get'. Because app.py lacks a 500 error handler, Flask catches the exception and returns raw text/html with status 500.",
+      "impact": "Clients and frontend fetch layers expecting JSON encounter uncaught syntax errors (SyntaxError: Unexpected token '<'...) trying to parse HTML error responses, breaking client error handling and recovery.",
+      "fix": "Add explicit JSON body type validation in api/settings.py:39, api/leads.py:328, and api/leads.py:355: if not isinstance(data, dict): return jsonify({'error': 'Invalid JSON request body'}), 400. In app.py, add @app.errorhandler(500) and @app.errorhandler(405) returning jsonify({'error': ...}), status for API requests.",
+      "verify": ".venv/bin/python -c \"import os; os.environ['ENVIRONMENT'] = 'development'; from app import app; from security.sessions import create_session_token; import state_store; conn = state_store._get_conn(); cid = 'test_verify_nondict'; conn.execute('INSERT OR REPLACE INTO contractor_account (contractor_id, email, password_hash) VALUES (?, ?, ?)', (cid, 'nondict@example.com', 'h')); conn.commit(); client = app.test_client(); token = create_session_token({'contractor_id': cid, 'tenant_id': cid}); headers = {'Authorization': f'Bearer {token}', 'Content-Type': 'application/json'}; r = client.post('/api/settings', json=['business_name'], headers=headers); assert r.status_code == 400 and r.is_json, f'Expected 400 JSON, got {r.status_code} is_json={r.is_json}'\"",
+      "effort": "small",
+      "risk": "Low; standardizes JSON error contract across the application."
+    },
+    {
+      "id": "S3-T5-04",
+      "severity": "medium",
+      "confidence": "high",
+      "title": "API route 404 errors fall through to frontend catch-all and return HTML instead of JSON",
+      "evidence": "roofing-lead-bot/app.py:672-691: @app.route('/<path:frontend_path>') serves static files from FRONTEND_DIR. Any non-existent API route under /api/ (e.g. GET /api/unknown) matches this catch-all and returns frontend/404.html with Content-Type: text/html.",
+      "impact": "API integrations requesting nonexistent endpoints receive HTML documents instead of JSON error responses, breaking machine-readable API error contracts.",
+      "fix": "In roofing-lead-bot/app.py:674 in serve_frontend_files(): if frontend_path == 'api' or frontend_path.startswith('api/'): return jsonify({'error': 'Endpoint not found'}), 404.",
+      "verify": ".venv/bin/python -c \"import os; os.environ['ENVIRONMENT'] = 'development'; from app import app; client = app.test_client(); r = client.get('/api/nonexistent_route_test'); assert r.status_code == 404 and r.is_json, f'Expected 404 JSON, got status={r.status_code} is_json={r.is_json} content_type={r.headers.get(\\\"Content-Type\\\")}'\"",
+      "effort": "trivial",
+      "risk": "None; frontend static assets are never located under an api/ path."
+    },
+    {
+      "id": "S3-T5-05",
+      "severity": "medium",
+      "confidence": "high",
+      "title": "POST /api/leads/<lead_id>/unlock returns inconsistent response schema lacking success field on already unlocked leads",
+      "evidence": "roofing-lead-bot/api/leads.py:260-266 and roofing-lead-bot/api/leads.py:288-293: When unlocking a lead for the first time, unlock_lead() returns {'success': True, 'message': 'Lead unlocked successfully', 'lead': ...}. But if the lead is already unlocked, lines 262 and 290 return {'message': 'Lead already unlocked', 'lead': ...}, omitting the 'success' key.",
+      "impact": "Frontend clients and API consumers checking if (res.success) evaluate to falsy/undefined on idempotent re-unlock calls, improperly handling successful operations as failures.",
+      "fix": "In roofing-lead-bot/api/leads.py lines 262 and 290, add 'success': True to the returned dictionary: return jsonify({'success': True, 'message': 'Lead already unlocked', 'lead': format_lead_payload(row, True)}), 200.",
+      "verify": ".venv/bin/python -c \"import os, json; os.environ['ENVIRONMENT'] = 'development'; from app import app; from security.sessions import create_session_token; from security.csrf import issue_csrf_token; import state_store; conn = state_store._get_conn(); cid = 'test_verify_success_field'; conn.execute('INSERT OR REPLACE INTO contractor_account (contractor_id, email, password_hash, credit_balance) VALUES (?, ?, ?, ?)', (cid, 'succ@example.com', 'h', 5)); conn.execute('INSERT OR REPLACE INTO lead (lead_id, tenant_id, lead_data, status, is_unlocked) VALUES (?, ?, ?, ?, ?)', ('lead_succ_test', cid, json.dumps({'phone': '+19998887777'}), 'unlocked', 1)); conn.commit(); client = app.test_client(); token = create_session_token({'contractor_id': cid, 'tenant_id': cid}); csrf = issue_csrf_token(); client.set_cookie('t2b_session', token); client.set_cookie('t2b_csrf', csrf); headers = {'HTTP_X_CSRF_TOKEN': csrf}; r = client.post('/api/leads/lead_succ_test/unlock', environ_base=headers); data = r.get_json(); assert data.get('success') is True, f'Expected success: True in response, got: {data}'\"",
+      "effort": "trivial",
+      "risk": "None; preserves backward compatibility while restoring schema consistency."
+    },
+    {
+      "id": "S3-T5-06",
+      "severity": "high",
+      "confidence": "high",
+      "title": "Schema divergence between GET /api/leads and dashboard consumer prevents lead cards from rendering",
+      "evidence": "roofing-lead-bot/api/leads.py:162 returns {'leads': [...], 'count': len(leads)}. In frontend/assets/js/app_index.js:116, the dashboard expects an array: if (leadsContainer && Array.isArray(leads)), which evaluates to false. Furthermore, app_index.js expects item properties {id, band, score, recency_min, facts} (matching mock in frontend/assets/api.js:182), whereas api/leads.py:87-130 returns {lead_id, quality_score, status, price_tier, created_at, ...}.",
+      "impact": "When connected to the live API, the dashboard renders an empty pipeline because Array.isArray(leads) fails. If unpacked, lead IDs render as 'undefined' and scores render as 0.",
+      "fix": "In roofing-lead-bot/api/leads.py:format_lead_payload(), include dashboard contract aliases: 'id': lid, 'score': int(score * 100) if score <= 1.0 else int(score), 'band': 'hot' if score >= 80 or status == 'hot' else ('warm' if score >= 45 else 'nurture'), 'facts': data.get('service', '') or data.get('company', ''). In frontend/assets/js/app_index.js:116, extract the list: const list = Array.isArray(leads) ? leads : (leads.leads || []).",
+      "verify": ".venv/bin/python -c \"import os, json; os.environ['ENVIRONMENT'] = 'development'; from app import app; from security.sessions import create_session_token; import state_store; conn = state_store._get_conn(); cid = 'test_verify_lead_schema'; conn.execute('INSERT OR REPLACE INTO contractor_account (contractor_id, email, password_hash) VALUES (?, ?, ?)', (cid, 'schema@example.com', 'h')); conn.execute('INSERT OR REPLACE INTO lead (lead_id, tenant_id, lead_data, status, quality_score, is_unlocked) VALUES (?, ?, ?, ?, ?, ?)', ('lead_schema_1', cid, json.dumps({'phone': '+19998887777'}), 'new', 0.95, 0)); conn.commit(); client = app.test_client(); token = create_session_token({'contractor_id': cid, 'tenant_id': cid}); headers = {'Authorization': f'Bearer {token}'}; r = client.get('/api/leads', headers=headers); data = r.get_json(); leads = data.get('leads', []); assert len(leads) > 0; item = leads[0]; assert 'id' in item and 'score' in item and 'band' in item, f'Expected id, score, band in lead item, got keys: {list(item.keys())}'\"",
+      "effort": "small",
+      "risk": "Low; purely additive fields that fulfill frontend UI contract."
+    },
+    {
+      "id": "S3-T5-07",
+      "severity": "medium",
+      "confidence": "high",
+      "title": "GET /api/leads lacks pagination, limit bounding, and search capability on contact details",
+      "evidence": "roofing-lead-bot/api/leads.py:133-163: list_leads() performs SELECT ... FROM lead WHERE ... ORDER BY created_at DESC and calls fetchall() with no pagination parameters (limit, page, offset). All leads are loaded into memory and serialized at once. Furthermore, search_query only checks text = f\"{item.get('company', '')} {item.get('service', '')} {item.get('contact', '')}\", ignoring phone and email.",
+      "impact": "Unbounded response size causes latency and memory spikes for tenants with thousands of leads. Operators cannot search for leads by customer phone number or email.",
+      "fix": "Add limit and page query parameter support in api/leads.py with SQL LIMIT and OFFSET (default limit=50, max=200). Include phone and email fields in the search query filter string.",
+      "verify": ".venv/bin/python -c \"import os; os.environ['ENVIRONMENT'] = 'development'; from app import app; from security.sessions import create_session_token; import state_store; conn = state_store._get_conn(); cid = 'test_pag_contractor'; conn.execute('INSERT OR REPLACE INTO contractor_account (contractor_id, email, password_hash) VALUES (?, ?, ?)', (cid, 'pag@example.com', 'h')); conn.commit(); client = app.test_client(); token = create_session_token({'contractor_id': cid, 'tenant_id': cid}); headers = {'Authorization': f'Bearer {token}'}; r = client.get('/api/leads?limit=5', headers=headers); data = r.get_json(); assert 'limit' in data or 'total' in data or len(data.get('leads', [])) <= 5, f'Expected pagination controls, got: {data}'\"",
+      "effort": "medium",
+      "risk": "Low; ensures bounded payload size and predictable memory usage."
+    },
+    {
+      "id": "S3-T5-08",
+      "severity": "medium",
+      "confidence": "high",
+      "title": "Telegram webhook returns 404 on invalid or expired invite links, triggering webhook delivery retries and bot suspension",
+      "evidence": "roofing-lead-bot/app.py:441-445: When adapter.handle_start_payload(chat_id, lead_token) returns not ok, line 444 executes return jsonify({'error': 'invalid link'}), 404. Telegram Webhook documentation specifies that any non-2xx response is considered a webhook delivery failure, causing Telegram to queue exponential retries and automatically suspend webhooks with high error rates.",
+      "impact": "Invalid or expired start tokens cause Telegram to repeatedly retry sending the same update, spamming logs and risking automatic webhook deregistration by Telegram.",
+      "fix": "In roofing-lead-bot/app.py:444, return jsonify({'status': 'rejected', 'error': 'invalid link'}), 200 to acknowledge receipt to Telegram.",
+      "verify": ".venv/bin/python -c \"import os; os.environ['ENVIRONMENT'] = 'development'; os.environ['ALLOW_MOCK_WEBHOOKS'] = '1'; from app import app; client = app.test_client(); app.testing = True; payload = {'update_id': 99999, 'message': {'message_id': 12345, 'from': {'id': 112233, 'first_name': 'Tester'}, 'chat': {'id': 112233, 'type': 'private'}, 'date': 1600000000, 'text': '/start invalid_token_1234'}}; r = client.post('/webhooks/telegram', json=payload); assert r.status_code == 200, f'Expected 200 OK for invalid invite link, got {r.status_code}: {r.get_json()}'\"",
+      "effort": "trivial",
+      "risk": "None; Telegram requires 200 OK to clear the update from its queue."
+    },
+    {
+      "id": "S3-T5-09",
+      "severity": "low",
+      "confidence": "high",
+      "title": "POST /api/contact silently discards submitted phone numbers",
+      "evidence": "roofing-lead-bot/api/contact.py:63-96: The contact submission schema only inspects ('name', 'company', 'email', 'message') and the SQLite table contact_request does not have a phone column. Meanwhile, frontend/assets/js/contact.js:21 submits {name, company, email, phone, message}. The phone number is dropped completely and omitted from the Telegram alert.",
+      "impact": "Prospective contractors submitting their callback phone number via the contact form lose their contact detail, preventing sales from calling them back.",
+      "fix": "In roofing-lead-bot/api/contact.py, add phone TEXT to contact_request table schema, parse phone = data.get('phone', '').strip()[:30], persist it in the INSERT query, and include it in notification.",
+      "verify": ".venv/bin/python -c \"import os; os.environ['ENVIRONMENT'] = 'development'; from app import app; import state_store; client = app.test_client(); r = client.post('/api/contact', json={'name': 'Bob Tester', 'company': 'Roof Co', 'email': 'bob@roof.com', 'phone': '+13055551234', 'message': 'Need pricing'}); assert r.status_code == 200; conn = state_store._get_conn(); row = conn.execute('SELECT phone FROM contact_request WHERE email = ?', ('bob@roof.com',)).fetchone(); assert row and row[0] == '+13055551234', f'Expected phone saved in contact_request, got {row}'\"",
+      "effort": "small",
+      "risk": "Low; requires adding phone column to contact_request."
+    },
+    {
+      "id": "S3-T5-10",
+      "severity": "medium",
+      "confidence": "high",
+      "title": "GET /api/subscription hardcodes status: 'active' and fails to check trial expiration",
+      "evidence": "roofing-lead-bot/api/subscription.py:18 hardcodes 'status': 'active'. In contrast, api/billing.py:49 invokes TrialManager.check_and_expire_trial(contractor_id) and checks TrialManager.is_trial_active(contractor_id). When a trial has expired, /api/billing reports in_trial: false, but /api/subscription reports tier: 'trial', status: 'active'.",
+      "impact": "Clients reading /api/subscription receive contradictory information stating the account is active after their trial has expired.",
+      "fix": "In roofing-lead-bot/api/subscription.py:11-25, call TrialManager.check_and_expire_trial(contractor_id) and set status = 'active' if (sub.get('tier') not in ('trial', None) or TrialManager.is_trial_active(contractor_id)) else 'expired'.",
+      "verify": ".venv/bin/python -c \"import os; os.environ['ENVIRONMENT'] = 'development'; from app import app; from security.sessions import create_session_token; import state_store; conn = state_store._get_conn(); cid = 'test_verify_sub_expired'; conn.execute('INSERT OR REPLACE INTO contractor_account (contractor_id, email, password_hash) VALUES (?, ?, ?)', (cid, 'subexp@example.com', 'h')); conn.execute('INSERT OR REPLACE INTO tenant (tenant_id, business_name, subscription_tier) VALUES (?, ?, ?)', (cid, 'SubExp Co', 'trial')); conn.execute('INSERT OR REPLACE INTO audit_log (log_id, tenant_id, action, created_at) VALUES (?, ?, ?, datetime(\\\"now\\\", \\\"-30 days\\\"))', ('log_sub_exp', cid, 'trial_started')); conn.commit(); client = app.test_client(); token = create_session_token({'contractor_id': cid, 'tenant_id': cid}); headers = {'Authorization': f'Bearer {token}'}; r = client.get('/api/subscription', headers=headers); data = r.get_json(); assert data.get('status') == 'expired', f'Expected status expired for expired trial, got {data.get(\\\"status\\\")}'\"",
+      "effort": "small",
+      "risk": "Low; aligns subscription status with billing state."
+    },
+    {
+      "id": "S3-T5-11",
+      "severity": "low",
+      "confidence": "high",
+      "title": "Public POST /api/consent consumes rate limit tokens before validating request inputs",
+      "evidence": "roofing-lead-bot/api/consent.py:49-68: capture_consent() calls limiter.consume(1) at line 51 before validating the phone number string type, running phonenumbers.parse(), or verifying opt-out status. Submitting invalid phone formats burns rate limiter tokens.",
+      "impact": "Legitimate prospects who make a typographical error when entering their phone number are penalized by burning rate limit tokens, leading to premature 429 lockouts.",
+      "fix": "In roofing-lead-bot/api/consent.py:49-68, move limiter.consume(1) to execute only after phone parsing, E.164 normalization, and opt-out validation succeed.",
+      "verify": ".venv/bin/python -c \"import os; os.environ['ENVIRONMENT'] = 'development'; from app import app; import api.consent; client = app.test_client(); limiter = api.consent._get_limiter('127.0.0.1'); limiter.tokens = 10.0; r = client.post('/api/consent', json={'phone': 'invalid-phone-xyz', 'checkbox': True}); assert r.status_code == 400; assert limiter.tokens == 10.0, f'Expected 10.0 tokens retained, but was consumed to {limiter.tokens}'\"",
+      "effort": "trivial",
+      "risk": "Very low; rate limiting continues to protect DB write paths."
+    },
+    {
+      "id": "S3-T5-12",
+      "severity": "low",
+      "confidence": "high",
+      "title": "Disjoint pricing plan schemas between GET /api/plans and GET /api/config",
+      "evidence": "roofing-lead-bot/api/plans.py:17-30 returns {tier_id, name, monthly_price_usd, monthly_price_cents, monthly_lead_limit, credits, price_per_lead_cents, popular, features} wrapped in {status: 'success', plans: [...]}. Meanwhile, roofing-lead-bot/api/billing.py:18-25 returns {id, name, price, credits, per_lead, popular} inside {plans: [...], trial: {...}, variant: 'A'}. Both endpoints serialize PRICING_TIERS but use disjoint property keys.",
+      "impact": "Client applications must maintain dual parsers for the same pricing plan objects depending on which endpoint is fetched.",
+      "fix": "Unify the plan serializer in pricing.py to provide common property names (e.g. including both 'id' and 'tier_id', 'price' and 'monthly_price_usd') across both endpoints.",
+      "verify": ".venv/bin/python -c \"import os; os.environ['ENVIRONMENT'] = 'development'; from app import app; client = app.test_client(); r_plans = client.get('/api/plans').get_json()['plans']; r_cfg = client.get('/api/config').get_json()['plans']; keys_plans = set(r_plans[0].keys()); keys_cfg = set(r_cfg[0].keys()); common = {'id', 'name', 'credits', 'popular'}; assert common.issubset(keys_plans) and common.issubset(keys_cfg), f'Missing common keys in plans: {keys_plans} vs {keys_cfg}'\"",
+      "effort": "small",
+      "risk": "None; additive property aliases."
+    },
+    {
+      "id": "S3-T5-13",
+      "severity": "low",
+      "confidence": "high",
+      "title": "Inconsistent success indicators across API verbs (status: 'success' vs success: true)",
+      "evidence": "roofing-lead-bot/api/contact.py:113, roofing-lead-bot/api/consent.py:116, and roofing-lead-bot/api/plans.py:34 return string {'status': 'success'}. In contrast, roofing-lead-bot/api/leads.py:311, roofing-lead-bot/api/auth.py:99, and roofing-lead-bot/api/settings.py:59 return boolean {'success': True}.",
+      "impact": "Lack of response envelope uniformity forces API callers to write heterogeneous validation guards across different resource endpoints.",
+      "fix": "Include both 'success': True and 'status': 'success' in mutation responses to ensure consistency across endpoints.",
+      "verify": ".venv/bin/python -c \"import os; os.environ['ENVIRONMENT'] = 'development'; from app import app; client = app.test_client(); r = client.post('/api/contact', json={'name': 'A', 'company': 'B', 'email': 'a@b.com', 'message': 'C'}); data = r.get_json(); assert data.get('success') is True, f'Expected success: True in contact response, got {data}'\"",
+      "effort": "small",
+      "risk": "None; additive response keys."
+    }
+  ],
+  "not_checked": [
+    "Live Stripe webhook processing with external Stripe signature verification (verified mock mode and placeholder rejection, live Stripe signatures require production secret and Stripe CLI test events).",
+    "Live Sendgrid webhook events (verified authentication and placeholder rejection in webhook_twilio_email, live events require Twilio Verify email service).",
+    "Deep-link verification over live Telegram Bot API network (verified via test harness and mocked Telegram updates, live bot delivery requires real Telegram credentials and network egress)."
+  ],
+  "notes": "Sweep s3-t5 audited all 32 endpoints across roofing-lead-bot. Discovered 1 critical state machine exploit (dispute status reset leading to infinite credit refunds), 3 high-severity issues (non-existent lead 200 responses, 500 HTML crash on non-dict JSON, and frontend-to-backend leads schema mismatch), and multiple medium/low consistency defects."
+}

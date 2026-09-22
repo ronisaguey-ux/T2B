@@ -1,0 +1,133 @@
+{
+  "agent": "s3-t6",
+  "repo": "t2b",
+  "track": "frontend",
+  "commit": "524e7365890951251146a2f46b0345ee7bd1567a",
+  "findings": [
+    {
+      "id": "T6-01",
+      "severity": "high",
+      "confidence": "high",
+      "title": "Dead 404 navigation and footer links across public marketing pages",
+      "evidence": "frontend/how_it_works.html:8 (href=\"overview.html\", href=\"pipeline.html\"); frontend/how_it_works.html:332 (href=\"documentation.html\", href=\"api-status.html\", href=\"changelog.html\", href=\"privacy-policy.html\", href=\"terms-of-service.html\"); frontend/index.html:310 (href=\"sms_optin.html\" with link text 'Terms of Service')",
+      "impact": "Prospective customers and visitors who click header and footer links on How It Works receive 404 errors for nonexistent files (overview.html, pipeline.html, privacy-policy.html, terms-of-service.html). Visitors clicking 'Terms of Service' in the index.html footer are taken to sms_optin.html instead of terms.html.",
+      "fix": "In frontend/how_it_works.html:8, change href=\"overview.html\" to \"index.html\" and href=\"pipeline.html\" to \"auth/index.html\". In frontend/how_it_works.html:332, change href=\"privacy-policy.html\" to \"privacy.html\" and href=\"terms-of-service.html\" to \"terms.html\", and replace missing documentation/status/changelog anchors with existing pages. In frontend/index.html:310, change href=\"sms_optin.html\" to \"terms.html\".",
+      "verify": "python3 -c \"import os, re; h=open('frontend/how_it_works.html').read(); assert not re.search(r'href=\\\"(overview|pipeline|privacy-policy|terms-of-service)\\\\.html', h)\"",
+      "effort": "small",
+      "risk": "none"
+    },
+    {
+      "id": "T6-02",
+      "severity": "medium",
+      "confidence": "high",
+      "title": "Global navigation links on secondary pages are placeholder href='#' dead controls",
+      "evidence": "frontend/pricing.html:23-30 (href=\"#\" on Overview, How It Works, Pricing, Contact, Sign In, Launch App); frontend/privacy.html:23-30 (same); frontend/terms.html:23-30 (same); frontend/consumer.html:8 (same); frontend/contact.html:8 (href=\"#\" on How It Works, Pricing, Sign In, Launch App)",
+      "impact": "Once a user navigates to pricing, privacy, terms, consumer, or contact pages, the top navigation and footer links do nothing when clicked (just appending '#' to URL), trapping users on those pages and preventing standard site traversal.",
+      "fix": "In frontend/pricing.html, frontend/privacy.html, frontend/terms.html, frontend/consumer.html, and frontend/contact.html, update the navbar anchor hrefs to point to their respective routes: index.html, how_it_works.html, pricing.html, contact.html, auth/index.html.",
+      "verify": "python3 -c \"import re; files=['frontend/pricing.html','frontend/privacy.html','frontend/terms.html']; assert not any(re.search(r'<nav[^>]*>.*?href=\\\"#\\\"', open(f).read(), re.DOTALL) for f in files)\"",
+      "effort": "small",
+      "risk": "none"
+    },
+    {
+      "id": "T6-03",
+      "severity": "critical",
+      "confidence": "high",
+      "title": "Contractor lead pipeline 'Unlock 1 credit' action button lacks click event listener",
+      "evidence": "frontend/assets/js/app_index.js:211-217: 'const unlockBtn = document.createElement(\\'button\\'); unlockBtn.className = ...; unlockBtn.appendChild(document.createTextNode(\\'Unlock \\')); ... footer.appendChild(unlockBtn);'",
+      "impact": "The core monetization feature for contractors — spending 1 credit to unlock a lead and reveal homeowner contact info — does absolutely nothing when clicked. Lead cards remain permanently locked and credits cannot be consumed from the frontend UI.",
+      "fix": "In frontend/assets/js/app_index.js, add unlockBtn.addEventListener('click', async (e) => { e.stopPropagation(); try { const res = await api(`/api/leads/${lead.id}/unlock`, { method: 'POST' }); lead.status = 'unlocked'; loadData(); } catch(err) { alert('Unlock failed'); } });",
+      "verify": "grep -n \"unlockBtn.addEventListener\" frontend/assets/js/app_index.js",
+      "effort": "small",
+      "risk": "none"
+    },
+    {
+      "id": "T6-04",
+      "severity": "high",
+      "confidence": "high",
+      "title": "DOM element ID mismatch between credits-val in app_index.js and nav-credits in HTML prevents credit updates",
+      "evidence": "frontend/assets/js/app_index.js:77-78: 'const creditsEl = document.getElementById(\\'credits-val\\'); if (creditsEl) creditsEl.textContent = String(metrics.credits);' vs frontend/app/index.html:32: '<span class=\"font-label-mono text-caption text-on-surface uppercase\" id=\"nav-credits\">4 credits</span>'",
+      "impact": "The contractor's live credit balance is never rendered from API data. The header permanently displays the hardcoded placeholder string '4 credits' regardless of the contractor's actual account balance.",
+      "fix": "In frontend/assets/js/app_index.js:77, change document.getElementById('credits-val') to document.getElementById('nav-credits') and set textContent to `${metrics.credits} credits`.",
+      "verify": "grep -n \"credits-val\" frontend/assets/js/app_index.js; test $? -ne 0",
+      "effort": "trivial",
+      "risk": "none"
+    },
+    {
+      "id": "T6-05",
+      "severity": "critical",
+      "confidence": "high",
+      "title": "Homeowner lead intake form simulates completion purely in local DOM without sending API request",
+      "evidence": "frontend/assets/js/consumer.js:36-46: 'function submitForm() { document.getElementById(\\'progress-bar\\').classList.add(\\'hidden\\'); document.querySelectorAll(\\'.form-step\\').forEach(step => step.classList.add(\\'hidden\\')); const success = document.getElementById(\\'success-state\\'); success.classList.remove(\\'hidden\\'); ... }' and frontend/consumer.html:95-110",
+      "impact": "Homeowners submitting their address, phone number, and roofing issues via consumer.html (or chat.html) are shown a fake success message ('Sent. A roofer will text you within 5 minutes'), but no data is ever transmitted over HTTP. Leads are silently discarded and contractors never receive them.",
+      "fix": "In frontend/consumer.html, give IDs to inputs (intent, size, age, name, phone, zip, consent). In frontend/assets/js/consumer.js submitForm(), collect the values and issue an authenticated/CSRF-protected POST request to the lead intake endpoint (e.g. /api/leads or /api/intake) using api(), displaying errors on failure and success only on 200/201 response.",
+      "verify": "grep -E \"fetch\\(|api\\(\" frontend/assets/js/consumer.js",
+      "effort": "medium",
+      "risk": "none"
+    },
+    {
+      "id": "T6-06",
+      "severity": "high",
+      "confidence": "high",
+      "title": "Universal api() client catches HTTP error responses and returns mock { ok: true } instead of propagating errors",
+      "evidence": "frontend/assets/api.js:127-137,222: 'try { const response = await fetch(path, ...); if (!response.ok) throw new Error(`HTTP ${response.status}`); return await response.json(); } catch (err) { console.warn(`API: Fallback to mock for ${path}`, err); showMockBanner({ type: \\'fallback\\', path, error: err }); } ... return MOCK_DATA[path] || { ok: true };'",
+      "impact": "Any server error (e.g., HTTP 401 on wrong login credentials, HTTP 400 on duplicate registration, HTTP 429 on rate limit) is silently swallowed by api(), which returns { ok: true }. The calling script (e.g. auth_index.js:85) sees no error and erroneously proceeds to the OTP or success screen, creating false success states.",
+      "fix": "In frontend/assets/api.js, do not fall back to mock data for mutating requests or non-explicit mock mode. In the catch block of non-mock execution, re-throw the error or return an object with { error: err.message, status: response?.status } so caller error handlers can execute.",
+      "verify": "node -e \"import('./frontend/assets/api.js').then(({default: api}) => { /* verify error rejection */ })\"",
+      "effort": "small",
+      "risk": "Offline demo mode requires explicit ?mock=1 parameter."
+    },
+    {
+      "id": "T6-07",
+      "severity": "high",
+      "confidence": "high",
+      "title": "SMS Opt-in page lacks form elements and does not load assets/js/sms_optin.js",
+      "evidence": "frontend/sms_optin.html:1-44 has 0 <form> tags, 0 <input> tags, and 0 <script> tags; meanwhile frontend/assets/js/sms_optin.js:3-23 defines form submit listener posting to /api/consent",
+      "impact": "Users visiting /sms-optin (or sms_optin.html) cannot provide consent or enter their phone number. The page is completely static, rendering TCPA 1:1 compliance onboarding non-functional.",
+      "fix": "In frontend/sms_optin.html, add a form containing a phone input (<input type=\"tel\" required placeholder=\"(555) 000-0000\">), consent checkbox, submit button, and append <script type=\"module\" src=\"assets/js/sms_optin.js\"></script>.",
+      "verify": "grep -c \"<script\" frontend/sms_optin.html; test $(grep -c \"<script\" frontend/sms_optin.html) -ge 1",
+      "effort": "small",
+      "risk": "none"
+    },
+    {
+      "id": "T6-08",
+      "severity": "medium",
+      "confidence": "high",
+      "title": "Top navigation menu is completely hidden on mobile viewports (< 768px) with no hamburger menu",
+      "evidence": "frontend/index.html:19: '<nav class=\"hidden md:flex items-center gap-unit-xl\">'; frontend/how_it_works.html:8; frontend/pricing.html:22; frontend/contact.html:8; frontend/consumer.html:8",
+      "impact": "On mobile devices (< 768px), the main navigation links (Overview, How It Works, Pricing, Contact) are completely removed from display via 'hidden md:flex', and no mobile toggle button or slide-out menu exists in the markup, preventing mobile users from navigating the site.",
+      "fix": "Add a mobile menu toggle button (<button class=\"md:hidden\" aria-label=\"Open Menu\">) and a mobile navigation drawer overlay to header in all marketing pages, toggled via a lightweight mobile menu script.",
+      "verify": "python3 -c \"import re; h=open('frontend/index.html').read(); assert re.search(r'class=\\\"[^\\\"]*md:hidden[^\\\"]*\\\"', h)\"",
+      "effort": "medium",
+      "risk": "Ensure mobile drawer does not introduce layout shift."
+    },
+    {
+      "id": "T6-09",
+      "severity": "medium",
+      "confidence": "high",
+      "title": "OTP form inputs and portal search/filter controls lack accessible names / labels (WCAG 4.1.2)",
+      "evidence": "frontend/auth/index.html:82-87 (6 OTP <input> elements with no id, name, or aria-label); frontend/app/index.html:83 (<input placeholder=\"Search leads...\" with no id, aria-label, or <label>); frontend/app/index.html:87 (<select> with no id, aria-label, or <label>)",
+      "impact": "Screen reader users (blind or low-vision contractors) cannot identify what each of the 6 OTP input boxes represents, nor can they identify the purpose of the dashboard search bar and sort dropdown, failing WCAG 2.1 Criteria 1.3.1 (Info and Relationships) and 4.1.2 (Name, Role, Value).",
+      "fix": "Add aria-label=\"Digit 1 of 6\", aria-label=\"Digit 2 of 6\", etc., to the OTP inputs in frontend/auth/index.html. Add aria-label=\"Search leads\" to the search input and aria-label=\"Sort leads\" to the select dropdown in frontend/app/index.html.",
+      "verify": "python3 -c \"h=open('frontend/auth/index.html').read(); assert 'aria-label=\\\"Digit 1 of 6\\\"' in h\"",
+      "effort": "small",
+      "risk": "none"
+    },
+    {
+      "id": "T6-10",
+      "severity": "medium",
+      "confidence": "high",
+      "title": "Contractor leads container lacks loading indicator, empty state, and user-facing error message",
+      "evidence": "frontend/app/index.html:103-105: '<div class=\"grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-unit-md w-full\" id=\"leads-container\"><!-- Populated by JS --></div>'; frontend/assets/js/app_index.js:115-121, 223-225 ('catch (err) { console.warn(\\'Dashboard data load warning:\\', err); }')",
+      "impact": "When leads are loading, a new contractor has 0 leads, or an API failure occurs, the UI presents an unexplained blank void with '---' stats and no feedback, leaving contractors confused as to whether the app is loading, empty, or crashed.",
+      "fix": "In frontend/assets/js/app_index.js, render a loading skeleton before data resolution, render an informative empty state ('No leads in your area yet. Check back soon.') if leads.length === 0, and render an inline error alert with a 'Retry' button if the API request throws.",
+      "verify": "grep -n \"No leads\" frontend/assets/js/app_index.js",
+      "effort": "small",
+      "risk": "none"
+    }
+  ],
+  "not_checked": [
+    "End-to-end rendering on physical mobile devices (verified viewport classes and DOM structure programmatically, but not physical touch events)",
+    "Payment checkout flow (pricing page tier selection buttons currently have no checkout modal or Stripe element integration to test)"
+  ],
+  "notes": "Audited frontend static assets, page templates, page controllers (app_index.js, auth_index.js, consumer.js, contact.js, pricing.js, sms_optin.js), and universal API client (api.js). Found critical functional disconnects where key commercial actions ('Unlock 1 credit' button, homeowner lead submission form) are completely unwired to backend APIs, alongside widespread dead '#' links, DOM ID binding bugs, and WCAG accessibility gaps."
+}

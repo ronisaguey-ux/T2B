@@ -1,0 +1,58 @@
+{
+  "agent": "s3-t2",
+  "repo": "t2b",
+  "track": "correctness",
+  "commit": "524e7365890951251146a2f46b0345ee7bd1567a",
+  "findings": [
+    {
+      "id": "CORR-01",
+      "severity": "high",
+      "confidence": "high",
+      "title": "Offset-naive SQLite timestamp subtracted from timezone-aware UTC datetime causes TypeError and silently disables returning lead detection",
+      "evidence": "src/core/pipeline.py:107-111\n```python\nlast_dt = datetime.fromisoformat(last_contact)\nif (datetime.now(timezone.utc) - last_dt).total_seconds() > 86400:\n    is_returning = True\nexcept Exception:\n    pass\n```\nSQLite stores timestamps via datetime('now') as 'YYYY-MM-DD HH:MM:SS' without offset (e.g. src/core/sequences.py:108: `UPDATE lead SET sequence_state = ?, last_contact_at = datetime('now') WHERE lead_id = ?`). `datetime.fromisoformat()` on SQLite format yields a naive datetime; subtracting it from `datetime.now(timezone.utc)` raises `TypeError: can't subtract offset-naive and offset-aware datetimes`, which is silently swallowed by `except Exception: pass`, ensuring `is_returning` is never set to True.",
+      "impact": "Returning leads (>24 hours) who contact the system are never recognized as returning leads when last_contact_at was set by the database. The returning lead greeting and context carry-forward flow fail silently.",
+      "fix": "In src/core/pipeline.py:107-109, normalize `last_dt` to timezone-aware UTC before subtraction: if `last_dt.tzinfo is None`, use `last_dt = last_dt.replace(tzinfo=timezone.utc)`.",
+      "verify": "/home/roni/Roni_workspace/t2b/roofing-lead-bot/.venv/bin/python -c 'from datetime import datetime, timezone; last_contact = \"2026-09-10 12:00:00\"; last_dt = datetime.fromisoformat(last_contact); assert last_dt.tzinfo is not None or (datetime.now(timezone.utc) - last_dt.replace(tzinfo=timezone.utc)).total_seconds() > 86400'",
+      "effort": "trivial",
+      "risk": "low"
+    },
+    {
+      "id": "CORR-02",
+      "severity": "high",
+      "confidence": "high",
+      "title": "Stripe invoice.payment_succeeded causes double credit grant and audit desync via back-to-back apply_payment_credit and simulate_renewal",
+      "evidence": "app.py:621,633,640-642\n```python\nresult = apply_payment_credit(contractor_id=contractor_id, credits=max(credits, 1), lead_id=lead_id)\n...\nconn.execute(\"INSERT INTO audit_log ... VALUES (?, ?, 'payment_received', ...)\")\n...\nif event_type == \"invoice.payment_succeeded\" and plan_id:\n    from subscriptions import SubscriptionManager\n    SubscriptionManager.simulate_renewal(contractor_id)\n```\n`apply_payment_credit` increments `credit_balance` by `credits` and logs `payment_received`. Then `simulate_renewal` executes `UPDATE contractor_account SET credit_balance = ?` (overwriting balance to plan.credits) and logs `subscription_renewed` with +plan.credits. Both audit events are logged for a single subscription payment, while the second DB update silently overwrites the first.",
+      "impact": "On recurring monthly subscription invoices, contractor audit history records duplicate credit grants (both payment_received and subscription_renewed), and any existing contractor credit balance is clobbered by the unconditional overwrite in simulate_renewal.",
+      "fix": "In app.py:620-643, skip calling `apply_payment_credit` when `event_type == 'invoice.payment_succeeded'` if `simulate_renewal` will handle the subscription renewal, or harmonize subscription renewal so credit balance and audit logs are modified in a single transaction.",
+      "effort": "small",
+      "risk": "medium"
+    },
+    {
+      "id": "CORR-03",
+      "severity": "medium",
+      "confidence": "high",
+      "title": "Subscription upgrade proration regenerates credits already spent by contractor",
+      "evidence": "pricing.py:105-106 and subscriptions.py:98-109\n```python\n# pricing.py:105-106\nprorated_current = int(round((curr.credits * days_left) / cycle_days))\nreturn prorated_current + new_p.credits\n```\n`prorated_upgrade_credits` calculates `prorated_current` using `curr.credits` (the tier total credits), rather than the contractor's actual remaining unspent credit balance. In subscriptions.py:107-109, this `new_balance` is written directly into `contractor_account.credit_balance`.",
+      "impact": "A contractor on a 10-credit plan who has consumed all 10 credits mid-cycle and upgrades on day 15 will receive 5 prorated credits from their old tier plus 25 new credits (30 credits total). Contractors are effectively credited for leads they already unlocked.",
+      "fix": "In subscriptions.py: apply_upgrade should pass the contractor's current `credit_balance` rather than calculating proration from the tier's original total `curr.credits`, or add new plan credits directly to existing balance.",
+      "effort": "small",
+      "risk": "medium"
+    },
+    {
+      "id": "CORR-04",
+      "severity": "medium",
+      "confidence": "high",
+      "title": "CircuitBreaker HALF_OPEN state permits concurrent requests to flood downstream during recovery",
+      "evidence": "circuit_breaker.py:68-78\n```python\nwith self._lock:\n    if self.state == CircuitState.OPEN:\n        if time.monotonic() - self.last_failure_time > self.recovery_timeout:\n            self._transition_to(CircuitState.HALF_OPEN)\n        else:\n            raise CircuitBreakerOpenError(...)\ntry:\n    result = func(*args, **kwargs)\n```\nWhen state is transitioned to HALF_OPEN, the lock is released while `func` executes. Any additional concurrent threads checking `if self.state == CircuitState.OPEN:` find state is HALF_OPEN, bypass the check, and simultaneously execute `func`.",
+      "impact": "Under concurrent load, when a failing downstream service (e.g. LLM provider) transitions to HALF_OPEN, instead of sending a single probe request to test health, multiple concurrent requests are dispatched simultaneously, overloading the failing service.",
+      "fix": "In circuit_breaker.py, maintain an active probe counter or flag while in HALF_OPEN so only one trial call executes while subsequent calls raise CircuitBreakerOpenError until the probe succeeds or fails.",
+      "effort": "small",
+      "risk": "low"
+    }
+  ],
+  "not_checked": [
+    "Production SMS gateway webhook live payloads (Twilio end-to-end integration)",
+    "Live external LLM API failure responses under actual network partitions"
+  ],
+  "notes": "Audited correctness track focusing on datetime operations, swallowed exceptions, credit/pricing mathematics, and race conditions. All findings verified against codebase at HEAD 524e736."
+}

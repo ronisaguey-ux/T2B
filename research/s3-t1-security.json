@@ -1,0 +1,86 @@
+{
+  "agent": "s3-t1",
+  "repo": "t2b",
+  "track": "security",
+  "commit": "524e7365890951251146a2f46b0345ee7bd1567a",
+  "findings": [
+    {
+      "id": "SEC-01",
+      "severity": "high",
+      "confidence": "high",
+      "title": "Leaked database backup containing password hashes and PII remains in git history",
+      "evidence": "commit 1da474e untracked roofing-lead-bot/user_state.db.bak-20260904, but commits 1da474e and d773a3d retain the 274KB binary in git history. File contains 23 contractor accounts (emails, Argon2 password hashes, phone numbers) and 3 leads with full PII.",
+      "impact": "Anyone with read access to the git repository (clones, CI runners, backups) can extract plain customer PII and contractor password hashes from git history, facilitating offline cracking or identity compromise.",
+      "fix": "Use git-filter-repo or BFG Repo-Cleaner to rewrite git history and permanently purge roofing-lead-bot/user_state.db.bak-20260904 from all commits, branches, and tags. Rotate all exposed credentials and keys.",
+      "verify": "python3 -c \"import subprocess; out = subprocess.check_output(['git', 'log', '--all', '--oneline', '--', 'roofing-lead-bot/user_state.db.bak-20260904'], text=True); assert len(out.strip()) == 0, f'Leaked db in history: {out}'\"",
+      "effort": "small",
+      "risk": "Requires force-pushing rewritten git history; downstream collaborators must re-clone or rebase."
+    },
+    {
+      "id": "SEC-02",
+      "severity": "high",
+      "confidence": "high",
+      "title": "Cross-tenant consent modification via unauthenticated public /api/consent endpoint",
+      "evidence": "roofing-lead-bot/api/consent.py:108-112: In capture_consent, when no authenticated session is present (g.contractor_id is None), it executes: UPDATE lead SET consent_at = ?, consent_source = 'web_form' WHERE (json_extract(lead_data, '$.phone') = ? OR phone_e164 = ? OR lead_id = ?) AND consent_at IS NULL",
+      "impact": "An unauthenticated caller can arbitrarily mark lead records across all tenants as having consented to marketing SMS, forging legal TCPA compliance audit trails without the respective contractor's authorization.",
+      "fix": "roofing-lead-bot/api/consent.py:100-112: Require an authenticated contractor session to mutate lead rows, or require a cryptographic signed token/tenant identifier in the consent payload that matches the lead's tenant_id.",
+      "verify": "roofing-lead-bot/.venv/bin/python -c \"import inspect; from api.consent import capture_consent; src = inspect.getsource(capture_consent); assert not ('WHERE (json_extract(lead_data, \\'$\\.phone\\') = ? OR phone_e164 = ? OR lead_id = ?) AND consent_at IS NULL' in src), 'Unscoped lead update found'\"",
+      "effort": "small",
+      "risk": "Public web consent forms must supply a valid tenant identifier or token when submitting consent."
+    },
+    {
+      "id": "SEC-03",
+      "severity": "medium",
+      "confidence": "high",
+      "title": "Cross-tenant conversation state deletion via /api/privacy DELETE",
+      "evidence": "roofing-lead-bot/api/consent.py:190: delete_privacy_data executes 'DELETE FROM user_state WHERE channel_key = ?' without tenant qualification, while user_state is a shared global table without tenant partitioning.",
+      "impact": "When a contractor triggers a CCPA deletion for a phone number that has interacted with multiple contractors, all other contractors' conversation states for that number are wiped without their knowledge.",
+      "fix": "roofing-lead-bot/state_store.py and api/consent.py:190: Add tenant_id column to user_state table or only redact lead records without deleting shared communication channels unless verified unreferenced.",
+      "verify": "roofing-lead-bot/.venv/bin/python -c \"import inspect; from api.consent import delete_privacy_data; src = inspect.getsource(delete_privacy_data); assert 'DELETE FROM user_state WHERE channel_key = ?' not in src, 'Unscoped user_state delete found'\"",
+      "effort": "medium",
+      "risk": "Schema migration needed on user_state to add tenant_id."
+    },
+    {
+      "id": "SEC-04",
+      "severity": "medium",
+      "confidence": "high",
+      "title": "Unauthenticated access to /api/experiments exposes internal A/B testing and assignments",
+      "evidence": "roofing-lead-bot/api/metrics.py:227-234: get_experiments has no @auth_required decorator and calls assign(identifier, exp_key) which writes assignments to SQLite.",
+      "impact": "Unauthenticated external actors can probe internal A/B test parameters and trigger unthrottled writes to the assignments table and event logs.",
+      "fix": "roofing-lead-bot/api/metrics.py:227: Add @auth_required decorator to get_experiments.",
+      "verify": "roofing-lead-bot/.venv/bin/python -c \"from api.metrics import get_experiments; import inspect; assert 'auth_required' in inspect.getsource(get_experiments)\"",
+      "effort": "trivial",
+      "risk": "Frontend calls to /experiments must supply an authenticated session."
+    },
+    {
+      "id": "SEC-05",
+      "severity": "medium",
+      "confidence": "high",
+      "title": "World-readable permissions (0644) on database backups and WAL files containing PII",
+      "evidence": "roofing-lead-bot/backup_db.py:23-33 creates user_state_backup_*.db with default umask resulting in mode 0644 (verified on backups/user_state_backup_20260902_025448.db).",
+      "impact": "Any local user or compromised low-privilege process on the host can read full database backups containing unencrypted phone numbers, addresses, messages, and contractor password hashes.",
+      "fix": "roofing-lead-bot/backup_db.py:33: Add os.chmod(target_path, 0o600) immediately after backup creation and chmod existing backup files.",
+      "verify": "roofing-lead-bot/.venv/bin/python -c \"import os, glob; bad = [f for f in glob.glob('backups/*.db*') if oct(os.stat(f).st_mode)[-3:] != '600']; assert len(bad) == 0, f'Unprotected backups: {bad}'\"",
+      "effort": "trivial",
+      "risk": "None."
+    },
+    {
+      "id": "SEC-06",
+      "severity": "low",
+      "confidence": "high",
+      "title": "Login endpoint lacks global per-IP rate limiting, allowing distributed credential spraying",
+      "evidence": "roofing-lead-bot/api/auth.py:140: check_sliding_rate_limit(f'login:{ip}:{email}', 5, 300) keys solely on IP + email, lacking a per-IP rate limit across multiple accounts.",
+      "impact": "An attacker can spray thousands of password guesses across different contractor accounts from a single IP without exceeding the 5-attempt threshold per individual account.",
+      "fix": "roofing-lead-bot/api/auth.py:140: Add a secondary check_sliding_rate_limit(f'login:ip:{ip}', 30, 300) to cap aggregate login attempts from a single IP.",
+      "verify": "roofing-lead-bot/.venv/bin/python -c \"import inspect; from api.auth import login; src = inspect.getsource(login); assert 'login:ip:' in src or 'login_ip' in src, 'Missing global per-IP rate limit'\"",
+      "effort": "trivial",
+      "risk": "Legitimate users behind shared corporate NATs might encounter rate limits if threshold is set too low."
+    }
+  ],
+  "not_checked": [
+    "Live production SMS delivery via Twilio API endpoints (mock/test mode used during sweep)",
+    "Live Stripe webhook receipt with production signing secret (verified via code inspection and test harness)",
+    "DeepSeek LLM prompt injection jailbreaks against live model APIs (reviewed static sanitization pipeline in ai_conversation.py)"
+  ],
+  "notes": "Systematic audit of auth/authz, input validation, rate limiting, secrets hygiene, and multi-tenant isolation completed."
+}

@@ -46,7 +46,7 @@ T2B Engine is a high-margin autonomous qualification and sales engagement engine
 
 - **Unified Channel Architecture:** Abstract `ChannelAdapter` with concrete implementations for `SmsAdapter` (Twilio with SHA-1 HMAC verification) and `TelegramAdapter` (Telegram Bot API with constant-time secret token validation).
 - **Zero-Fee Channel Upgrade:** Generates cryptographically secure Telegram deep links (`https://t.me/<bot>?start=<lead_token>`). When leads tap the link, their conversation channel is atomically upgraded to Telegram, cutting per-turn SMS costs to $0.00.
-- **Cost-Optimized LLM Router:** Clamped multi-tier inference routing (`deepseek/deepseek-chat` primary, `deepseek/deepseek-v4-flash-vision-exp` fallback at 350-token limits). Multi-candidate arbitration is strictly reserved for high-value deposit/booking turns.
+- **Cost-Optimized LLM Router:** Clamped multi-tier inference routing (`deepseek-chat` primary, `deepseek-v4.1-flash` for higher tiers, at 350-token limits). Multi-candidate arbitration is strictly reserved for high-value deposit/booking turns. See `src/llm/router.py`.
 - **Single Embedded State Store:** SQLite 3 with Write-Ahead Logging (`PRAGMA journal_mode=WAL`), busy timeout (5,000ms), and automated background checkpointing. Zero cloud database fees or external daemon requirements.
 - **Cryptographic Security Suite:**
   - Password hashing: Argon2id (`argon2-cffi`).
@@ -79,7 +79,7 @@ T2B Engine is a high-margin autonomous qualification and sales engagement engine
 │   │   ├── core/              # Shared HTTP clients & central orchestrator
 │   │   └── llm/               # Tiered LLM router & prompt clamps
 │   ├── verticals/             # Multi-industry heuristic engines (roofing, solar, hvac)
-│   └── tests/                 # Comprehensive test suite (29 pytest tests)
+│   └── tests/                 # Test suite (39 files, 241 test functions)
 ├── frontend/                  # Zero-Build Production Frontend
 │   ├── index.html             # Landing page & conversion pipeline visualizer
 │   ├── pricing.html           # Lead quality pricing ladder & ROI estimator
@@ -89,8 +89,16 @@ T2B Engine is a high-margin autonomous qualification and sales engagement engine
 │   ├── auth/index.html        # Authentication portal (login, register, SMS OTP)
 │   └── assets/                # CSS custom properties, API client (?mock=1 support), SVG logo
 ├── docs/                      # Architectural & Financial Documentation
+│   ├── RUNBOOK.md             # Operating procedures
 │   ├── PROFITABILITY_MODEL.md # Unit economics, CAC/LTV, margins per tier
-│   └── OSS_RESEARCH.md        # Open-source alternatives matrix (max 4 paid external APIs)
+│   ├── OSS_RESEARCH.md        # Open-source alternatives matrix (max 4 paid external APIs)
+│   └── design/stitch-v1..v4/  # Four generations of UI design exports (v4 latest)
+├── research/                  # Market / OSS / compliance / audit research corpus
+├── plans/                     # Remediation and hardening plans
+├── verify/                    # Owner acceptance scripts (CI runs all of them)
+├── scripts/                   # Ops scripts (backup, alert, purge)
+├── LAYOUT.md                  # The map of this repo — read this first
+├── .env.example               # CANONICAL config template — copy to .env at the ROOT
 ├── Dockerfile                 # Multi-stage Python 3.12-slim non-root container
 ├── docker-compose.yml         # Containerized production stack with healthcheck
 └── .github/workflows/ci.yml   # Automated CI test runner
@@ -108,16 +116,18 @@ python3 -m venv .venv && source .venv/bin/activate
 # 2. Install dependencies
 pip install -r roofing-lead-bot/requirements.txt
 
-# 3. Configure environment
-cp roofing-lead-bot/.env.example roofing-lead-bot/.env
-# Edit roofing-lead-bot/.env with your API keys
+# 3. Configure environment (the file belongs at the REPO ROOT)
+cp .env.example .env
+# Edit .env with your API keys
 
 # 4. Initialize database schema & seed demo contractor
 python3 roofing-lead-bot/main.py migrate
 python3 roofing-lead-bot/main.py seed
 
 # 5. Start production server (Waitress)
-python3 roofing-lead-bot/main.py serve --port 5000
+#    NOTE: :5000 is held by Helpotron on this box — use another port locally
+#    and add it to ALLOWED_ORIGINS in .env.
+python3 roofing-lead-bot/main.py serve --port 5001
 ```
 
 ### Static Frontend Preview (Offline Mock Mode)

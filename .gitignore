@@ -1,14 +1,38 @@
+# ---- secrets ------------------------------------------------------------
+# The live config lives at the REPO ROOT (roofing-lead-bot/config.py loads
+# "../.env"). `.env` alone is not enough: rotation copies carry the SAME
+# values, so `git add -A` would commit live secrets.
 .env
-# Secret backups carry the SAME values as .env (rotation copies). `.env`
-# alone does not cover them, so `git add -A` would commit live rotated secrets.
 .env.bak*
 .env.*.bak*
+*.pem
+*.key
+
+# ---- runtime state ------------------------------------------------------
+# The application database. Real data — never commit, never delete casually.
+# The authoritative copy is roofing-lead-bot/user_state.db.
 *.db
 *.db-wal
 *.db-shm
+backups/
+
+# ---- caches -------------------------------------------------------------
 __pycache__/
 *.pyc
+*.pyo
 .pytest_cache/
-backups/
+.mypy_cache/
+.ruff_cache/
 node_modules/
 .venv/
+venv/
+
+# ---- tooling scaffolding ------------------------------------------------
+# Empty dirs left behind by dockerised runs (shannon pentest, playwright).
+.shannon/
+.playwright/
+
+# ---- graphify node graph ------------------------------------------------
+# Build artifact for repo traversal. Regenerate with:
+#   graphify extract . --code-only --timing
+graphify-out/
