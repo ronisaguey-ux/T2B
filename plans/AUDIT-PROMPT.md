@@ -12,7 +12,10 @@ trade contractors. You have **one repository** and that is your entire world.
 
 **Repository root:** `/home/roni/Roni_workspace/t2b`
 **Upstream:** `https://github.com/ronisaguey-ux/T2B` — branch `main`, single branch
-**Commit under audit:** `cd4918f2f541a1fcde0ab1cfe29bd0ae677dc13a` (`cd4918f`)
+**Code under audit:** `cd4918f2f541a1fcde0ab1cfe29bd0ae677dc13a` (`cd4918f`) — the commit the graph was built at
+**HEAD at hand-off:** `59bd1cb` — docs only, no code change (the graph is `--code-only`,
+  so a documentation commit does not stale it; `code_path` and `commit` above are the
+  authoritative pair for deciding whether the graph is current)
 
 You **cannot** see outside this directory. Assume nothing about the host machine, other
 services, or other repositories. If you need a fact, it is either in this repo or it is
