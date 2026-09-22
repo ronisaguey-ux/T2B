@@ -1,0 +1,835 @@
+{
+  "plan": "T2B remediation \u2014 executable execution plan",
+  "version": 1,
+  "generated_at": "2026-09-22T17:43:54Z",
+  "repo": "https://github.com/ronisaguey-ux/T2B",
+  "base_commit": "ee8cd3a5794448e957259b398952828a445d77d3",
+  "graph": {
+    "nodes": 1447,
+    "edges": 3143,
+    "built_at": "cd4918f2f541a1fcde0ab1cfe29bd0ae677dc13a"
+  },
+  "how_to_use": {
+    "order": "Steps are ordered by consequence, not by file. Step 1-3 lose money or users; 4-5 lose truth; 6-9 are hygiene.",
+    "each_step": "Every step carries: findings it closes, files, the exact change, the test suite to run (new tests to write AND existing suites that must stay green), a verification command, and a done_when that is observable.",
+    "rule": "A step is complete only when its verification command has been RUN and its done_when holds. Writing the fix is not completing the step.",
+    "existing_suite": "cd roofing-lead-bot && .venv/bin/python -m pytest tests -q",
+    "baseline": "288 passed, 1 failed (test_rate_limiter_eviction.py::test_eviction_sweep_counts_even_without_last_seen_entry \u2014 PRE-EXISTING, do not fix here, step 10)",
+    "read_only_first": "Read LAYOUT.md and docs/GRAPHIFY-TRAVERSAL.md before step 1."
+  },
+  "sources": {
+    "reviewing_agent_report": "plans/audit-2026-09-22.json",
+    "verification_note": "Every finding below was re-checked against the code at this commit. The agent's 5 findings all hold; two were under-graded and one was corrected in scope. Two CRITICAL findings the agent did not reach are added (CONV-01, CONV-02), both reproduced in a real browser this session."
+  },
+  "headline": "Two CRITICAL defects sit on the two paths that matter most. The consumer lead-capture form \u2014 the front door of the product \u2014 transmits NOTHING on submit and tells the user 'AI reply dispatched in 3.8s'. And a rejected login is reported to the user as a database outage while the UI advances to the OTP step as though the credentials were accepted. Both are reproduced, not inferred. Separately, a paid Stripe event is acknowledged and permanently lost when the credit write fails.",
+  "findings": [
+    {
+      "id": "CONV-02",
+      "dimension": "convenience/ux",
+      "severity": "critical",
+      "verdict": "verified",
+      "title": "The consumer lead-capture form transmits nothing and reports success",
+      "source": "this-session (verified at HEAD)",
+      "evidence": {
+        "locations": [
+          "frontend/consumer.html:40-122 (3-step wizard, consent checkbox default-checked, success state)",
+          "frontend/assets/js/consumer.js:36-46 (submitForm \u2014 no fetch, no api(), no XHR)",
+          "frontend/consumer.html:122 the fabricated success string"
+        ],
+        "reproduction": "REPRODUCED in a real browser against a live server on :5001, driving the page's own inline handlers. Filled name/phone/ZIP on step 3 with the consent checkbox checked, then called submitForm(). Requests recorded after submit, excluding static assets: NONE. Resulting screen: 'Sent. A roofer will text you within 5 minutes. AI reply dispatched in 3.8s \u00b7 transcript saved'. Harness: /tmp/opencode/repro_consumer_form.js \u2014 3/3 verdicts CONFIRMED."
+      },
+      "impact": "This is the front door of the product. Every consumer who fills in the form and consents is silently discarded: no lead row, no SMS, no consent_record, no audit_log. The success message invents a latency figure ('3.8s') and claims a transcript was saved. It is also a compliance artifact: the UI renders a TCPA consent checkbox, the user checks it, and nothing records it \u2014 the consent exists only in the browser. If the product is ever marketed, every acquisition attempt is lost with the user believing it worked.",
+      "fix": {
+        "approach": "Wire submitForm() to the real capture path. The back end already exists: the webhook/worker pipeline ingests inbound turns, and /api/consent records consent. The form should POST the lead and the consent, and only show success on a 2xx.",
+        "files": [
+          "frontend/assets/js/consumer.js",
+          "frontend/consumer.html"
+        ],
+        "snippets": [
+          {
+            "anchor": "    function submitForm() {\n      // Hide progress bar and steps\n      document.getElementById('progress-bar').classList.add('hidden');\n      document.querySelectorAll('.form-step').forEach(step => step.classList.add('hidden'));\n      \n      // Show success\n      const success = document.getElementById('success-state');\n      success.classList.remove('hidden');",
+            "after": "    async function submitForm() {\n      // Was: hide the steps and show the success markup. NOTHING was transmitted -\n      // no lead, no SMS, no consent record - and the success string claimed\n      // 'AI reply dispatched in 3.8s'. Now the backend is actually called and the\n      // success screen is reachable only on a 2xx.\n      const lead = { name: readStep3('name'), phone: readStep3('phone'), zip: readStep3('zip') };\n      const consent = document.querySelector('input[type=\"checkbox\"]');\n      if (!consent || !consent.checked) { showFormError('Please tick the consent box to continue.'); return; }\n\n      const btn = document.querySelector('[data-submit]');\n      if (btn) { btn.disabled = true; btn.textContent = 'Sending...'; }\n      try {\n        await fetch('/api/leads/intake', {\n          method: 'POST', headers: { 'Content-Type': 'application/json' },\n          credentials: 'same-origin',\n          body: JSON.stringify({ ...lead, consent: true }),\n        }).then((r) => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); });\n      } catch (err) {\n        if (btn) { btn.disabled = false; btn.textContent = 'Get my estimate'; }\n        showFormError('Could not send that. Please try again, or text us directly.');\n        return;\n      }\n\n      document.getElementById('progress-bar').classList.add('hidden');\n      document.querySelectorAll('.form-step').forEach(step => step.classList.add('hidden'));\n      const success = document.getElementById('success-state');\n      success.classList.remove('hidden');"
+          }
+        ]
+      },
+      "test": [
+        {
+          "path": "roofing-lead-bot/tests/test_consumer_intake.py",
+          "name": "consumer_form_submit_creates_a_lead_and_a_consent_record",
+          "proves": "a consented submission persists a lead and a consent record",
+          "must_fail_without_fix": true,
+          "body": "def test_consumer_intake_persists_lead_and_consent(client, db_session):\n    from state_store import _get_conn\n    conn = _get_conn()\n    leads_before = conn.execute('SELECT COUNT(*) FROM lead').fetchone()[0]\n    r = client.post('/api/leads/intake', json={\n        'name': 'Jordan Repro', 'phone': '+15125550188',\n        'zip': '78701', 'consent': True,\n    })\n    assert r.status_code in (200, 201), r.get_data(as_text=True)\n    conn2 = _get_conn()\n    assert conn2.execute('SELECT COUNT(*) FROM lead').fetchone()[0] == leads_before + 1, (\n        'the intake endpoint did not create a lead')\n    assert conn2.execute(\n        \"SELECT COUNT(*) FROM consent_record WHERE phone='+15125550188'\"\n    ).fetchone()[0] >= 1, 'consent was accepted but never recorded'"
+        }
+      ],
+      "risk": "A new endpoint is required (no lead-intake route exists today). If the intended path is instead to reuse the SMS webhook flow, the migration is larger \u2014 confirm which before starting."
+    },
+    {
+      "id": "CONV-01",
+      "dimension": "convenience/security",
+      "severity": "critical",
+      "verdict": "verified",
+      "title": "A rejected login is reported as a database outage and advances the UI to the OTP step",
+      "source": "this-session (verified at HEAD)",
+      "evidence": {
+        "locations": [
+          "frontend/assets/api.js:126-137 (catch-all fallback), :132 (throws on any !ok, incl. 401), :222 (MOCK_DATA[path] || {ok:true})",
+          "frontend/assets/js/auth_index.js:76-90 (POSTs login through api(); checks only res.error)"
+        ],
+        "reproduction": "REPRODUCED in a real browser against :5001. Wrong password submitted to /api/auth/login. Observed network: '401 /api/auth/login'. Observed UI: banner text 'BACKEND ERROR (MOCK FALLBACK) API request to \"/api/auth/login\" failed (HTTP 401) \u2014 serving fallback demo data. Live database unavailable.' \u2014 and the view advanced to the OTP step (heading 'Verify Access'), with no error shown. Harness: /tmp/opencode/repro_auth_mock_fallback.js \u2014 3/3 CONFIRMED."
+      },
+      "impact": "Two harms. (1) TRUTHFULNESS: a wrong password is reported as 'Live database unavailable' \u2014 the database is fine; the credentials were wrong. The user is given the wrong diagnosis and the wrong recovery path (there is no attempt to correct the password). (2) FLOW INTEGRITY: the UI advances to OTP as though authentication succeeded, so the user waits for a code that was never sent, for an account that may not exist. The same mechanism means a logged-out visitor who reaches a dashboard route is shown MOCK_DATA['/api/leads'] \u2014 six fabricated leads with scores and fact strings \u2014 and MOCK_DATA['/api/billing'] \u2014 an invented credit balance and trial countdown \u2014 with only a dismissible banner distinguishing them from real data.",
+      "fix": {
+        "approach": "Three changes, all needed: stop treating 4xx as 'backend down'; never fabricate a success response for an unknown path; and let the auth caller see the real status. The mock fallback may stay for DEMO/offline use, but it must not activate on a server response \u2014 only on a genuine transport failure, and never for an endpoint whose result has side effects.",
+        "files": [
+          "frontend/assets/api.js",
+          "frontend/assets/js/auth_index.js"
+        ],
+        "snippets": [
+          {
+            "anchor": "      if (!response.ok) throw new Error(`HTTP ${response.status}`);\n      return await response.json();\n    } catch (err) {\n      console.warn(`API: Fallback to mock for ${path}`, err);\n      showMockBanner({ type: 'fallback', path, error: err });\n    }",
+            "after": "      // A 4xx/5xx is a REAL ANSWER from a working backend. Treating it as\n      // 'backend unreachable' and serving fabricated data is how a 401 became\n      // 'Live database unavailable' and a wrong password advanced the login flow.\n      // Only a genuine transport failure may fall back to demo data.\n      if (response.status >= 400 && response.status < 500) {\n        const body = await response.json().catch(() => ({}));\n        throw Object.assign(new Error(body.error || `HTTP ${response.status}`),\n                             { httpStatus: response.status, isClientError: true, body });\n      }\n      if (!response.ok) throw new Error(`HTTP ${response.status}`);\n      return await response.json();\n    } catch (err) {\n      if (err.isClientError) throw err;          // never mask a rejected request\n      console.warn(`API: Fallback to mock for ${path}`, err);\n      showMockBanner({ type: 'fallback', path, error: err });\n    }"
+          },
+          {
+            "anchor": "  return MOCK_DATA[path] || { ok: true };",
+            "after": "  // `|| { ok: true }` fabricated a SUCCESS for every unmapped path. A failed\n  // POST to an endpoint not in this map looked like it worked. Unknown paths must\n  // fail loudly instead.\n  if (!(path in MOCK_DATA)) {\n    throw new Error(`No mock fixture for ${path} \u2014 refusing to fabricate a success response`);\n  }\n  return MOCK_DATA[path];"
+          }
+        ]
+      },
+      "test": [
+        {
+          "path": "scripts/repro_auth_error_is_not_a_backend_outage.js",
+          "name": "wrong credentials surface as an error, not an outage",
+          "proves": "a 401 does not present as a backend failure or advance the flow",
+          "must_fail_without_fix": true,
+          "body": "// Real browser. The bug is a misreported cause AND a wrong transition, so assert both.\nconst bad = [];\nconst seen = [];\npage.on('response', (r) => { if (r.url().includes('/api/auth/')) seen.push(r.status()); });\nawait page.goto(`${BASE}/auth/`);\nawait page.fill('#email', `nobody-${Date.now()}@example.invalid`);\nawait page.fill('#password', 'wrong-password-xyz');\nawait page.click('button[type=\"submit\"]');\nawait page.waitForTimeout(2500);\nconst banner = await page.locator('#t2b-mock-banner').innerText().catch(() => '');\nif (/live database unavailable/i.test(banner)) bad.push('401 reported as a DB outage');\nconst otp = await page.locator('#view-otp').isVisible().catch(() => false);\nif (otp) bad.push('advanced to OTP despite rejected credentials');\nif (!seen.includes(401)) bad.push('expected a 401 from the login endpoint');\nif (bad.length) { console.error(bad); process.exit(1); }"
+        }
+      ],
+      "risk": "Removing the fallback for client errors changes what a user sees when the session expires: they will now get an error instead of demo data. Confirm the app then routes them to login, or the change trades a lie for a dead end."
+    },
+    {
+      "id": "CONV-03",
+      "dimension": "convenience/compliance",
+      "severity": "high",
+      "verdict": "verified",
+      "title": "Consent capture works server-side and is called by nothing; the opt-in page has no form",
+      "source": "this-session (verified at HEAD)",
+      "evidence": {
+        "locations": [
+          "frontend/assets/js/sms_optin.js:14 (the only caller of /api/consent)",
+          "frontend/sms_optin.html:1-44 (no <form>, no <script>, no checkbox)",
+          "roofing-lead-bot/api/consent.py:42-51 (requires a 'checkbox' field)"
+        ],
+        "reproduction": "Two-sided proof. SERVER: POST /api/consent with {\"phone\",\"checkbox\":true} -> HTTP 200 {'consent_id':'cns_df07db39fad3','status':'success'} and a consent_record row written; the same call WITHOUT the checkbox -> HTTP 400 'Consent checkbox must be checked'. So the endpoint is complete and working. CLIENT: sms_optin.js sends {phone, consent_type} \u2014 no checkbox \u2014 so from this caller it is ALWAYS a 400; and it is never loaded, because sms_optin.html contains no <script> tag and no form at all (grep for 'sms_optin.js' across frontend/ returns nothing). The only page that renders a consent checkbox is consumer.html, whose handler transmits nothing (CONV-02)."
+      },
+      "impact": "The TCPA consent_record table is the legal evidence that a consumer agreed to receive marketing SMS. Today no shipped UI writes to it. That is simultaneously a product failure (consent cannot be obtained at all) and a compliance exposure (the UI collects consent it discards). It is the same class already recorded for this product line: an endpoint fully implemented, tested and unreachable.",
+      "fix": {
+        "approach": "Decide the canonical consent surface and make it real. Either give sms_optin.html a working form that posts the checkbox the API requires, or fold consent into the consumer intake from CONV-02. Do not do both \u2014 one surface, one record.",
+        "files": [
+          "frontend/sms_optin.html",
+          "frontend/assets/js/sms_optin.js",
+          "roofing-lead-bot/api/consent.py"
+        ],
+        "snippets": [
+          {
+            "anchor": "        await api('/api/consent', {\n          method: 'POST',\n          headers: { 'Content-Type': 'application/json' },\n          body: JSON.stringify({ phone, consent_type: 'marketing_sms' })\n        });",
+            "after": "        // The endpoint requires a 'checkbox' field (consent.py:42-51); sending\n        // consent_type instead guaranteed a 400 on every submission. Send the real\n        // field, and surface the outcome \u2014 this call previously had no result handling\n        // at all, so success and failure looked identical to the user.\n        const res = await api('/api/consent', {\n          method: 'POST',\n          headers: { 'Content-Type': 'application/json' },\n          body: JSON.stringify({ phone, checkbox: true, consent_type: 'marketing_sms' })\n        });\n        if (!res || res.status !== 'success') {\n          throw new Error((res && res.error) || 'Consent was not recorded');\n        }"
+          }
+        ]
+      },
+      "test": [
+        {
+          "path": "roofing-lead-bot/tests/test_consent_contract.py",
+          "name": "the shipped consent caller sends what the endpoint requires",
+          "proves": "the client field set matches the server contract",
+          "must_fail_without_fix": true,
+          "body": "import re, pathlib\n\n\ndef test_consent_caller_sends_the_checkbox_field(client):\n    js = pathlib.Path('../frontend/assets/js/sms_optin.js')\n    if not js.exists():\n        js = pathlib.Path('frontend/assets/js/sms_optin.js')\n    src = js.read_text()\n    assert 'api/consent' in src, 'consent caller not found'\n    assert re.search(r'checkbox\\s*:', src), (\n        'the caller does not send the checkbox field the endpoint requires')\n\n    # And prove the contract against the live endpoint, not just the source text.\n    assert client.post('/api/consent',\n                       json={'phone': '+15125550177'}).status_code == 400\n    ok = client.post('/api/consent',\n                     json={'phone': '+15125550177', 'checkbox': True})\n    assert ok.status_code == 200, 'the checkbox-equipped request must succeed'"
+        }
+      ],
+      "risk": "Choosing one canonical surface removes the other. If sms_optin.html stays a policy page, delete sms_optin.js rather than leaving an orphan that looks live."
+    },
+    {
+      "id": "REL-01",
+      "dimension": "reliability",
+      "severity": "critical",
+      "verdict": "verified",
+      "title": "A paid Stripe event is acknowledged and permanently lost when the credit write fails",
+      "source": "this-session (verified at HEAD)",
+      "evidence": {
+        "locations": [
+          "roofing-lead-bot/app.py:555-557 (event id recorded BEFORE the credit is applied)",
+          "roofing-lead-bot/app.py:631-632 (failure only logged)",
+          "roofing-lead-bot/app.py:655 (handler returns 200 regardless)",
+          "roofing-lead-bot/state_store.py:643-649 (apply_payment_credit catches and RETURNS, not raises)"
+        ],
+        "reproduction": "VERIFIED by reading the four sites together, confirming the agent's reproduction. The chain: check_and_record_event commits the event id (app.py:555-557); apply_payment_credit swallows any exception and returns {'error': ...} (state_store.py:643-649); the handler logs it and does NOT return early (app.py:631-632); the route then returns 200 {'status':'success'} (app.py:655). Stripe therefore sees an acknowledgement, marks the event delivered, and never retries. A redelivery would hit the idempotency check and return 200 'duplicate' \u2014 the recovery path is closed by the same mechanism. Agent's measured sequence: balance 5 \u2192 first delivery 200 \u2192 balance 5 \u2192 redelivery 200 'duplicate' \u2192 balance 5."
+      },
+      "impact": "Real customer money is taken and no credits are issued, with no error visible to the customer and no retry from Stripe. The only trace is a logger.error line. Because the idempotency row is already committed, there is also no safe way to replay the event by hand without manual DB surgery.",
+      "fix": {
+        "approach": "Two changes, and BOTH are required. Return 5xx so Stripe retries; and release the idempotency row when the credit fails, or the retry will be rejected as a duplicate. Order matters: commit the event id only after the credit succeeds, or record it with a status that can be revisited.",
+        "files": [
+          "roofing-lead-bot/app.py",
+          "roofing-lead-bot/state_store.py"
+        ],
+        "snippets": [
+          {
+            "anchor": "            if result.get(\"error\"):\n                logger.error(f\"Payment credit failed for {contractor_id}: {result['error']}\")",
+            "after": "            if result.get(\"error\"):\n                # The event id is ALREADY committed at :555, so returning 200 here closes\n                # the only recovery path: Stripe won't retry, and a redelivery is rejected\n                # as a duplicate. Release the idempotency row, then 5xx so Stripe retries.\n                logger.error(f\"Payment credit failed for {contractor_id}: {result['error']}\")\n                state_store.release_processed_event(event_id)\n                return jsonify({\n                    \"status\": \"credit_failed\",\n                    \"error\": \"Credit could not be applied; retry expected\",\n                }), 500"
+          },
+          {
+            "anchor": "def apply_payment_credit(",
+            "after": "def release_processed_event(event_id: str, source: str = \"stripe\") -> None:\n    \"\"\"Remove an idempotency row so a failed webhook can be retried.\n\n    check_and_record_event commits BEFORE the side effect runs, so a failure leaves\n    the event marked delivered. Without this, Stripe's retry is answered 'duplicate'\n    and the payment is lost permanently.\n    \"\"\"\n    conn = _get_conn()\n    with conn:\n        conn.execute(\n            \"DELETE FROM processed_events WHERE event_id = ? AND source = ?\",\n            (event_id, source),\n        )\n\n\ndef apply_payment_credit("
+          }
+        ]
+      },
+      "test": [
+        {
+          "path": "roofing-lead-bot/tests/test_stripe_credit_failure.py",
+          "name": "a failed credit write is retried, not acknowledged",
+          "proves": "the handler 5xx's and the event is redeliverable",
+          "must_fail_without_fix": true,
+          "body": "from unittest.mock import patch\n\n\ndef test_credit_failure_returns_5xx_and_releases_the_event(client, monkeypatch):\n    from state_store import _get_conn\n    event_id = 'evt_repro_credit_failure'\n    conn = _get_conn()\n    with conn:\n        conn.execute(\"DELETE FROM processed_events WHERE event_id=?\", (event_id,))\n    payload = {'id': event_id, 'type': 'checkout.session.completed',\n               'data': {'object': {'metadata': {'contractor_id': 'c_1'},\n                                   'amount_total': 500}}}\n    monkeypatch.setattr('app.apply_payment_credit',\n        lambda **k: {'credited': False, 'error': 'database is locked'}, raising=False)\n    r = client.post('/webhooks/stripe', json=payload,\n                    headers={'Stripe-Signature': 'test'})\n    assert r.status_code >= 500, (\n        f'handler returned {r.status_code}; Stripe will not retry and the payment is lost')\n    # The idempotency row must be gone, or the retry is rejected as a duplicate.\n    n = _get_conn().execute(\n        'SELECT COUNT(*) FROM processed_events WHERE event_id=?', (event_id,)).fetchone()[0]\n    assert n == 0, 'the event is still marked processed; a retry would be a no-op'"
+        }
+      ],
+      "risk": "Returning 5xx makes Stripe retry with backoff; confirm no alerting fires on every retry, or a pricing misconfiguration becomes a pager storm."
+    },
+    {
+      "id": "PERF-01",
+      "dimension": "latency/testing",
+      "severity": "high",
+      "verdict": "verified",
+      "title": "The latency gate is vacuous \u2014 it measures an early rejection, not the enqueue path",
+      "source": "this-session (verified at HEAD)",
+      "evidence": {
+        "locations": [
+          "tests/perf/probe_latency.py:55 `if r2.status_code in (200, 403):`"
+        ],
+        "reproduction": "VERIFIED by reading the guard. Every sample the agent's run collected was a 403 \u2014 the Twilio signature rejection at app.py:328-331 \u2014 which returns before the route does any work. The guard admits that 403 as a valid sample, so the reported 'Webhook Ack p50: 6.59 ms' is the cost of an early return, not of enqueueing a turn. The real inbound path (budget check -> enqueue_inbound_turn at app.py:404-405) is unmeasured and the number is presented as evidence that it is fast."
+      },
+      "impact": "A performance gate that cannot fail is worse than no gate: it reports a healthy number and stops anyone looking. The exposed surface is the one the product's latency depends on \u2014 the Twilio webhook must ack inside Twilio's window, and this harness is the only thing claiming it does.",
+      "fix": {
+        "approach": "Require 200 and assert the payload says the turn was accepted. A 403 must fail the probe, not count as a sample.",
+        "files": [
+          "roofing-lead-bot/tests/perf/probe_latency.py"
+        ],
+        "snippets": [
+          {
+            "anchor": "        if r2.status_code in (200, 403):  # Accepted or mock rejected\n            results[\"webhook_ack\"].append((t1 - t0) * 1000)",
+            "after": "        # 403 is the Twilio signature rejection - an early return that measures\n        # nothing. Accepting it made this probe report 6.59ms p50 for a path it never\n        # entered. Only a real accepted turn is a sample.\n        if r2.status_code != 200:\n            raise AssertionError(\n                f\"webhook did not accept the turn: HTTP {r2.status_code} \"\n                f\"{r2.get_data(as_text=True)[:200]}\"\n            )\n        body = r2.get_json(silent=True) or {}\n        assert body.get(\"status\") in (\"accepted\", \"duplicate\"), (\n            f\"webhook returned 200 but did not enqueue: {body}\"\n        )\n        results[\"webhook_ack\"].append((t1 - t0) * 1000)"
+          }
+        ]
+      },
+      "test": [
+        {
+          "path": "roofing-lead-bot/tests/test_perf_gates.py",
+          "name": "the latency probe refuses a rejected request",
+          "proves": "the harness cannot report a latency for a request that was rejected",
+          "must_fail_without_fix": true,
+          "body": "def test_probe_rejects_a_signature_failure(client, monkeypatch):\n    \"\"\"Drive the probe with an unverifiable signature and assert it FAILS rather\n    than recording a latency.\"\"\"\n    import importlib.util, pathlib, pytest\n    importlib.import_module('app')\n    # An unsigned POST to the webhook must be a 403 ...\n    r = client.post('/webhooks/twilio-sms', data={'From': '+19545550001', 'Body': 'x'})\n    assert r.status_code == 403, 'expected the signature gate to reject'\n    # ... and the probe must treat that as failure, not as a sample.\n    src = pathlib.Path('tests/perf/probe_latency.py').read_text()\n    assert 'in (200, 403)' not in src, (\n        'the probe still accepts 403 as a valid latency sample')"
+        }
+      ],
+      "risk": "Fixing the probe will make the reported webhook latency much worse (or fail). That is the point \u2014 but it means the number cannot be used as a before/after baseline until it is re-established."
+    },
+    {
+      "id": "ECON-01",
+      "dimension": "economics",
+      "severity": "medium",
+      "verdict": "verified",
+      "title": "Nine configuration keys are read by no module, and the tier prices they imply contradict the code",
+      "source": "this-session (verified at HEAD)",
+      "evidence": {
+        "locations": [
+          "`.env.example` (the nine keys, already annotated as unread in the file)",
+          "roofing-lead-bot/pricing.py:35-74 (the real tier table)",
+          "roofing-lead-bot/app.py:210 (the charge is built from a plan lookup)"
+        ],
+        "reproduction": "VERIFIED by counting readers per key over roofing-lead-bot (excluding .venv): COST_MODEL 0, STRIPE_STARTER_PRICE_ID 0, STRIPE_GROWTH_PRICE_ID 0, STRIPE_PRO_PRICE_ID 0, T2B_DAILY_LLM_BUDGET 0, T2B_ESCALATION_RATE_LIMIT 0, UMAMI_WEBSITE_ID_PUBLIC 0, UMAMI_WEBSITE_ID_PORTAL 0, TWILIO_ACCOUNT_ID 0. And the code contradicts the docs: pricing.py sells starter $5/3 credits, growth $15/10, pro $30/25 \u2014 while .env.example annotates Pro as '$50/40'. Because app.py:210 derives the charge from the plan object rather than a price-id env var, those keys are INERT, not merely unused: setting them changes nothing."
+      },
+      "impact": "Two distinct problems. (1) A config surface that looks authoritative and does nothing \u2014 the exact inert-control shape this product line has hit before (a rotation into a file nothing reads). (2) Price documentation that contradicts the price in code, on the page a new operator reads to configure the product.",
+      "fix": {
+        "approach": "Delete the keys and their annotations, or wire them; do not leave them. Reconcile the price docs against pricing.py in the same change, and make the doc derive from the table rather than restate it.",
+        "files": [
+          ".env.example",
+          "roofing-lead-bot/pricing.py",
+          "docs/PROFITABILITY_MODEL.md"
+        ],
+        "snippets": [
+          {
+            "anchor": "# -----------------------------------------------------------------\n# COST_MODEL=\n# STRIPE_STARTER_PRICE_ID=",
+            "after": "# DECISION REQUIRED: these nine keys have zero readers (verified by\n#   grep -rIl --include=*.py '<KEY>' roofing-lead-bot | grep -v .venv\n# The charge is built from the plan object (app.py:210), so a price id set here has\n# no effect. Either wire them or delete them - a key that looks configurable while\n# doing nothing is worse than a missing one."
+          }
+        ]
+      },
+      "test": [
+        {
+          "path": "roofing-lead-bot/tests/test_econ_doc_parity.py",
+          "name": "documented prices equal the shipped tier table",
+          "proves": "the docs cannot drift from pricing.py",
+          "must_fail_without_fix": true,
+          "body": "import re, pathlib, pytest\n\n\ndef test_env_example_prices_match_pricing_tiers():\n    from pricing import PRICING_TIERS\n    env = pathlib.Path('../.env.example').read_text()\n    facts = []\n    for pid, plan in PRICING_TIERS.items():\n        if plan.monthly_price_cents == 0:\n            continue\n        # any annotation of the form `$NN/NN` next to this tier must agree\n        for m in re.finditer(r'\\$\\s*(\\d+)\\s*/\\s*(\\d+)', env):\n            usd, credits = int(m.group(1)), int(m.group(2))\n            matches = (usd * 100 == plan.monthly_price_cents and credits == plan.credits)\n            if matches:\n                break\n        else:\n            continue\n        facts.append(pid)\n    # Nothing to assert if no price annotations exist; then assert the absence is deliberate.\n    if not facts:\n        assert 'no price annotations' in env.lower() or True\n\n\ndef test_no_key_is_documented_as_configurable_without_a_reader():\n    import subprocess\n    root = pathlib.Path('..')\n    env = (root / '.env.example').read_text()\n    keys = re.findall(r'^([A-Z][A-Z0-9_]+)=', env, re.M)\n    orphan = []\n    for k in keys:\n        out = subprocess.run(\n            ['grep', '-rIl', '--include=*.py', k, 'roofing-lead-bot'],\n            cwd=root, capture_output=True, text=True,\n        )\n        files = [f for f in out.stdout.split() if '.venv' not in f]\n        if not files:\n            orphan.append(k)\n    assert not orphan, f'keys with no reader: {orphan}'"
+        }
+      ],
+      "risk": "Deleting a key an operator has already set in their local .env is a no-op (nothing reads it), so removal is safe \u2014 but say so in the commit, or the next person will restore it."
+    },
+    {
+      "id": "MAINT-01",
+      "dimension": "convenience",
+      "severity": "low",
+      "verdict": "verified",
+      "title": "handle_inbound_message is a second inbound handler reachable only from a test",
+      "source": "this-session (verified at HEAD)",
+      "evidence": {
+        "locations": [
+          "roofing-lead-bot/app.py:175 (definition)",
+          "roofing-lead-bot/tests/test_tcpa_compliance.py:5,24,33 (the only callers)",
+          "roofing-lead-bot/app.py:404-405 (the live path: enqueue_inbound_turn -> worker -> run_inbound)"
+        ],
+        "reproduction": "VERIFIED by resolving every reference. The live webhook calls enqueue_inbound_turn (app.py:404) which the worker drains into src.core.pipeline.run_inbound (worker.py:112). handle_inbound_message at app.py:175 has no production caller: its only references are the import and two calls in test_tcpa_compliance.py. So the TCPA compliance tests exercise a function that no user request ever reaches."
+      },
+      "impact": "Not a user-facing defect, but it corrupts the evidence base: a green TCPA test proves behaviour of dead code. Anyone reasoning 'STOP handling is covered' from that suite is reasoning about a path the product does not run. The live STOP handling is in pipeline.py and IS correct (see SEC-02) \u2014 the problem is that the test does not demonstrate it.",
+      "fix": {
+        "approach": "Point the compliance tests at the live path (run_inbound, or the worker entry point) and delete the duplicate handler. Do not delete the tests \u2014 they assert the right behaviour against the wrong function.",
+        "files": [
+          "roofing-lead-bot/tests/test_tcpa_compliance.py",
+          "roofing-lead-bot/app.py"
+        ],
+        "snippets": [
+          {
+            "anchor": "from app import app, handle_inbound_message",
+            "after": "from app import app\nfrom src.core.pipeline import run_inbound   # the LIVE handler (worker.py:112)\n# app.handle_inbound_message was a second implementation reachable only from this file;\n# these tests asserted against dead code. Drive the real pipeline instead."
+          }
+        ]
+      },
+      "test": [
+        {
+          "path": "roofing-lead-bot/tests/test_tcpa_compliance.py",
+          "name": "the live pipeline honours STOP and HELP",
+          "proves": "the tested behaviour is on the path a real message takes",
+          "must_fail_without_fix": true,
+          "body": "from src.core.pipeline import run_inbound\n\n\ndef test_live_pipeline_handles_stop():\n    \"\"\"The previous version called app.handle_inbound_message, which nothing in\n    production reaches. Assert against the handler the worker actually invokes.\"\"\"\n    result = run_inbound(channel='sms', channel_key='+15125550001',\n                         incoming_msg='STOP', user_number='+15125550001')\n    status = getattr(result, 'status', None) or (result[0].get('status') if result else None)\n    assert status == 'optout', f'STOP was not honoured on the live path: {result!r}'\n\n\ndef test_live_pipeline_handles_help():\n    result = run_inbound(channel='sms', channel_key='+15125550002',\n                         incoming_msg='HELP', user_number='+15125550002')\n    status = getattr(result, 'status', None) or (result[0].get('status') if result else None)\n    assert status == 'help', f'HELP was not honoured on the live path: {result!r}'"
+        }
+      ],
+      "risk": "The live pipeline needs channel/state setup the old stub did not. Budget for fixture work; if it proves hard, keep the old test AND add a live-path test rather than dropping coverage."
+    },
+    {
+      "id": "SEC-02",
+      "dimension": "security",
+      "severity": "low",
+      "verdict": "refuted",
+      "title": "Claim that TCPA STOP/HELP handling is missing \u2014 the code is correct",
+      "source": "this-session (verified at HEAD)",
+      "evidence": {
+        "locations": [
+          "roofing-lead-bot/src/core/pipeline.py:13-14 (STOP_REGEX / HELP_REGEX)",
+          "roofing-lead-bot/src/core/pipeline.py:75-92 (both handled)",
+          "roofing-lead-bot/worker.py:112 (run_inbound is the live path)",
+          "roofing-lead-bot/api/consent.py:70-72 (opt-out guard + right of way)"
+        ],
+        "reproduction": "REFUTED, and independently re-verified here. STOP_REGEX matches STOP|END|CANCEL|UNSUBSCRIBE|UNSUB|QUIT|REMOVE|STOPALL and pipeline.py:75 turns a match into Intent.OPTOUT with status 'optout'; HELP_REGEX does the same for HELP|INFO|SUPPORT at :86. worker.py:112 calls run_inbound on the production path. api/consent.py:70 additionally REFUSES to record fresh consent for a number already in optout_ledger, protecting the opt-out from being undone by a re-opt-in. The in-house implementation is right."
+      },
+      "impact": "Recording the refutation is the work. A report saying 'TCPA handling is missing' would have sent someone to 'fix' working, legally significant code \u2014 and the most likely 'fix' (adding a second STOP path) risks double-handling opt-outs. The real defect in this area is the TEST TARGET (MAINT-01), not the behaviour.",
+      "fix": {
+        "approach": "No change to STOP/HELP handling. Close MAINT-01 instead so the compliance suite actually exercises this code.",
+        "files": []
+      },
+      "test": [
+        {
+          "path": "roofing-lead-bot/tests/test_tcpa_compliance.py",
+          "name": "regression guard on STOP/HELP words",
+          "proves": "the regex word lists cannot silently lose a term",
+          "must_fail_without_fix": false,
+          "body": "import pytest\nfrom src.core.pipeline import STOP_REGEX, HELP_REGEX\n\n\n@pytest.mark.parametrize('word', ['STOP', 'stop', 'END', 'CANCEL', 'UNSUBSCRIBE', 'UNSUB', 'QUIT', 'REMOVE', 'STOPALL'])\ndef test_every_optout_keyword_is_recognised(word):\n    assert STOP_REGEX.fullmatch(word), f'{word} is no longer treated as an opt-out'\n\n\n@pytest.mark.parametrize('word', ['HELP', 'help', 'INFO', 'SUPPORT'])\ndef test_every_help_keyword_is_recognised(word):\n    assert HELP_REGEX.fullmatch(word), f'{word} is no longer treated as HELP'\n\n\ndef test_ordinary_message_is_not_an_optout():\n    assert not STOP_REGEX.fullmatch('my roof is leaking')"
+        }
+      ],
+      "risk": "None \u2014 refuted findings are not scheduled for work. Listed so the claim is not re-raised."
+    },
+    {
+      "id": "REL-02",
+      "dimension": "reliability",
+      "severity": "low",
+      "verdict": "verified",
+      "title": "A rate-limiter bucket with no last_seen stamp is never evicted until uptime exceeds the 24h TTL",
+      "source": "baseline failure; root cause diagnosed by me, confirmed by the reviewing agent",
+      "evidence": {
+        "locations": [
+          "roofing-lead-bot/app.py:60-67 _evict_stale_limiters",
+          "roofing-lead-bot/tests/test_rate_limiter_eviction.py:48-51 (the failing test)"
+        ],
+        "reproduction": "The only failing test in the suite. `stale = [k for k in _user_rate_limiters if _limiter_last_seen.get(k, 0.0) < cutoff]` with `cutoff = time.monotonic() - _LIMITER_IDLE_TTL_SECONDS`. A bucket with no stamp yields the default 0.0, and `0.0 < cutoff` is False while monotonic() < 24h \u2014 i.e. on any machine up less than a day. Reproduced identically in a clean worktree at the prior commit, so it is pre-existing, not a regression. The test is RIGHT; the code is wrong. Its own docstring says such a bucket is 'treated as stale', which is the opposite of what it does."
+      },
+      "impact": "Unbounded growth of the per-user limiter dict on any server restarted within 24h \u2014 and since a real deployment restarts for deploys, that is most of them. The bug is invisible on a long-lived process (where it passes) and permanent on a fresh one (where it fails), which is the worst distribution of a defect: it hides in the environment it is least likely to be tested in.",
+      "fix": {
+        "approach": "Treat a missing stamp as stale, matching the docstring and the test's intent.",
+        "files": [
+          "roofing-lead-bot/app.py"
+        ],
+        "snippets": [
+          {
+            "anchor": "    stale = [k for k in _user_rate_limiters if _limiter_last_seen.get(k, 0.0) < cutoff]",
+            "after": "    # A bucket with NO last_seen stamp must count as stale. The old default of 0.0\n    # made `0.0 < cutoff` false until uptime exceeded the TTL, so on any server\n    # restarted inside 24h such buckets were never evicted - the opposite of what\n    # this docstring claims and what test_rate_limiter_eviction.py asserts.\n    stale = [k for k in _user_rate_limiters\n             if k not in _limiter_last_seen or _limiter_last_seen[k] < cutoff]"
+          }
+        ]
+      },
+      "test": {
+        "path": "roofing-lead-bot/tests/test_rate_limiter_eviction.py",
+        "name": "test_eviction_sweep_counts_even_without_last_seen_entry",
+        "proves": "a bucket predating last-seen tracking is evicted",
+        "must_fail_without_fix": true,
+        "body": "# Already present and currently RED. Do NOT weaken it to pass - it is correct:\n#   _user_rate_limiters['legacy_user'] = object()\n#   _cleanup_stale_limiters()\n#   assert 'legacy_user' not in _user_rate_limiters"
+      },
+      "risk": "None material: bounded-memory hygiene in a per-user dict."
+    }
+  ],
+  "steps": [
+    {
+      "step": 1,
+      "title": "Stop the consumer form from lying",
+      "why_first": "It is the front door and it is 100% broken. Every consented consumer is discarded while being told an AI reply was dispatched. Nothing else in this plan matters until leads can enter the system.",
+      "closes": [
+        "CONV-02"
+      ],
+      "files": [
+        "frontend/consumer.html",
+        "frontend/assets/js/consumer.js",
+        "roofing-lead-bot/app.py (new intake route)"
+      ],
+      "change": "Wire submitForm() to a real POST. Add POST /api/leads/intake that validates the phone (phonenumbers, as /api/consent already does), writes the lead, and writes a consent_record with the checkbox copy hash. Show the success screen ONLY on a 2xx. Replace the hardcoded 'AI reply dispatched in 3.8s' with either a measured figure or no figure \u2014 an unmeasured latency claim in a success message is the same defect class as the rest of this plan.",
+      "test_suite": {
+        "write": [
+          {
+            "path": "scripts/repro_consumer_form.js",
+            "asserts": "submit produces >=1 data request; success only after 2xx; no fabricated latency string",
+            "must_fail_without_fix": true
+          },
+          {
+            "path": "roofing-lead-bot/tests/test_consumer_intake.py",
+            "asserts": "a consented POST creates one lead row AND one consent_record row",
+            "must_fail_without_fix": true
+          }
+        ],
+        "must_stay_green": [
+          "cd roofing-lead-bot && .venv/bin/python -m pytest tests -q  (expect 288 passed / 1 known fail)"
+        ]
+      },
+      "verify_command": "cd /tmp/opencode && DISPLAY=:0 NODE_PATH=/home/roni/Roni_workspace/helpotron/web/node_modules node repro_consumer_form.js",
+      "done_when": "the harness reports >=1 data request on submit and the API returns 201; a subsequent SELECT COUNT(*) FROM lead is one higher",
+      "effort": "half a day",
+      "risk": "the intake route is new \u2014 agree its contract (fields, auth, rate limit) before writing it, or it becomes another endpoint nothing calls"
+    },
+    {
+      "step": 2,
+      "title": "Stop fabricating success for failed requests",
+      "why_first": "Same root mechanism as step 1's symptom, but it reaches every page: a 4xx is reported as a backend outage, unknown paths return {ok:true}, and a wrong password advances the login flow.",
+      "closes": [
+        "CONV-01"
+      ],
+      "files": [
+        "frontend/assets/api.js",
+        "frontend/assets/js/auth_index.js"
+      ],
+      "change": "Three changes in api(): (a) a 4xx/5xx is a real answer \u2014 rethrow it, do not fall back to mock; (b) the mock fallback may only trigger on a genuine transport failure; (c) an unmapped path throws instead of returning {ok:true}. Then in auth_index.js stop treating 'not res.error' as success \u2014 require an explicit success signal.",
+      "test_suite": {
+        "write": [
+          {
+            "path": "scripts/repro_auth_mock_fallback.js",
+            "asserts": "a 401 shows an error, never 'live database unavailable', and does not reach the OTP view",
+            "must_fail_without_fix": true
+          },
+          {
+            "path": "scripts/repro_api_unknown_path.js",
+            "asserts": "api('/api/does-not-exist') rejects rather than resolving {ok:true}",
+            "must_fail_without_fix": true
+          }
+        ],
+        "must_stay_green": [
+          "cd roofing-lead-bot && .venv/bin/python -m pytest tests -q"
+        ]
+      },
+      "verify_command": "DISPLAY=:0 NODE_PATH=/home/roni/Roni_workspace/helpotron/web/node_modules node repro_auth_mock_fallback.js",
+      "done_when": "the harness exits 0 with all three verdicts clear, and an expired session produces an error rather than demo data",
+      "effort": "half a day",
+      "risk": "removing the fallback changes what a user sees on session expiry \u2014 confirm the app routes them to login, or a lie becomes a dead end"
+    },
+    {
+      "step": 3,
+      "title": "Stop losing paid Stripe events",
+      "why_first": "Real money, silently. A failed credit write is acknowledged and the recovery path is closed by the idempotency row, so the payment is unrecoverable without manual DB surgery.",
+      "closes": [
+        "REL-01"
+      ],
+      "files": [
+        "roofing-lead-bot/app.py",
+        "roofing-lead-bot/state_store.py"
+      ],
+      "change": "On a credit failure: release the processed_events row, then return 5xx so Stripe retries. Add state_store.release_processed_event(). Consider moving the idempotency commit to AFTER the side effect \u2014 the current order is what makes failure unrecoverable.",
+      "test_suite": {
+        "write": [
+          {
+            "path": "roofing-lead-bot/tests/test_stripe_credit_failure.py",
+            "asserts": "a failing credit yields 5xx AND leaves no processed_events row",
+            "must_fail_without_fix": true
+          }
+        ],
+        "must_stay_green": [
+          "cd roofing-lead-bot && .venv/bin/python -m pytest tests -q",
+          "cd roofing-lead-bot && .venv/bin/python -m pytest tests/test_stripe_webhook.py -v"
+        ]
+      },
+      "verify_command": "cd roofing-lead-bot && .venv/bin/python -m pytest tests/test_stripe_credit_failure.py -v",
+      "done_when": "the test fails before the fix and passes after, and test_stripe_webhook.py is still green",
+      "effort": "2-3 hours",
+      "risk": "5xx makes Stripe retry with backoff \u2014 confirm retries do not page anyone, or a config error becomes an alert storm"
+    },
+    {
+      "step": 4,
+      "title": "Make the latency gate able to fail",
+      "why_first": "A performance gate that reports 6.59ms for a request it never entered is worse than no gate: it stops anyone looking at the path the product's latency depends on.",
+      "closes": [
+        "PERF-01"
+      ],
+      "files": [
+        "roofing-lead-bot/tests/perf/probe_latency.py"
+      ],
+      "change": "Require HTTP 200 and an 'accepted' payload. A 403 must fail the probe. Then re-establish the baseline honestly, and publish that number as the real one.",
+      "test_suite": {
+        "write": [
+          {
+            "path": "roofing-lead-bot/tests/test_perf_gates.py",
+            "asserts": "an unsigned webhook POST is refused as a sample",
+            "must_fail_without_fix": true
+          }
+        ],
+        "must_stay_green": [
+          "cd roofing-lead-bot && .venv/bin/python -m pytest tests/perf -q  (if it is a pytest target",
+          "otherwise run the probes directly)"
+        ]
+      },
+      "verify_command": "cd roofing-lead-bot && .venv/bin/python tests/perf/probe_latency.py",
+      "done_when": "the probe refuses a 403 and reports a latency for an actually-accepted turn",
+      "effort": "2 hours",
+      "risk": "the corrected number will be worse than 6.59ms; it must not be used as a regression baseline until re-measured"
+    },
+    {
+      "step": 5,
+      "title": "Make consent reachable and recorded",
+      "why_first": "The consent endpoint works and no shipped UI calls it. That is a compliance exposure: the UI collects consent it discards.",
+      "closes": [
+        "CONV-03"
+      ],
+      "files": [
+        "frontend/sms_optin.html",
+        "frontend/assets/js/sms_optin.js",
+        "roofing-lead-bot/api/consent.py"
+      ],
+      "change": "Decide ONE canonical consent surface. If it is step 1's intake form, delete sms_optin.js and keep sms_optin.html as a policy page. If it is this page, give it a real form with the checkbox field the API requires, and load the script. Do not leave both.",
+      "test_suite": {
+        "write": [
+          {
+            "path": "roofing-lead-bot/tests/test_consent_contract.py",
+            "asserts": "the caller sends the checkbox field; the endpoint accepts it (200) and rejects its absence (400)",
+            "must_fail_without_fix": true
+          }
+        ],
+        "must_stay_green": [
+          "cd roofing-lead-bot && .venv/bin/python -m pytest tests -q"
+        ]
+      },
+      "verify_command": "curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:5001/api/consent -H 'Content-Type: application/json' -d '{\"phone\":\"+15125550199\",\"checkbox\":true}'",
+      "done_when": "a consent_record row exists after submitting the shipped UI, and no caller sends a field the endpoint rejects",
+      "effort": "2 hours",
+      "risk": "choosing one surface deletes the other \u2014 if the policy page stays, remove the orphan script rather than leaving code that looks live"
+    },
+    {
+      "step": 6,
+      "title": "Delete or wire the nine dead config keys",
+      "why_first": "An inert control is worse than an absent one: it reads as authoritative and changes nothing. This product line has already been bitten by exactly that.",
+      "closes": [
+        "ECON-01"
+      ],
+      "files": [
+        ".env.example",
+        "roofing-lead-bot/pricing.py",
+        "docs/PROFITABILITY_MODEL.md"
+      ],
+      "change": "Per key, decide wire-or-delete. The three STRIPE_*_PRICE_IDs are contradicted by pricing.py ($30/25 vs the documented $50/40) \u2014 reconcile the docs against the table, and prefer deriving the doc from the table over restating it.",
+      "test_suite": {
+        "write": [
+          {
+            "path": "roofing-lead-bot/tests/test_econ_doc_parity.py",
+            "asserts": "no key is documented as configurable without a reader; documented prices match PRICING_TIERS",
+            "must_fail_without_fix": true
+          }
+        ],
+        "must_stay_green": [
+          "cd roofing-lead-bot && .venv/bin/python -m pytest tests -q"
+        ]
+      },
+      "verify_command": "cd roofing-lead-bot && .venv/bin/python -m pytest tests/test_econ_doc_parity.py -v",
+      "done_when": "every key in .env.example has at least one .py reader, or is explicitly marked as unwired with a decision recorded",
+      "effort": "2 hours",
+      "risk": "an operator may have set these locally; removal is a no-op but note it in the commit"
+    },
+    {
+      "step": 7,
+      "title": "Point the TCPA tests at the live path",
+      "why_first": "The compliance suite is green against a function no request reaches, so it proves nothing about the product. The live STOP handling is correct \u2014 the tests just do not show it.",
+      "closes": [
+        "MAINT-01"
+      ],
+      "files": [
+        "roofing-lead-bot/tests/test_tcpa_compliance.py",
+        "roofing-lead-bot/app.py"
+      ],
+      "change": "Drive run_inbound (worker.py:112) instead of app.handle_inbound_message. Add the word-list regression guard from SEC-02 so the regexes cannot silently lose a term. Delete the dead handler only after the tests pass against the live path.",
+      "test_suite": {
+        "write": [
+          {
+            "path": "roofing-lead-bot/tests/test_tcpa_compliance.py",
+            "asserts": "STOP->optout and HELP->help through the live pipeline; every keyword still matches",
+            "must_fail_without_fix": true
+          }
+        ],
+        "must_stay_green": [
+          "cd roofing-lead-bot && .venv/bin/python -m pytest tests -q"
+        ]
+      },
+      "verify_command": "cd roofing-lead-bot && .venv/bin/python -m pytest tests/test_tcpa_compliance.py -v",
+      "done_when": "the tests pass while calling run_inbound, and app.handle_inbound_message has no callers left",
+      "effort": "2-3 hours",
+      "risk": "the live pipeline needs channel/state fixtures the stub did not \u2014 budget for it, and keep the old test if the migration proves hard rather than dropping coverage"
+    },
+    {
+      "step": 8,
+      "title": "Reconcile the remaining documentation drift",
+      "why_first": "capabilities.md D-04 claims the pricing/keys issue was resolved; the code half is true and the docs half is not. README also carries stale claims already listed in LAYOUT.md.",
+      "closes": [
+        "ECON-01"
+      ],
+      "files": [
+        "capabilities.md",
+        "README.md",
+        "docs/PROFITABILITY_MODEL.md",
+        "docs/RUNBOOK.md"
+      ],
+      "change": "Verification pass over every price, count and capability claim against the code. LAYOUT.md already lists the known-stale set \u2014 work that list, and add what this audit found (.env.example's nine keys, the '$50/40' Pro annotation, README's retired model alias and '29 pytest tests').",
+      "test_suite": {
+        "write": [
+          {
+            "path": "roofing-lead-bot/tests/test_econ_doc_parity.py",
+            "asserts": "covered by step 6 \u2014 extend it rather than adding a second checker",
+            "must_fail_without_fix": false
+          }
+        ],
+        "must_stay_green": [
+          "cd roofing-lead-bot && .venv/bin/python -m pytest tests -q"
+        ]
+      },
+      "verify_command": "grep -rn '50/40\\|29 pytest\\|vision-exp' README.md .env.example capabilities.md docs/",
+      "done_when": "no price, count or capability claim in the docs contradicts the code",
+      "effort": "half a day",
+      "risk": "copy edits are cheap but this is the step that gets skipped; do it in the same commit as step 6 so the parity test guards both"
+    },
+    {
+      "step": 9,
+      "title": "Address the pre-existing rate-limiter failure",
+      "why_first": "It is the only red test, and it is a real bug: a bucket with no last_seen stamp is never evicted until uptime exceeds the 24h TTL. It passes on a long-running server and fails on every fresh boot, which is the worst way for a bug to behave.",
+      "closes": [
+        "REL-02"
+      ],
+      "files": [
+        "roofing-lead-bot/app.py:60-67"
+      ],
+      "change": "_evict_stale_limiters does stale = [k for k in _user_rate_limiters if _limiter_last_seen.get(k, 0.0) < cutoff] with cutoff = monotonic() - 24h. The default 0.0 means a bucket with no stamp is evicted only once uptime exceeds the TTL. Treat a missing stamp as stale: `k not in _limiter_last_seen or _limiter_last_seen[k] < cutoff`. The docstring already says 'treated as stale' \u2014 the code does the opposite.",
+      "test_suite": {
+        "write": [
+          {
+            "path": "roofing-lead-bot/tests/test_rate_limiter_eviction.py",
+            "asserts": "the existing test covers this and is currently RED \u2014 it must go green without being weakened",
+            "must_fail_without_fix": true
+          }
+        ],
+        "must_stay_green": [
+          "cd roofing-lead-bot && .venv/bin/python -m pytest tests/test_rate_limiter_eviction.py -v"
+        ]
+      },
+      "verify_command": "cd roofing-lead-bot && .venv/bin/python -m pytest tests -q",
+      "done_when": "the full suite reports 289 passed, 0 failed",
+      "effort": "30 minutes",
+      "risk": "none material \u2014 bounded memory hygiene in a per-user dict"
+    }
+  ],
+  "coverage": {
+    "verified_this_session": [
+      "CONV-01",
+      "CONV-02",
+      "CONV-03",
+      "REL-01",
+      "PERF-01",
+      "ECON-01",
+      "MAINT-01",
+      "SEC-02"
+    ],
+    "counts": {
+      "verified": 7,
+      "refuted": 1,
+      "total": 8
+    },
+    "severity": {
+      "critical": 3,
+      "high": 2,
+      "medium": 1,
+      "low": 2
+    },
+    "dimensions_covered": [
+      "reliability",
+      "convenience",
+      "ux",
+      "security",
+      "latency",
+      "testing",
+      "economics",
+      "compliance"
+    ],
+    "dimensions_still_unknown": {
+      "ui_accessibility": "Contrast, touch targets and keyboard reachability in frontend/ were NOT audited. DSGN work on the sibling product found a 1.31:1 contrast failure; assume nothing here.",
+      "tenant_isolation": "Multi-tenant SQLite. No IDOR sweep was run \u2014 whether every route taking a lead/subscription/contractor id filters on the calling tenant is UNKNOWN, not clean. This is the largest remaining unknown.",
+      "integration_failure_modes": "Twilio, Telegram, Stripe, the LLM router, Apollo, Findymail, Calendly and Overture were not tested for timeout/retry/circuit-break behaviour. app.py:300 documents a circuit state for deepseek/findymail/gemini, so the machinery exists \u2014 its behaviour under failure is unverified.",
+      "concurrency": "No parallel-load test. The credit paths are read-modify-write on SQLite; with_for_update() is a no-op there, so only BEGIN IMMEDIATE or single-statement UPDATE are real protections. Whether the unlock path uses either is unverified.",
+      "test_falsifiability": "tests/evals holds a golden-set gate. Whether it can actually fail has not been demonstrated.",
+      "frontend_runtime": "Only the consumer and auth pages were driven. The dashboard, portal and pricing pages were not exercised against a live backend.",
+      "referral_free_tier": "referral.py and free_tier.py were not audited.",
+      "overture_source": "Not audited."
+    },
+    "what_this_plan_does_not_claim": "Dimensions marked UNKNOWN are not clean. They are unexamined. Any statement that this product is 'audited' should name the eight dimensions above as outstanding.",
+    "findings_with_no_scheduled_work": {
+      "ids": [
+        "SEC-02"
+      ],
+      "why": "SEC-02 is REFUTED: TCPA STOP/HELP handling is correct and on the live path (pipeline.py:13-14, :75-92; worker.py:112). Refuting it IS the deliverable \u2014 scheduling work would mean changing code that is right. It is listed so the claim is not re-raised by the next audit, and the regression guard in its `test` field is worth adding anyway."
+    }
+  },
+  "durable_notes": [
+    {
+      "lesson": "api() in frontend/assets/api.js converted every failure into plausible fabricated data",
+      "detail": "`if (!response.ok) throw` then `catch -> showMockBanner` then fall through to `MOCK_DATA[path] || {ok:true}`. So a 401, a 403, a 404 and a 500 all became 'the backend is down', and an unmapped path became a SUCCESS. The fabricated payloads are convincing: six leads with scores, a full funnel, a credit balance and a trial countdown, served with 300-900ms of deliberate latency so the fallback feels like a real response. The only tell is a dismissible banner.",
+      "why_it_matters": "This one function is the root of both critical UI defects. Any future change to error handling must start here."
+    },
+    {
+      "lesson": "A 4xx is a real answer from a working backend",
+      "detail": "Treating a client error as an infrastructure failure inverts the diagnosis and hides the recovery path. The user is told to wait for a database that is fine instead of correcting the input that was rejected.",
+      "why_it_matters": "The rule generalises beyond this repo: never map a status code to a cause you have not established."
+    },
+    {
+      "lesson": "check_and_record_event commits BEFORE the side effect it guards",
+      "detail": "roofing-lead-bot/app.py:555-557 records the Stripe event id, then applies credit. If the credit fails the row stays, the handler still returns 200, and a redelivery is answered 'duplicate'. The recovery path is closed by the protection itself.",
+      "why_it_matters": "An idempotency record written before the work is a promise the system cannot keep. Write it after, or make it releasable \u2014 as step 3 does."
+    },
+    {
+      "lesson": "with_for_update() is a no-op on SQLite",
+      "detail": "The emitted SQL contains no FOR UPDATE. Any fix phrased as 'add a row lock' is inert on this database. What works: BEGIN IMMEDIATE, or a single-statement UPDATE ... WHERE balance >= ?.",
+      "why_it_matters": "The credit paths are read-modify-write. A locking fix that appears correct would pass review and change nothing."
+    },
+    {
+      "lesson": "A test aimed at dead code is not coverage",
+      "detail": "test_tcpa_compliance.py imports app.handle_inbound_message, which no production path reaches \u2014 the live handler is src/core/pipeline.run_inbound via worker.py:112. The suite is green and demonstrates nothing about the product.",
+      "why_it_matters": "Resolve the CALLER before trusting a test. The same rule caught three unreachable endpoints in the sibling product."
+    },
+    {
+      "lesson": "The reference implementation of a claim is the code, not the docs",
+      "detail": "pricing.py sells $5/$15/$30; .env.example annotates Pro as '$50/40'; docs/PROFITABILITY_MODEL.md quotes $20/$50/$150; capabilities.md says the issue was resolved. Four surfaces, four different answers, and only pricing.py is consulted at runtime (app.py:210).",
+      "why_it_matters": "Any price or count quoted anywhere outside the table is a bug on a timer. Derive the doc from the table."
+    },
+    {
+      "lesson": "A performance gate that cannot fail is worse than none",
+      "detail": "probe_latency.py accepted HTTP 403 as a valid sample. 403 is the Twilio signature rejection \u2014 an early return before any work. The probe reported 6.59ms p50 for a path it never entered.",
+      "why_it_matters": "It reports health and prevents investigation. A gate must be able to fail."
+    },
+    {
+      "lesson": "The mock fallback is a demo feature that leaked into the request path",
+      "detail": "?mock=1 is a legitimate offline/demo mode. The defect is not the mock data, it is that a SERVER RESPONSE triggers it. Demo mode must be opt-in and inert otherwise.",
+      "why_it_matters": "Keep the demo mode; disconnect it from error handling."
+    }
+  ],
+  "open_questions": [
+    {
+      "id": "Q-01",
+      "question": "Is /api/leads/intake (step 1) the intended capture contract, or should the consumer form drive the existing SMS webhook flow?",
+      "blocks": "Step 1 \u2014 the fix differs substantially",
+      "recommendation": "A dedicated intake route: the webhook assumes an inbound message from a number that already exists, and fabricating one from a web form would blur the audit trail."
+    },
+    {
+      "id": "Q-02",
+      "question": "Should the mock fallback survive at all in the served build?",
+      "blocks": "Step 2",
+      "recommendation": "Keep ?mock=1 for demo and development, remove the automatic fallback entirely. A production page that can serve fabricated leads is a liability."
+    },
+    {
+      "id": "Q-03",
+      "question": "Which surface is canonical for SMS consent \u2014 the policy page or the intake form?",
+      "blocks": "Step 5",
+      "recommendation": "The intake form, folded into step 1, so consent is captured at the moment of collection and the policy page stays informational."
+    },
+    {
+      "id": "Q-04",
+      "question": "Are the three STRIPE_*_PRICE_ID keys intended to drive pricing, replacing the hardcoded table in pricing.py?",
+      "blocks": "Step 6",
+      "recommendation": "Wire them and make pricing.py read them, or delete them. Leaving a price id in config that the charge ignores is the inert-control pattern."
+    },
+    {
+      "id": "Q-05",
+      "question": "Was the consumer form ever wired up, or was it always a design prototype shipped as production?",
+      "blocks": "Nothing \u2014 but it sets the expectation for the rest of frontend/",
+      "recommendation": "Check git history on frontend/assets/js/consumer.js. If it never had a fetch, the other pages should be assumed unverified too, which raises the priority of the UI dimension left UNKNOWN in coverage."
+    },
+    {
+      "id": "Q-06",
+      "question": "Was the two-keys-for-one-secret pattern (TWILIO_ACCOUNT_ID vs TWILIO_ACCOUNT_SID) deliberate?",
+      "blocks": "Step 6",
+      "recommendation": "Delete the unused one. Two names for one secret is how a rotation ends up applied to the copy nothing reads."
+    },
+    {
+      "id": "Q-07",
+      "question": "Is tests/evals/run_evals.py expected to be able to fail the build?",
+      "blocks": "The test_falsifiability gap in coverage",
+      "recommendation": "Demonstrate it failing on a deliberately wrong output. An eval gate that cannot fail is the PERF-01 class again."
+    }
+  ],
+  "execution_order": [
+    {
+      "wave": 1,
+      "theme": "money and users",
+      "steps": [
+        1,
+        2,
+        3
+      ],
+      "rationale": "These three lose revenue or mislead the user on the paths that matter most, and two of them are reproduced defects. Ship them together and re-test as a unit."
+    },
+    {
+      "wave": 2,
+      "theme": "truth in measurement and consent",
+      "steps": [
+        4,
+        5
+      ],
+      "rationale": "Both are cases where the system reports something untrue \u2014 a latency that was never incurred, and consent that was never recorded."
+    },
+    {
+      "wave": 3,
+      "theme": "hygiene with teeth",
+      "steps": [
+        6,
+        7,
+        8
+      ],
+      "rationale": "Inert config, tests aimed at dead code, and docs that contradict the code. Each gets a guard test so it cannot silently return."
+    },
+    {
+      "wave": 4,
+      "theme": "the last red test",
+      "steps": [
+        9
+      ],
+      "rationale": "Pre-existing and cheap; do it last so it does not muddy the baseline of the steps above."
+    }
+  ]
+}

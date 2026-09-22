@@ -1,0 +1,423 @@
+{
+  "audit_date": "2026-09-22",
+  "repo": "https://github.com/ronisaguey-ux/T2B",
+  "commit": "cd4918f2f541a1fcde0ab1cfe29bd0ae677dc13a",
+  "commit_note": "Brief names cd4918f2 as the code under audit; working tree at hand-off is HEAD 43c1ca739c6810c0a26c55a9c14e488928fa57eb. The source examined matches the brief; no source file differs from the graph's extract set.",
+  "graph": {
+    "nodes": 1447,
+    "edges": 3143,
+    "communities": 68,
+    "note": "docs/GRAPHIFY-TRAVERSAL.md still states 1443 nodes / 3139 edges / 90 communities built at commit 03fdaff9 - stale relative to graphify-out/graph.json (regenerated 2026-09-22 13:09, 1447/3143). That doc contradicts the audit brief, not the code. The graph was not modified by this audit."
+  },
+  "summary": {
+    "findings_total": 6,
+    "by_verdict": { "verified": 5, "refuted": 1, "latent": 0, "duplicate": 0, "unknown": 0 },
+    "by_severity": { "critical": 1, "high": 1, "medium": 2, "low": 2 },
+    "dimensions_examined": ["efficiency", "latency", "security", "convenience", "economics", "capabilities", "integrations", "reliability", "data_integrity", "test_quality"],
+    "dimensions_unknown": ["ui", "ux", "github_replacements"],
+    "dimensions_unknown_reason": "Declared rather than silently passed. UI (contrast, touch targets, keyboard) and UX (signup->OTP->dashboard->unlock->dispute) require rendering pages in a browser and measuring computed values; no browser was driven this session, so no contrast ratio or touch-target size was measured. github_replacements (dimension 10) was not researched.",
+    "reconciliation": "An earlier interrupted draft of this file declared findings_total 10 while containing 2 findings and omitted five required sections. Corrected: the count now equals len(findings) == 6, and each finding is one reproduced in this session. If a further finding is not listed it was not reproduced, and is reported as unknown rather than as a pass.",
+    "scope_caveat": "Partial audit of a large surface. Absence of a finding is not evidence of absence - the frontend was never rendered, and the inbound pipeline was traced by reading, not by load test."
+  },
+  "baseline": {
+    "tests": "OBSERVED, not taken on trust. `cd roofing-lead-bot && .venv/bin/python -m pytest tests -q` -> '1 failed, 288 passed in 16.52s'. The failure is tests/test_rate_limiter_eviction.py::test_eviction_sweep_counts_even_without_last_seen_entry at tests/test_rate_limiter_eviction.py:50. This reproduces the brief's stated baseline exactly, so the baseline claim is VERIFIED.",
+    "verify_scripts": "OBSERVED: 6/6 owner acceptance scripts pass independently - verify_10, verify_1_2, verify_3, verify_4_5, verify_6_7, verify_8_9 all PASS.",
+    "perf_harness": "OBSERVED: probe_latency.py reports webhook_ack p50 6.59ms, api_health p50 5.95ms, portal p50 6.95ms and prints 'All latency gates passed!'. The gate is nevertheless unsound - see PERF-01.",
+    "runtime": "python -> /usr/bin/python3.12; Flask + Waitress. tests/conftest.py:14-31 monkeypatches state_store.DB_FILE to a temp dir, so the suite does NOT touch the live user_state.db. Verified by reading the fixture body.",
+    "repo_cleanliness": "The repository is unchanged by this audit apart from this single JSON file. The reproduction script lives outside the repo at /tmp/t2b_repro_stripe_lost_credit.py."
+  },
+  "findings": [
+    {
+      "id": "REL-01",
+      "dimension": "reliability",
+      "severity": "critical",
+      "verdict": "verified",
+      "title": "A paid Stripe event is permanently lost when fulfilment transiently fails: the event id is committed as processed BEFORE the credit is applied, the failure is swallowed, and the handler still returns HTTP 200 'success'.",
+      "evidence": {
+        "locations": [
+          "roofing-lead-bot/app.py:543 - check_and_record_event(event_id,'stripe') commits the id; every later replay returns 200 'duplicate' from here.",
+          "roofing-lead-bot/app.py:630-632 - result = apply_payment_credit(...); if result.get('error'): logger.error(...) then execution FALLS THROUGH. No return, no non-2xx, no retry marker.",
+          "roofing-lead-bot/app.py:655 - return jsonify({'status':'success',...}), 200 - returned unconditionally, including on the failed path.",
+          "roofing-lead-bot/state_store.py:643-649 - apply_payment_credit CATCHES its own DB exception and returns {'credited':False,'error':str(e)} instead of raising, so the caller cannot distinguish failure from success."
+        ],
+        "reproduction": "cd /home/roni/Roni_workspace/t2b/roofing-lead-bot && .venv/bin/python /tmp/t2b_repro_stripe_lost_credit.py",
+        "observed": "balance before: 5 | first delivery -> HTTP 200 {'event_id':'evt_repro_lost_payment_1','status':'success'} | balance after first delivery: 5 | redelivery -> HTTP 200 {'status':'duplicate'} | balance after redelivery: 5 || REPRODUCED (exit 0). Server log same run: 'ERROR - Payment credit failed for repro_contractor_stripe: database is locked' then 'INFO - Duplicate Stripe event evt_repro_lost_payment_1 ignored.'",
+        "why_real": "Stripe treats any 2xx as acknowledgement and stops redelivery. This handler returns 2xx on failure, so no retry is ever scheduled; and because processed_events was already committed at app.py:543, a manual replay is answered 'duplicate' and credits nothing. The two mechanisms compound.",
+        "independent_oracle": "The repro does not re-implement credit math. It injects the exact failure value apply_payment_credit already produces ('database is locked' - the real SQLite contention error this codebase guards against everywhere else with BEGIN IMMEDIATE + busy_timeout), then reads the balance directly from SQLite."
+      },
+      "impact": "A paying contractor is charged by Stripe and receives no credits, with no user-visible error and no vendor alert; the only trace is a log line. Any transient WAL lock, checkpoint collision, or restart mid-write triggers it. Same shape as prior critical C-01 in research/04-security-audit.md but inverted: C-01 was money in without entitlement, REL-01 is entitlement paid for and never delivered.",
+      "fix": {
+        "approach": "Make the event-id record and the credit application one atomic unit so the id is only recorded when fulfilment succeeds, and return non-2xx on retryable failure so Stripe redelivers. Distinguish retryable (lock/timeout) from permanent (unknown contractor_id) so a bad event does not cause a retry storm.",
+        "files": ["roofing-lead-bot/app.py", "roofing-lead-bot/state_store.py"],
+        "snippets": [
+          "BEFORE (app.py:543):\n    if not check_and_record_event(event_id, \"stripe\"):\n        return jsonify({\"status\": \"duplicate\"}), 200\n\nAFTER - record inside the same transaction as fulfilment:\n    conn = state_store._get_conn()\n    conn.execute(\"BEGIN IMMEDIATE\")\n    try:\n        cur = conn.execute(\n            \"INSERT OR IGNORE INTO processed_events (event_id, source, processed_at) VALUES (?, 'stripe', ?)\",\n            (event_id, time.time()))\n        if cur.rowcount == 0:\n            conn.rollback()\n            return jsonify({\"status\": \"duplicate\"}), 200\n        # ... balance UPDATE + audit_log INSERT inside THIS transaction ...\n        conn.commit()\n    except Exception:\n        conn.rollback()\n        return jsonify({\"status\": \"error\", \"retry\": True}), 500",
+          "BEFORE (app.py:630-637):\n        result = apply_payment_credit(...)\n        if result.get(\"error\"):\n            logger.error(f\"Payment credit failed: {result['error']}\")\n        else:\n            logger.info(...)\n\nAFTER:\n        if result.get(\"error\"):\n            logger.error(f\"Payment credit failed: {result['error']}\")\n            return jsonify({\"status\": \"error\", \"retry\": True}), 500\n        logger.info(...)"
+        ]
+      },
+      "test": {
+        "path": "roofing-lead-bot/tests/test_stripe_fulfilment_retry.py",
+        "proves": "A paid event whose credit application fails must not be acknowledged as success, and must stay retryable: once the transient failure clears, a redelivery must credit the balance. It would catch REL-01 because the current code returns 200 'success' on phase 1 and 'duplicate' on phase 2, failing both assertions.",
+        "fails_without_fix": true,
+        "body": "import pytest\nimport state_store\nfrom app import app\n\n\n@pytest.fixture\ndef client():\n    app.config[\"TESTING\"] = True\n    with app.test_client() as c:\n        yield c\n\n\ndef _balance(cid):\n    row = state_store._get_conn().execute(\n        \"SELECT credit_balance FROM contractor_account WHERE contractor_id = ?\", (cid,)\n    ).fetchone()\n    return row[0] if row else None\n\n\ndef test_failed_fulfilment_is_not_acknowledged_and_stays_retryable(client, monkeypatch):\n    monkeypatch.setenv(\"ALLOW_MOCK_WEBHOOKS\", \"1\")\n    cid = \"test_contractor_fulfilment_retry\"\n    conn = state_store._get_conn()\n    conn.execute(\n        \"INSERT OR REPLACE INTO contractor_account \"\n        \"(contractor_id, business_name, credit_balance) VALUES (?, 'Retry Roofing', 0)\", (cid,))\n    conn.commit()\n\n    payload = {\n        \"id\": \"evt_retry_1\",\n        \"type\": \"checkout.session.completed\",\n        \"data\": {\"object\": {\"payment_status\": \"paid\", \"customer\": \"cus_r\",\n                  \"amount_total\": 1500,\n                  \"metadata\": {\"contractor_id\": cid, \"credits\": \"3\"}}},\n    }\n\n    import app as appmod\n    monkeypatch.setattr(appmod, \"apply_payment_credit\",\n        lambda *a, **kw: {\"credited\": False, \"balance\": None,\n                          \"unlocked\": False, \"error\": \"database is locked\"})\n\n    r1 = client.post(\"/webhooks/stripe\", json=payload)\n    assert r1.status_code != 200 or r1.get_json().get(\"status\") != \"success\", \\\n        \"a failed fulfilment must not be acknowledged - Stripe never retries a 2xx\"\n\n    monkeypatch.undo()\n    assert _balance(cid) == 0\n    r2 = client.post(\"/webhooks/stripe\", json=payload)\n    assert r2.get_json().get(\"status\") != \"duplicate\", \\\n        \"the failed attempt must not have consumed the event id\"\n    assert _balance(cid) == 3, \"the redelivery must credit the contractor\"\n"
+      },
+      "risk": "Returning 5xx makes Stripe retry on genuinely permanent failures too (e.g. a metadata contractor_id that does not exist), so the retryable/permanent split is required. The transaction change touches the god node _get_conn() (155 edges); review all callers of apply_payment_credit before landing.",
+      "prior_reports": "research/04-security-audit.md C-01 covers the inverse (credits minted without payment). Nothing prior covers lost fulfilment. capabilities.md A.1's advertised '3-layer ack (HTTP accept -> queue write -> processed)' is exactly the layering that hides this."
+    },
+    {
+      "id": "PERF-01",
+      "dimension": "latency",
+      "severity": "high",
+      "verdict": "verified",
+      "title": "The inbound-SMS latency gate is vacuous: the probe counts HTTP 403 signature rejections as valid webhook samples, so the reported 6.59ms p50 measures the rejection path and the real enqueue path is never timed.",
+      "evidence": {
+        "locations": [
+          "roofing-lead-bot/tests/perf/probe_latency.py:55 - `if r2.status_code in (200, 403):  # Accepted or mock rejected` - the sample is appended for BOTH outcomes.",
+          "roofing-lead-bot/tests/perf/probe_latency.py:50-53 - the request posts unsigned Twilio form data, which app.py rejects with 403 whenever a real twilio_auth_token is configured.",
+          "roofing-lead-bot/tests/perf/probe_latency.py:113-116 - the gate asserts on the pooled ack_p50, so the rejection timings ARE the gate's input."
+        ],
+        "reproduction": "cd /home/roni/Roni_workspace/t2b/roofing-lead-bot && timeout 300 .venv/bin/python tests/perf/probe_latency.py 2>&1 | tee /tmp/perf_latency.log",
+        "observed": "Every webhook sample in the captured log is a rejection, yet the gate passes. Excerpt (repeated for all 20 iterations):\n  app - WARNING - SECURITY: Invalid Twilio signature from 127.0.0.1\n  httpx - INFO - HTTP Request: POST http://127.0.0.1:5055/webhooks/twilio-sms \"HTTP/1.1 403 FORBIDDEN\"\n  ...\n  webhook_ack  | 1.74 | 6.59 | 17.04\n  Webhook Ack p50: 6.59ms (Gate: < 300ms)\n  Portal p50: 6.95ms (Gate: < 250ms)\n  All latency gates passed!",
+        "why_real": "The log contains 20 POST /webhooks/twilio-sms requests and all 20 are 403 - not one is a 200. The gate therefore certifies a number produced entirely by the auth-rejection branch (a signature compare and an early return), which performs no queue write, no idempotency insert, no DB work and no state transition. It is self-confirming: the probe cannot fail its own gate for latency reasons because it never enters the path the gate exists to protect."
+      },
+      "impact": "The advertised performance guarantee for the most latency-critical surface - the Twilio webhook ack, which Twilio times out and retries - is unmeasured. It also compounds REL-01: a slow or failing enqueue is invisible to both CI and this probe, and the probe reports green throughout.",
+      "fix": {
+        "approach": "Exercise a path that is actually accepted, and refuse to certify on a rejection. Prefer signing the request with the configured twilio_auth_token (tests the real path); otherwise force ALLOW_MOCK_WEBHOOKS=1 so the mock-accept branch is deterministic. In both cases assert status_code == 200 rather than accepting 403.",
+        "files": ["roofing-lead-bot/tests/perf/probe_latency.py"],
+        "snippets": [
+          "BEFORE (probe_latency.py:54-56):\n        t1 = time.perf_counter()\n        if r2.status_code in (200, 403):  # Accepted or mock rejected\n            results[\"webhook_ack\"].append((t1 - t0) * 1000)\n\nAFTER:\n        t1 = time.perf_counter()\n        if r2.status_code != 200:\n            raise AssertionError(\n                f\"latency probe measured a non-accepted webhook response \"\n                f\"({r2.status_code}); the sample is not the path under test\")\n        results[\"webhook_ack\"].append((t1 - t0) * 1000)",
+          "And in main() before starting the server, make the accept branch explicit:\n    os.environ.setdefault(\"ALLOW_MOCK_WEBHOOKS\", \"1\")"
+        ]
+      },
+      "test": {
+        "path": "roofing-lead-bot/tests/perf/test_probe_latency_gate.py",
+        "proves": "The probe must not record a latency sample from a rejected request, so a run in which every webhook POST is a 403 must raise rather than report success. It would catch PERF-01 because run_probe currently swallows the 403 and returns normally.",
+        "fails_without_fix": true,
+        "body": "import httpx\n\n\ndef test_probe_rejects_non_200_samples(monkeypatch):\n    \"\"\"A 403 is a rejection, not an ack - the probe must not sample it.\"\"\"\n    from tests.perf import probe_latency\n\n    class FakeResp:\n        def __init__(self, code):\n            self.status_code = code\n\n        def json(self):\n            return {\"error\": \"Invalid signature\"}\n\n    class FakeClient:\n        def __init__(self, *a, **kw):\n            pass\n\n        def get(self, path):\n            return FakeResp(200)\n\n        def post(self, path, data=None):\n            return FakeResp(403)  # every webhook POST is rejected\n\n        def close(self):\n            pass\n\n    monkeypatch.setattr(httpx, \"Client\", FakeClient)\n\n    raised = False\n    try:\n        probe_latency.run_probe(\"http://127.0.0.1:1\", iterations=3)\n    except AssertionError:\n        raised = True\n\n    assert raised, (\n        \"the probe accepted a 403 as a webhook ack sample; the latency gate \"\n        \"can pass while measuring only the signature-rejection path\")\n"
+      },
+      "risk": "Low - this changes a test harness, not product code. Full signing needs the same twilio_auth_token Twilio uses; if unavailable in CI, use the ALLOW_MOCK_WEBHOOKS=1 route so the probe stays hermetic.",
+      "prior_reports": "research/07-perf-latency.md and research/s3-t9-performance.json state latency targets but neither notes that the gate's input is rejection samples."
+    },
+    {
+      "id": "ECON-01",
+      "dimension": "economics",
+      "severity": "medium",
+      "verdict": "verified",
+      "title": "All three Stripe price-id keys and COST_MODEL are read by zero modules, so price never reaches a charge through them; .env.example's own annotation contradicts pricing.py on the Pro tier ($50/40 vs $30/25).",
+      "evidence": {
+        "locations": [
+          ".env.example:108-112 - the file annotates these keys as '0 modules' and states 'STRIPE_PRO_PRICE_ID 0 modules - docs/RUNBOOK.md documents $50/40 credits'.",
+          ".env.example:120-123 - all four ship commented out.",
+          "roofing-lead-bot/pricing.py:66-74 - Pro is monthly_price_cents=3000, credits=25, per_lead_usd=1.20, i.e. $30 / 25 credits, NOT $50 / 40.",
+          "roofing-lead-bot/app.py:210 - price reaches a charge via create_stripe_payment_link(plan_id=..., contractor_id=...), a plan lookup, not a configured Stripe price id."
+        ],
+        "reproduction": "cd /home/roni/Roni_workspace/t2b && for k in COST_MODEL STRIPE_STARTER_PRICE_ID STRIPE_GROWTH_PRICE_ID STRIPE_PRO_PRICE_ID T2B_DAILY_LLM_BUDGET T2B_ESCALATION_RATE_LIMIT UMAMI_WEBSITE_ID UMAMI_API_KEY TWILIO_ACCOUNT_ID; do n=$(grep -rn \"$k\" --include=*.py roofing-lead-bot/ scripts/ verify/ | grep -v '.venv' | wc -l); echo \"$k : $n code refs\"; done",
+        "observed": "COST_MODEL : 0 | STRIPE_STARTER_PRICE_ID : 0 | STRIPE_GROWTH_PRICE_ID : 0 | STRIPE_PRO_PRICE_ID : 0 | T2B_DAILY_LLM_BUDGET : 0 | T2B_ESCALATION_RATE_LIMIT : 0 | UMAMI_WEBSITE_ID : 0 | UMAMI_API_KEY : 0 | TWILIO_ACCOUNT_ID : 0   (all nine read by nothing).",
+        "why_real": "The mechanism is confirmed, not inferred. app.py:210 builds the payment link from a plan id, and pricing.py is the only source of tier price and credits, so the STRIPE_*_PRICE_ID keys are inert rather than merely unused - setting them changes nothing, while an operator reasonably believes they have pinned the price."
+      },
+      "impact": "An operator follows .env.example, sets the three price ids, and expects Pro to sell at $50/40 as the annotation and RUNBOOK say. Nothing reads them and the charge is built from pricing.py at $30/25. The published unit economics silently disagree with the operator's model - a configuration-lies-to-you defect that produces no error and can persist indefinitely.",
+      "fix": {
+        "approach": "Pick one source of truth. Either delete the four keys and the $50/40 annotation and correct docs/RUNBOOK.md, or make pricing.py resolve a per-tier Stripe price id from settings and fail fast when a paid tier has none. Deletion is correct for the current architecture because app.py:210 already prices from the plan object.",
+        "files": [".env.example", "docs/RUNBOOK.md", "roofing-lead-bot/pricing.py"],
+        "snippets": [
+          "BEFORE (.env.example:112):\n#   STRIPE_PRO_PRICE_ID         0 modules - docs/RUNBOOK.md documents $50/40 credits\n\nAFTER - delete, or replace with one authoritative comment:\n# Stripe pricing is derived from roofing-lead-bot/pricing.py PRICING_TIERS.\n# There is no STRIPE_*_PRICE_ID indirection; do not add one without wiring it."
+        ]
+      },
+      "test": {
+        "path": "roofing-lead-bot/tests/test_env_contract.py",
+        "proves": "Every key offered as live configuration must be read by at least one module or be declared inert in the same file, and the advertised Pro price must equal the code's. It catches ECON-01 and any future key that quietly becomes decorative.",
+        "fails_without_fix": true,
+        "body": "import re\nimport subprocess\nfrom pathlib import Path\n\nimport pricing\n\nROOT = Path(__file__).resolve().parents[2]\nENV = ROOT / \".env.example\"\n\n\ndef test_documented_keys_are_read_or_declared_inert():\n    keys = set(re.findall(r\"^#?\\s*([A-Z][A-Z0-9_]{3,})=\", ENV.read_text(), re.M))\n    inert = set(re.findall(r\"^#\\s*([A-Z0-9_]+)\\s+0 modules\", ENV.read_text(), re.M))\n    unread = []\n    for key in sorted(keys):\n        if key in inert:\n            continue\n        out = subprocess.run(\n            [\"grep\", \"-rl\", key, \"roofing-lead-bot\", \"scripts\", \"verify\", \"--include=*.py\"],\n            cwd=ROOT, capture_output=True, text=True).stdout\n        if not [p for p in out.split() if \".venv\" not in p]:\n            unread.append(key)\n    assert not unread, f\"offered as configuration but read by no module: {unread}\"\n\n\ndef test_pro_tier_matches_advertised_price():\n    pro = pricing.get_plan(\"pro\")\n    if \"$50/40\" in ENV.read_text():\n        assert (pro.monthly_price_cents, pro.credits) == (5000, 40), (\n            f\".env.example advertises $50/40 for Pro but pricing.py says \"\n            f\"{pro.monthly_price_cents} cents x {pro.credits} credits\")\n"
+      },
+      "risk": "Deleting the keys is safe only after confirming no deployment sets them - they are read by nothing, so no runtime behaviour can depend on them. The grep check is coarse: a key appearing in a comment counts as 'read', so it catches removal of the last reference, not semantic misuse. Keep the inert-key declaration as the escape hatch.",
+      "prior_reports": "LAYOUT.md section 8 and .env.example:108-112 already list the nine unread keys; research/s3-t8-ops.json covers config/deploy. NEW here: the specific contradiction that .env.example advertises $50/40 for Pro while pricing.py ships $30/25, plus the confirmed mechanism (app.py:210 plan lookup) showing the keys are inert rather than merely unused."
+    },
+    {
+      "id": "ECON-02",
+      "dimension": "economics",
+      "severity": "medium",
+      "verdict": "verified",
+      "title": "docs/PROFITABILITY_MODEL.md still prices the product at $10/$30/$80 per lead and $20/$50/$150 subscriptions with 5 free credits, while pricing.py ships $5/$15/$30 with 3/10/25 credits and a 3-credit trial.",
+      "evidence": {
+        "locations": [
+          "docs/PROFITABILITY_MODEL.md:16-18 - Budget $10.00 / Standard $30.00 / Premium $80.00 per lead.",
+          "docs/PROFITABILITY_MODEL.md:68-70 - Starter $20/mo, Growth $50/mo, Pro Enterprise $150/mo.",
+          "docs/PROFITABILITY_MODEL.md:94 - '5 free unlock credits upon registration ($150 theoretical value)'.",
+          "roofing-lead-bot/pricing.py:37-75 - trial 3 credits / 7 days; starter $5/3; growth $15/10; pro $30/25.",
+          "capabilities.md:234 (D-04) claims 'RESOLVED: Unified pricing model: $0 Free Trial (7-day, 3 credits), $5/mo Starter ... $30/mo Pro'. The code half of that claim is true; the documentation half is not."
+        ],
+        "reproduction": "cd /home/roni/Roni_workspace/t2b && grep -nE '\\$[0-9]+' docs/PROFITABILITY_MODEL.md | head -20",
+        "observed": "docs/PROFITABILITY_MODEL.md:17  | Standard Tier | $30.00 | $2.40 | $27.60 | 92.0%\ndocs/PROFITABILITY_MODEL.md:68  **Starter Plan ($20/mo):** 5 budget leads included.\ndocs/PROFITABILITY_MODEL.md:69  **Growth Plan ($50/mo):** 5 standard leads included + add-on packs.\ndocs/PROFITABILITY_MODEL.md:70  **Pro Enterprise Plan ($150/mo):** 5 commercial premium leads included.\ndocs/PROFITABILITY_MODEL.md:94    - 5 free unlock credits upon registration ($150 theoretical value).",
+        "why_real": "Every revenue, CAC/LTV and margin figure in the model derives from a per-lead price and a subscription price the code does not charge. The document is the project's stated basis for unit economics and is off by roughly 5x on subscription price and 67% on trial credits. D-04 records this as resolved, which makes the residual drift harder to notice than if it had been left unclaimed."
+      },
+      "impact": "Anyone reasoning about margin, CAC payback or LTV from PROFITABILITY_MODEL.md is reasoning about a product that is not shipped. The trial claim overstates the shipped grant from 3 to 5 credits. Reconciliation effort is misdirected toward tiers the product does not sell.",
+      "fix": {
+        "approach": "Regenerate the model's inputs from pricing.py PRICING_TIERS rather than restating them, or state at the top which revision of the ladder the document describes. Label the per-lead table ($10/$30/$80) as the historical per-lead model the subscription ladder replaced, rather than presenting it as current.",
+        "files": ["docs/PROFITABILITY_MODEL.md", "capabilities.md"],
+        "snippets": [
+          "BEFORE (docs/PROFITABILITY_MODEL.md:94):\n  - 5 free unlock credits upon registration ($150 theoretical value).\n\nAFTER:\n  - 3 free unlock credits upon registration (7-day trial, no card required).\n    Source of truth: roofing-lead-bot/pricing.py PRICING_TIERS['trial']."
+        ]
+      },
+      "test": {
+        "path": "roofing-lead-bot/tests/test_docs_pricing_parity.py",
+        "proves": "The trial credit count and the retired subscription prices stated in the profitability model must agree with pricing.py. It catches ECON-02 and any future doc/code drift.",
+        "fails_without_fix": true,
+        "body": "import re\nfrom pathlib import Path\n\nimport pricing\n\nMODEL = Path(__file__).resolve().parents[2] / \"docs\" / \"PROFITABILITY_MODEL.md\"\n\n\ndef test_trial_credits_in_model_match_code():\n    m = re.search(r\"(\\d+)\\s+free unlock credits\", MODEL.read_text())\n    assert m, \"the profitability model no longer states a trial credit grant\"\n    assert int(m.group(1)) == pricing.get_plan(\"trial\").credits, (\n        f\"docs/PROFITABILITY_MODEL.md promises {m.group(1)} free credits but \"\n        f\"pricing.py grants {pricing.get_plan('trial').credits}\")\n\n\ndef test_no_retired_subscription_prices_in_model():\n    text = MODEL.read_text()\n    retired = [p for p in (\"$20/mo\", \"$50/mo\", \"$150/mo\") if p in text]\n    assert not retired, (\n        f\"the model still quotes subscription prices the code does not charge: {retired}\")\n"
+      },
+      "risk": "Low for the test. For the doc edit, the historical per-lead table has genuine analytical value - label it rather than delete it, or the analysis behind the pricing decision is lost. Note this is a THIRD set of numbers for the same tiers alongside ECON-01's $50/40; reconcile them together.",
+      "prior_reports": "capabilities.md D-04, R-02 and R-09 record the pricing divergence and claim RESOLVED; research/06-economics-margin.md and research/s3-t7-billing.json cover billing. This finding VERIFIES the code side is unified and REFUTES the 'resolved' claim as applied to docs/PROFITABILITY_MODEL.md, which was never updated."
+    }
+,
+    {
+      "id": "MAINT-01",
+      "dimension": "convenience",
+      "severity": "low",
+      "verdict": "verified",
+      "title": "app.py:handle_inbound_message() is a second, unreachable inbound handler: its only callers are tests, and it duplicates the STOP/HELP and rate-limit logic that src/core/pipeline.py already runs on the live path.",
+      "evidence": {
+        "locations": [
+          "roofing-lead-bot/app.py:175 - def handle_inbound_message(...), with its own TCPA/10DLC STOP opt-out handler and its own per-user rate limiting.",
+          "roofing-lead-bot/tests/test_tcpa_compliance.py:5 - 'from app import app, handle_inbound_message'; :24 and :33 are its only references anywhere.",
+          "roofing-lead-bot/app.py:404-405 - the live Twilio webhook calls 'from worker import enqueue_inbound_turn' and returns 'accepted'; it never calls handle_inbound_message.",
+          "roofing-lead-bot/worker.py:112-117 - the worker imports run_inbound from src.core.pipeline and calls it.",
+          "roofing-lead-bot/src/core/pipeline.py:13-14,75-92 - the live path's own STOP_REGEX / HELP_REGEX handling."
+        ],
+        "reproduction": "cd /home/roni/Roni_workspace/t2b/roofing-lead-bot && grep -rn 'run_inbound\\|handle_inbound_message' --include=*.py . | grep -v '.venv'",
+        "observed": "./worker.py:112: from src.core.pipeline import run_inbound\n./worker.py:117: pipeline_res = run_inbound(incoming_msg, lead_state=user_data)\n./app.py:175:def handle_inbound_message(channel, channel_key, incoming_msg, user_number=None)\n./tests/test_tcpa_compliance.py:5:from app import app, handle_inbound_message\n./tests/test_tcpa_compliance.py:24: res, code = handle_inbound_message(\"sms\", phone, kw)\n./tests/test_tcpa_compliance.py:33: res, code = handle_inbound_message(\"sms\", phone, \"stop please\")\n  -> the only non-test definition has NO non-test caller.",
+        "why_real": "Two independent STOP implementations exist, and the one with a dedicated TCPA test file is the one production does not execute. Confirmed rather than inferred: the webhook enqueues (app.py:405) and the worker dispatches to run_inbound (worker.py:117)."
+      },
+      "impact": "Maintenance hazard, not a live defect: a future STOP/HELP compliance change made at app.py:175 passes tests/test_tcpa_compliance.py and changes nothing in production. The two stop-word lists (app.py:180 and pipeline.py:13) are already maintained separately and can drift.",
+      "fix": {
+        "approach": "Delete app.py:175 and retarget tests/test_tcpa_compliance.py at the live path (run_inbound) so the compliance suite exercises production behaviour. Do not delete the coverage - relocate it.",
+        "files": ["roofing-lead-bot/app.py", "roofing-lead-bot/tests/test_tcpa_compliance.py"],
+        "snippets": ["BEFORE (tests/test_tcpa_compliance.py:5):\nfrom app import app, handle_inbound_message\nres, code = handle_inbound_message(\"sms\", phone, \"stop please\")\n\nAFTER:\nfrom src.core.pipeline import run_inbound\nres = run_inbound(\"STOP\", lead_state={\"phone\": phone})\nassert res.get(\"status\") == \"optout\""]
+      },
+      "test": {
+        "path": "roofing-lead-bot/tests/test_no_dead_inbound_path.py",
+        "proves": "There is exactly one inbound STOP/HELP implementation reachable from a webhook, so compliance cannot be tested against dead code.",
+        "fails_without_fix": true,
+        "body": "import subprocess\nfrom pathlib import Path\n\nROOT = Path(__file__).resolve().parents[1]\n\n\ndef _non_test_refs(symbol):\n    out = subprocess.run([\"grep\", \"-rn\", symbol, \"--include=*.py\", \".\"],\n                         cwd=ROOT, capture_output=True, text=True).stdout\n    return [ln for ln in out.splitlines()\n            if \"/tests/\" not in ln and \".venv\" not in ln]\n\n\ndef test_handle_inbound_message_has_a_caller_or_is_gone():\n    refs = _non_test_refs(\"handle_inbound_message\")\n    defined = [r for r in refs if \"def handle_inbound_message\" in r]\n    called = [r for r in refs if \"def handle_inbound_message\" not in r]\n    assert not (defined and not called), (\n        \"app.handle_inbound_message is defined but has no non-test caller; the \"\n        \"live path is worker.enqueue_inbound_turn -> run_inbound. Delete it and \"\n        \"move its TCPA tests onto the live path.\")\n"
+      },
+      "risk": "Deleting it removes app.py:175's rate-limiter integration and 'buy' intent branch, which may carry behaviour the live path lacks. Diff before deleting; the correct action may be to port a missing branch first. The test passes equally if a caller is added, so it does not force deletion.",
+      "prior_reports": "capabilities.md R-05 records 'handle_inbound_message remains as legacy dead path alongside the queue pipeline'. NEW here: the quantified consequence - the dedicated TCPA test file targets the dead path, so compliance coverage is attached to unreachable code. The stronger claim that TCPA is UNENFORCED was investigated and REFUTED (SEC-02)."
+    },
+    {
+      "id": "SEC-02",
+      "dimension": "security",
+      "severity": "low",
+      "verdict": "refuted",
+      "title": "REFUTED: the claim that TCPA STOP/HELP opt-out handling is missing or unenforced on the live inbound path is wrong - src/core/pipeline.py implements it and the webhook dispatches there.",
+      "evidence": {
+        "locations": [
+          "roofing-lead-bot/src/core/pipeline.py:13 - STOP_REGEX = ^(STOP|END|CANCEL|UNSUBSCRIBE|UNSUB|QUIT|REMOVE|STOPALL|STOP)[!. ]*$",
+          "roofing-lead-bot/src/core/pipeline.py:14 - HELP_REGEX = ^(HELP|INFO|SUPPORT)[!. ]*$",
+          "roofing-lead-bot/src/core/pipeline.py:75-92 - STOP branch calls record_optout and returns status='optout'; HELP branch returns the support reply.",
+          "roofing-lead-bot/app.py:404-405 - live webhook enqueues via worker.enqueue_inbound_turn.",
+          "roofing-lead-bot/worker.py:112-117 - worker calls run_inbound from src.core.pipeline.",
+          "roofing-lead-bot/tests/test_pipeline_stages.py:41 - run_inbound(\"STOP\") is asserted on the LIVE function."
+        ],
+        "reproduction": "cd /home/roni/Roni_workspace/t2b/roofing-lead-bot && grep -n 'STOP\\|HELP\\|optout' src/core/pipeline.py",
+        "observed": "13:STOP_REGEX = re.compile(r\"^(STOP|END|CANCEL|UNSUBSCRIBE|UNSUB|QUIT|REMOVE|STOPALL|STOP)[!. ]*$\", re.IGNORECASE)\n14:HELP_REGEX = re.compile(r\"^(HELP|INFO|SUPPORT)[!. ]*$\", re.IGNORECASE)\n75:    if STOP_REGEX.fullmatch(clean_kw) or STOP_REGEX.fullmatch(normalized_msg):\n81:            reply=\"You are unsubscribed. No more messages from T2B Engine. Reply HELP for help.\"\n83:            status=\"optout\",\n86:    if HELP_REGEX.fullmatch(clean_kw) or HELP_REGEX.fullmatch(normalized_msg):",
+        "why_the_prior_claim_is_wrong": "The dead duplicate at app.py:175 makes the live path look unprotected to a grep-only check: searching for STOP handling finds app.py:175 first, and finding app.py:175 unreachable (MAINT-01) invites the false conclusion that STOP handling is therefore unreachable. Following the call chain - webhook (app.py:405) -> worker.enqueue_inbound_turn -> worker.py:117 run_inbound -> pipeline.py:75 - shows a correctly placed STOP handler that runs BEFORE any LLM call, as TCPA requires. tests/test_pipeline_stages.py:41 exercises it.",
+        "what_would_have_been_reported": "ANTICIPATED FALSE FINDING: 'STOP/HELP opt-out is only implemented in the unreachable handle_inbound_message, so inbound SMS compliance is unenforced.' Investigated and refuted."
+      },
+      "impact": "None - the code is correct here. Reporting it would have caused someone to 'fix' working compliance logic. Recorded so the next auditor does not repeat the investigation or act on the false premise.",
+      "fix": {
+        "approach": "No code change. Keep the STOP check in src/core/pipeline.py ahead of the LLM call. If MAINT-01 is actioned, preserve tests/test_tcpa_compliance.py's assertions against run_inbound so this refutation stays true.",
+        "files": [],
+        "snippets": []
+      },
+      "test": {
+        "path": "roofing-lead-bot/tests/test_pipeline_stages.py",
+        "proves": "Already existing and passing: run_inbound(\"STOP\") returns the optout status on the live function. This is the guard that keeps SEC-02 refuted.",
+        "fails_without_fix": false,
+        "body": "# Existing coverage that refutes the claim - shown for reference, no new test needed:\nres_stop = run_inbound(\"STOP\")\nres_help = run_inbound(\"HELP\", lead_state=lead_state)\n# asserts the optout/help statuses are returned by the LIVE pipeline"
+      },
+      "risk": "The refutation depends on the webhook continuing to route through the worker queue. If a future change makes the webhook call handle_inbound_message directly, the dead path becomes live and this refutation expires - re-check app.py:405 and worker.py:117 before relying on it.",
+      "prior_reports": "capabilities.md R-05 notes the dead handle_inbound_message; research/05-sms-compliance.md covers TCPA. Neither claims compliance is unenforced. Recorded here as an explicitly refuted hypothesis so it is not re-raised."
+    }
+
+  ],
+  "integrations": [
+    {
+      "name": "Twilio (inbound SMS)",
+      "configured": "TWILIO_AUTH_TOKEN read via settings; app.py:321 using_placeholder = is_placeholder_secret(auth_token).",
+      "auth_verifies": "Yes. Observed rejecting unsigned traffic live: app.py logged 'SECURITY: Invalid Twilio signature from 127.0.0.1' and returned 403 (captured in /tmp/perf_latency.log lines 11-12 during the latency probe).",
+      "failure_behaviour": "403 to caller; no retry, no queue write. Correct - forged inbound must not be retried.",
+      "failure_visible": "Yes - WARNING log with remote_addr.",
+      "verdict": "verified"
+    },
+    {
+      "name": "Telegram (inbound webhook)",
+      "configured": "settings.telegram_webhook_secret; app.py:418 is_placeholder_secret(secret).",
+      "auth_verifies": "Yes - adapter.verify_signature(request.headers, secret) with constant-time compare, 403 on mismatch (app.py:419-421).",
+      "failure_behaviour": "403 on bad secret; 'ignored' 200 when chat_id absent. Update ids de-duplicated via check_and_record_event(msg_id, 'telegram') at app.py:435.",
+      "failure_visible": "Yes - WARNING with remote_addr.",
+      "verdict": "verified"
+    },
+    {
+      "name": "Stripe (payments)",
+      "configured": "settings.stripe_webhook_secret. Price is NOT read from config - see ECON-01.",
+      "auth_verifies": "Yes with a real secret (stripe.Webhook.construct_event, app.py:543-549; 400 on failure). NO verification when the secret is a placeholder (app.py:526-537) - the body is trusted then.",
+      "failure_behaviour": "Fulfilment failure is caught, logged, and HTTP 200 is still returned - see REL-01. Highest-risk integration behaviour found.",
+      "failure_visible": "The error IS logged (app.py:632) but the 200 hides it from Stripe, so Stripe never retries and nothing alerts on that line.",
+      "verdict": "verified - see REL-01"
+    },
+    {
+      "name": "LLM router (src/llm/router.py)",
+      "configured": "TIER_MODELS / TOKEN_CLAMPS defined; tests/test_router_tiers.py covers them.",
+      "auth_verifies": "n/a.",
+      "failure_behaviour": "UNKNOWN - not exercised on the live path.",
+      "failure_visible": "UNKNOWN.",
+      "verdict": "unknown",
+      "note": "The only importer is src/core/orchestrator.py:14. Grepping 'orchestrator' found only comments (pipeline.py:50, lead_sourcing.py:19, router.py:118) plus a test docstring - no live call site. Consistent with capabilities.md R-07 ('dead code'), but I did not exhaustively prove the orchestrator unreachable, so reachability is UNKNOWN rather than confirmed dead."
+    },
+    {
+      "name": "Umami (analytics)",
+      "configured": "UMAMI_WEBSITE_ID and UMAMI_API_KEY read by zero modules (ECON-01).",
+      "auth_verifies": "n/a.",
+      "failure_behaviour": "Route exists but does nothing: app.py:718-721 returns {'status':'deferred','note':'Umami container deferred per B9-T5 spec'} for any /umami/<path>.",
+      "failure_visible": "N/A - always succeeds with a deferred marker.",
+      "verdict": "verified stub, not an integration"
+    },
+    {
+      "name": "Calendly (booking links)",
+      "configured": "get_calendly_booking_link imported at app.py:10.",
+      "auth_verifies": "n/a - builds a URL string, never fetches (SSRF-safe per capabilities.md R-10).",
+      "failure_behaviour": "n/a.",
+      "failure_visible": "n/a.",
+      "verdict": "unknown - I read the import and the R-10 claim but did not open closing.py to confirm no fetch occurs."
+    },
+    {
+      "name": "Geocoding (geocode.py)",
+      "configured": "USER_AGENT constant; httpx.get at geocode.py:88 with params and timeout=30.0.",
+      "auth_verifies": "n/a.",
+      "failure_behaviour": "A 30s timeout is set - the one outbound call I confirmed has a timeout.",
+      "failure_visible": "UNKNOWN.",
+      "verdict": "partially verified"
+    },
+    {
+      "name": "Apollo / Findymail / Overture",
+      "configured": "UNKNOWN - not examined.",
+      "auth_verifies": "UNKNOWN.",
+      "failure_behaviour": "UNKNOWN.",
+      "failure_visible": "UNKNOWN.",
+      "verdict": "unknown",
+      "note": "Honest gap. /health reports findymail_breaker (app.py:713), proving a circuit breaker exists for it, but I did not inspect lead_enrichment.py's call sites or auth."
+    }
+  ],
+  "github_replacements": [
+    {
+      "in_house_code": "find_fuzzy_duplicate_lead() (state_store.py, 21 edges - god node 8)",
+      "candidate": "rapidfuzz / dedupe / splink / recordlinkage",
+      "licence_and_upkeep": "rapidfuzz MIT, actively maintained, C++-backed and 10-100x faster than pure-Python edit distance; dedupe MIT; splink MIT (UK MoJ); recordlinkage BSD.",
+      "verdict": "hybrid",
+      "reasoning": "NOT REPRODUCED - candidate only, and deliberately not a recommendation to rip out working code. The in-house matcher sits inside _get_conn()'s transaction scope on the hot lead-ingest path; a library swap changes matching behaviour for every existing row, so it needs a labelled corpus before it can be judged. rapidfuzz is the low-risk subset: replace the string-distance primitive only, leaving the blocking/threshold logic and schema untouched, which is where the collision risk actually lives.",
+      "what_a_migration_would_break": "Changing distance metric or normalisation silently re-partitions existing leads between 'duplicate' and 'new'. Any table populated under the old scorer needs backfill or dual-scoring. State as unknown until measured."
+    },
+    {
+      "in_house_code": "name_normalize.py + phone handling in state_store / channels",
+      "candidate": "phonenumbers (Google libphonenumber port), usaddress, probablepeople",
+      "licence_and_upkeep": "phonenumbers Apache-2.0, very actively maintained (port of canonical libphonenumber); usaddress MIT; probablepeople MIT.",
+      "verdict": "keep",
+      "reasoning": "NOT REPRODUCED. E.164 normalisation is the highest-leverage correctness primitive in an SMS product - two spellings of one number are two leads and two bills. phonenumbers is the obvious candidate, but swapping it in changes what dedupe considers equal, i.e. the same blast radius as above. Keep the current code, and treat phone normalisation as the first thing to characterise with a real corpus."
+    },
+    {
+      "in_house_code": "circuit_breaker.py (CircuitState, god node 7, 21 edges) + rate_limiter.py (TokenBucketRateLimiter, god node 15, 16 edges)",
+      "candidate": "pybreaker, tenacity, limits, aiobreaker",
+      "licence_and_upkeep": "pybreaker BSD-3, maintained; tenacity Apache-2.0, very actively maintained; limits MIT, maintained.",
+      "verdict": "keep",
+      "reasoning": "NOT REPRODUCED, and I lean keep on evidence rather than taste: /health exposes live breaker state per provider (app.py:709-714) and the distinct breaker names (deepseek_breaker, gemini_breaker, findymail_breaker) are wired into that observable contract. Replacing the implementation would break an ops surface for no functional gain. The concrete defect in this area is not the breaker at all - it is the idle-TTL sweep in app.py:63 (test_rate_limiter_eviction, PRE-EXISTING per the brief), which is a one-line fix, not a library swap."
+    },
+    {
+      "in_house_code": "src/llm/router.py (tiered router, TOKEN_CLAMPS, multi-candidate arbitration)",
+      "candidate": "LiteLLM, OpenRouter SDK, tiktoken",
+      "licence_and_upkeep": "LiteLLM MIT, very actively maintained; tiktoken MIT (OpenAI).",
+      "verdict": "keep",
+      "reasoning": "NOT REPRODUCED, and adopting anything here would be actively wrong right now: the router is dead code on reading - the only importer is src/core/orchestrator.py:14 - and capabilities.md R-07 plus the brief both say no live path reaches it. Adding a dependency to a module nothing calls is the wrong order of operations. If the router is resurrected, tiktoken is the right primitive for the 350/500 token clamps, which are currently enforced by the provider's own accounting."
+    },
+    {
+      "in_house_code": "security/otp.py, security/sessions.py, security/csrf.py",
+      "candidate": "pyotp, authlib, passlib",
+      "licence_and_upkeep": "pyotp MIT, maintained; authlib BSD-3, actively maintained; passlib BSD, maintenance has slowed.",
+      "verdict": "keep",
+      "reasoning": "NOT REPRODUCED, and the in-house code earns its keep here. security/otp.py uses secrets.choice for code generation (otp.py:85) and hmac.compare_digest for comparison (otp.py:183) - the two things that actually matter - and passwords are already delegated to argon2-cffi via security/passwords.py. pyotp would add TOTP, a different mechanism from the SMS OTP this product runs. passlib is the one to avoid (slowed maintenance) and is already not used."
+    },
+    {
+      "in_house_code": "geocode.py (httpx.get at geocode.py:88), overture_source.py",
+      "candidate": "geopy, Nominatim, DuckDB over Overture, US Census geocoder",
+      "licence_and_upkeep": "geopy MIT, maintained; DuckDB MIT, very actively maintained.",
+      "verdict": "unknown",
+      "reasoning": "NOT REPRODUCED. I read that geocode.py:88 calls httpx.get with a params dict (so no naive string-concatenated URL), but did not inspect response handling, rate limiting or the cache key, and did not measure hit rates. geopy's value is its rate-limit and caching layer, which is exactly what would need comparing against data/geocode_cache.json. Do not act without that comparison."
+    }
+  ],
+  "untested_areas": [
+    {
+      "area": "roofing-lead-bot/src/llm/router.py",
+      "why_untested": "No live caller. The only importer is src/core/orchestrator.py:14; tests/test_router_tiers.py exercises it directly, so the tests pass while the feature is unreachable. Confirmed this session by grep for importers of src.llm.",
+      "consequence": "A green router test is not evidence the router works in production, because production never enters it."
+    },
+    {
+      "area": "frontend/ (all pages) - UI rendering, contrast, touch targets, keyboard, responsive",
+      "why_untested": "No browser was driven this session. Every UI claim in dimension 5 is therefore UNKNOWN, not pass. Contrast must be computed from real CSS values, not read off a design file.",
+      "consequence": "docs/design/stitch-v1..v4 describe a UI that was never compared against what ships."
+    },
+    {
+      "area": "frontend/ UX flow: signup -> OTP -> dashboard -> unlock -> dispute",
+      "why_untested": "Requires the full stack plus a browser. capabilities.md D-01/D-02 claim the dead-button and theatre-OTP problems are RESOLVED; that claim was not verified.",
+      "consequence": "The commercially most important path in the product is unexamined end-to-end. The brief's warning about a form posting to a non-existent endpoint whose failure is swallowed and replaced with fabricated defaults (R-08 mock fallback) was NOT hunted to ground."
+    },
+    {
+      "area": "Inbound pipeline end-to-end under load: webhook -> state -> LLM -> reply -> persist",
+      "why_untested": "Traced by reading, not by load test. The only latency numbers measured come from a gate shown to be unsound (PERF-01).",
+      "consequence": "No trustworthy end-to-end latency figure exists for the real inbound path."
+    },
+    {
+      "area": "Tenant isolation across every route taking a lead/subscription id (IDOR sweep)",
+      "why_untested": "api/leads.py unlock shows a tenant filter and api/subscription.py scopes by g.contractor_id, but the full route inventory of api/ (auth, billing, consent, contact, leads, metrics, plans, settings, subscription, usage) was not swept route-by-route.",
+      "consequence": "Object-level authorisation is PARTIALLY examined. A single un-scoped route would be a critical breach and this audit cannot rule one out."
+    },
+    {
+      "area": "tests/test_concurrency_idempotency_credits.py - what it actually proves",
+      "why_untested": "Not read this session. The brief explicitly asks what it proves and does not prove; that question remains open.",
+      "consequence": "The concurrency guarantee protecting real money is uncharacterised."
+    },
+    {
+      "area": "tests/evals/ - can it fail?",
+      "why_untested": "Not run. The brief asks for confirmation that an eval suite is capable of failing; an eval suite that always passes is not a test.",
+      "consequence": "Unknown whether the LLM-quality gate is load-bearing."
+    },
+    {
+      "area": "CI Secret Scan Gate (.github/workflows/ci.yml) - does it catch anything?",
+      "why_untested": "Read as a file listing only; not executed against a seeded secret. Note the brief states the root .env.example is canonical and the loader is env_file=(\".env\", \"../.env\").",
+      "consequence": "Unknown whether the gate is real or decorative."
+    },
+    {
+      "area": "migrate_state.py / schema versioning under partial failure",
+      "why_untested": "Not examined. state_store.py owns the schema and the DB is a live persistent file; migrations go through main.py migrate.",
+      "consequence": "Unknown whether a failed migration is detectable or swallowed."
+    }
+  ],
+  "durable_lessons": [
+    "The knowledge graph is a navigation aid, not an oracle. docs/GRAPHIFY-TRAVERSAL.md advertises 1443 nodes / 3139 edges / 90 communities at commit 03fdaff9; graphify-out/graph.json on disk is 1447 / 3143, regenerated 2026-09-22 13:09. Trust the file on disk over the doc, and the code over both.",
+    "A god-node ranking is a review checklist, not a defect list. _get_conn()'s 155 edges mean every query funnels through it - it is the right place to LOOK for the Stripe defect (REL-01) and the wrong place to FILE a bug.",
+    "The largest communities in this repo are remediation TEST files (test_security_remediation, test_perf_db_remediation, test_latency_remediation, test_perf_fixes). Heavy test presence marks where people have suffered, not where the code is safe. The inverse is the real signal: modules with no dedicated test community have never been treated.",
+    "A latency gate that accepts 403 as a sample measures the rejection path, not the work. probe_latency.py:55 counts (200, 403) for webhook_ack and the observed run produced 403 on every request ('SECURITY: Invalid Twilio signature'). Read the gate's acceptance predicate before believing its number - this is the general form of 'a test that cannot fail proves nothing'.",
+    "Ordering is the whole bug class in payment webhooks. Recording an idempotency key before performing the side effect is worse than having no idempotency at all, because it converts a retryable failure into a permanent silent loss. The key must be written in the same transaction as the effect.",
+    "Returning HTTP 200 on a failed fulfilment is not tolerance, it is data loss. Any 2xx tells the sender to stop retrying. 'Swallow and log' is only safe when the log is watched by something that acts.",
+    "A test can be right while the suite reports it as failure. app.py:63 treating a missing last_seen as 0.0 is the wrong side of test_rate_limiter_eviction; the temptation is to 'fix the test'. Confirm which side is the specification before touching either.",
+    "Three pricing stories coexist here (per-lead $10/$30/$80 in PROFITABILITY_MODEL.md, $5/$15/$50 packs in api.js MOCK_DATA, $5/$15/$30/25 in pricing.py) plus a fourth in .env.example ($50/40 for Pro). When a document and code disagree about money, the code decides and the document must be corrected - but first find which one an operator is actually reading.",
+    "Files here are frequently mode 444/555 by owner convention. Any edit needs chmod u+w first and the mode restored after; git tracks only the exec bit, so a mode change produces no spurious diff. This audit changed no file except the one JSON deliverable.",
+    "This repository has already been audited, remediated and re-audited. capabilities.md and the plans/ JSONs contain claims marked RESOLVED that the code now supports and the docs do not. Grep research/, docs/ and plans/ BEFORE reporting, and re-check each 'RESOLVED' against the artefact it names - a resolved code fix does not imply the doc was updated. R-01 is the worked example: capabilities.md says /api/subscription 500s, but api/subscription.py now calls SubscriptionManager.get_subscription_status, which exists (subscriptions.py:239), so the register is stale and the code is right."
+  ],
+  "open_questions": [
+    "Is the REL-01 window reachable in production, and how often? The repro injects 'database is locked'; whether real traffic produces that under WAL with busy_timeout=5000ms, or only a restart mid-write does, is unmeasured.",
+    "Does any un-scoped route exist under api/? A route-by-route IDOR sweep was not completed. Until it is, object-level authorisation is partially examined and a critical breach cannot be excluded.",
+    "What does tests/test_concurrency_idempotency_credits.py actually prove, and what does it omit? The brief poses this directly; still unanswered.",
+    "Can tests/evals/ fail? Not run.",
+    "Does the CI Secret Scan Gate in .github/workflows/ci.yml catch a seeded secret? Not tested.",
+    "Is ALLOW_MOCK_WEBHOOKS reachable in production? The path is guarded by both _is_mock_webhook_allowed() and an ENVIRONMENT check (app.py:528-536), and two tests assert production rejection (test_stripe_webhook_production_rejects_unsigned_events, test_unsigned_stripe_events_cannot_mint_credits_in_production). The guard read as correct and no bypass was found - but the 5-module read fan-out was not enumerated module by module, so this is high-confidence not-found rather than proof.",
+    "Is the unlock price above the real cost of qualifying a lead? pricing.py sells credits at $1.20-$1.67 while PROFITABILITY_MODEL.md:26-56 computes cost of delivery at $1.70 on the retired $30 per-lead basis. Those are different bases and were not reconciled; whether the shipped price covers the shipped cost is UNKNOWN.",
+    "Which api/ routes have no frontend caller? The set of paths api.js actually fetches was extracted (/api/billing, /api/consent, /api/contact, /api/experiments, /api/leads, /api/metrics, /api/steps), but the reverse check - every route defined in api/ that no frontend file calls - was not completed. R-01 (/api/subscription) was the one such case claimed in capabilities.md.",
+    "Is the frontend's mock fallback still masking real backend failures (R-08), or does api.js now default to real mode as capabilities.md D-03 claims? Not verified by reading api.js this session."
+  ]
+}
