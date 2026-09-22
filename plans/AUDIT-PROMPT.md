@@ -12,7 +12,7 @@ trade contractors. You have **one repository** and that is your entire world.
 
 **Repository root:** `/home/roni/Roni_workspace/t2b`
 **Upstream:** `https://github.com/ronisaguey-ux/T2B` — branch `main`, single branch
-**Commit under audit:** `a244a0181a1d622fd807dbcb75d24d1375add423` (`a244a01`)
+**Commit under audit:** `03fdaff9cdf8f393b9541a7452cea69bc537acfb` (`03fdaff`)
 
 You **cannot** see outside this directory. Assume nothing about the host machine, other
 services, or other repositories. If you need a fact, it is either in this repo or it is
@@ -45,7 +45,7 @@ At `graphify-out/graph.json`, built from the exact commit under audit:
 ```
 1,447 nodes · 3,143 edges · 68 communities
 97% EXTRACTED / 3% INFERRED · token cost 0 (pure AST)
-built_at_commit: a244a0181a1d622fd807dbcb75d24d1375add423  ← matches HEAD; not stale
+built_at_commit: 03fdaff9cdf8f393b9541a7452cea69bc537acfb  ← matches HEAD; not stale
 ```
 
 It answers what grep cannot: who calls this, what breaks if I change it, which files
@@ -303,7 +303,7 @@ only permitted write):
 {
   "audit_date": "...",
   "repo": "https://github.com/ronisaguey-ux/T2B",
-  "commit": "a244a0181a1d622fd807dbcb75d24d1375add423",
+  "commit": "03fdaff9cdf8f393b9541a7452cea69bc537acfb",
   "graph": { "nodes": 1447, "edges": 3143, "communities": 68, "in_sync": true },
   "summary": {
     "findings_total": 0,

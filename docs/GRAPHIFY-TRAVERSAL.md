@@ -2,7 +2,7 @@
 
 A code knowledge graph of this repo lives at `graphify-out/graph.json`.
 
-    Built from commit : 52d5f9ea   (verify with `git rev-parse HEAD`)
+    Built from commit  : 03fdaff9   (verify with `git rev-parse HEAD`)
     1443 nodes · 3139 edges · 90 communities · 97% EXTRACTED / 3% INFERRED
     Token cost        : 0 (pure AST — no model was called)
 
