@@ -2,10 +2,12 @@ import pytest
 import datetime
 import zoneinfo
 import state_store
-from app import app, handle_inbound_message
+from app import app
 from config import settings
 from src.channels.sms import SmsAdapter, is_quiet_hours
 from ai_conversation import marketing_disclosure
+from src.core.pipeline import run_inbound, STOP_REGEX, HELP_REGEX
+from src.core.schemas import Intent
 
 
 @pytest.fixture
@@ -16,24 +18,44 @@ def client():
 
 
 def test_tcpa_stop_keyword_matrix():
-    """B4-T1: Matrix of stop keywords triggers exact optout confirmation without calling LLM."""
+    """B4-T1 / MAINT-01: every STOP keyword drives the LIVE pipeline to an optout.
+
+    The old test called the dead handle_inbound_message; the live worker path is
+    src.core.pipeline.run_inbound (worker.py:112). Drive that instead.
+    """
     keywords = ["STOP", "STOP!", "Stop", "stop", "END", "CANCEL", "UNSUBSCRIBE", "UNSUB", "QUIT", "REMOVE", "STOPALL"]
-    
+
     for kw in keywords:
-        phone = f"+1954555{hash(kw) % 8999 + 1000}"
-        res, code = handle_inbound_message("sms", phone, kw)
-        assert code == 200
-        assert "You are unsubscribed. No more messages from T2B Engine. Reply HELP for help." == res["reply"]
-        assert state_store.is_opted_out(phone) is True
+        res = run_inbound(kw)
+        assert res.intent == Intent.OPTOUT, f"{kw!r} must opt out through the live pipeline"
+        assert "You are unsubscribed" in res.reply
 
 
 def test_tcpa_non_exact_stop_keyword():
-    """B4-T1: 'stop please' does not match exact stop regex and enters normal processing."""
-    phone = "+19545559988"
-    res, code = handle_inbound_message("sms", phone, "stop please")
-    assert code == 200
-    assert "unsubscribed" not in res["reply"].lower()
-    assert state_store.is_opted_out(phone) is False
+    """B4-T1: 'stop please' is not an exact STOP keyword and enters normal processing."""
+    res = run_inbound("stop please", mock_llm_result={"stage1": {"intent": "other", "confidence": 0.95}})
+    assert res.intent != Intent.OPTOUT
+    assert "unsubscribed" not in res.reply.lower()
+
+
+# MAINT-01 / SEC-02: the STOP/HELP regexes are the compliance word list. A
+# keyword silently dropped from the regex is a lost opt-out term — these guards
+# pin the canonical lists so the regex can never drift without a test failing.
+STOP_KEYWORDS = ["STOP", "END", "CANCEL", "UNSUBSCRIBE", "UNSUB", "QUIT", "REMOVE", "STOPALL"]
+HELP_KEYWORDS = ["HELP", "INFO", "SUPPORT"]
+
+
+def test_stop_keyword_list_is_complete():
+    for kw in STOP_KEYWORDS:
+        assert STOP_REGEX.fullmatch(kw), f"STOP keyword {kw!r} lost from STOP_REGEX"
+
+
+def test_help_keyword_list_is_complete():
+    for kw in HELP_KEYWORDS:
+        assert HELP_REGEX.fullmatch(kw), f"HELP keyword {kw!r} lost from HELP_REGEX"
+    res = run_inbound("HELP")
+    assert res.status == "help"
+    assert "t2b engine" in res.reply.lower()
 
 
 def test_consent_api_requires_checkbox(client):

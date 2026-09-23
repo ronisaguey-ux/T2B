@@ -60,7 +60,12 @@ _limiter_last_cleanup = 0.0
 def _evict_stale_limiters() -> None:
     """Drop per-user limiters idle past the TTL. Caller must hold _user_rate_limiter_lock."""
     cutoff = time.monotonic() - _LIMITER_IDLE_TTL_SECONDS
-    stale = [k for k in _user_rate_limiters if _limiter_last_seen.get(k, 0.0) < cutoff]
+    # A bucket with NO last_seen stamp must count as stale. The old default of 0.0
+    # made `0.0 < cutoff` false until uptime exceeded the TTL, so on any server
+    # restarted inside 24h such buckets were never evicted — the opposite of what
+    # this docstring claims and what test_rate_limiter_eviction.py asserts.
+    stale = [k for k in _user_rate_limiters
+             if k not in _limiter_last_seen or _limiter_last_seen[k] < cutoff]
     for k in stale:
         del _user_rate_limiters[k]
         _limiter_last_seen.pop(k, None)
@@ -170,102 +175,6 @@ def add_security_headers(response):
         response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, X-CSRF-Token"
 
     return response
-
-
-def handle_inbound_message(channel: str, channel_key: str, incoming_msg: str, user_number: str = None) -> tuple[dict, int]:
-    """Shared channel-agnostic qualification engine across SMS and Telegram."""
-    user_number = user_number or channel_key
-    clear_trace_id()
-
-    # === TCPA / 10DLC STOP OPTOUT HANDLER (BEFORE RATE LIMIT & LLM) ===
-    normalized_msg = re.sub(r"[^A-Za-z0-9 ]", "", incoming_msg).strip().upper()
-    stop_pattern = r"^(STOP|END|CANCEL|UNSUBSCRIBE|UNSUB|QUIT|REMOVE|STOPALL|STOP)[!. ]*$"
-    if re.fullmatch(stop_pattern, incoming_msg.strip(), re.IGNORECASE) or (normalized_msg and re.fullmatch(stop_pattern, normalized_msg)):
-        from state_store import record_optout
-        actor_ip = request.remote_addr if request else "127.0.0.1"
-        record_optout(channel=channel, channel_key=user_number, evidence=incoming_msg, actor_ip=actor_ip)
-        reply = "You are unsubscribed. No more messages from T2B Engine. Reply HELP for help."
-        return {"status": "ok", "channel": channel, "to": user_number, "reply": reply}, 200
-
-    # === PER-USER RATE LIMITING ===
-    user_limiter = _get_user_rate_limiter(user_number)
-    if not user_limiter.consume(1):
-        logger.warning(f"Rate limit exceeded for user {user_number} — rejecting message")
-        return {"status": "rate_limited", "retry_after_seconds": 1}, 429
-
-    # Load persistent state
-    user_data = get_user_state(user_number, channel=channel)
-    context = user_data.get("context", "")
-    lead_name = user_data.get("name", "") or "there"
-
-    try:
-        reply_data = generate_response_sync(incoming_msg, context)
-        intent = reply_data.get("intent", "unknown")
-
-        if intent == "buy":
-            row = state_store.get_contractor_subscription_cached(user_number)
-
-            if row and row[1]:
-                contractor_id, plan_id = row[0], row[1]
-                payment_url = create_stripe_payment_link(plan_id=plan_id, contractor_id=contractor_id)
-                if payment_url:
-                    reply = f"Here is your plan renewal link: {payment_url}"
-                else:
-                    reply = (
-                        "I'm sorry, our payment system is temporarily unavailable. "
-                        "Please visit https://t2b.ai/pricing.html or contact support."
-                    )
-            else:
-                reply = (
-                    "Choose a credit plan to get started: "
-                    "https://t2b.ai/pricing.html (Starter $5, Growth $15, Pro $30)"
-                )
-        elif intent == "schedule":
-            email = user_data.get("email", "")
-            calendly_url = get_calendly_booking_link(lead_name, email)
-            reply = f"Perfect! Book a time here: {calendly_url}"
-        else:
-            reply = reply_data.get(
-                "response",
-                "Thanks for your message. Would you like:\n1. Buy now\n2. Schedule a call"
-            )
-
-        # Update and save state
-        user_data["context"] = _append_context(context, f"Lead {lead_name}: {incoming_msg}")
-        user_data["name"] = lead_name
-        user_data["email"] = user_data.get("email", "")
-        user_data["channel"] = channel
-
-        try:
-            save_user_state(user_number, user_data, channel=channel)
-        except Exception as state_err:
-            logger.error(
-                f"CRITICAL: Failed to persist state for {user_number}: {state_err}. "
-                "User received a valid reply but conversation context is NOT persisted. "
-                "Next webhook call will see stale state."
-            )
-
-        # Check if user is in a discovery session
-        if user_data.get("handoff_status") == "in_discovery":
-            collected = user_data.get("handoff_collected_fields", {})
-            try:
-                import asyncio
-                disc_res = asyncio.run(run_discovery_session(user_number, initial_message=incoming_msg))
-                if disc_res.get("collected_fields"):
-                    collected.update(disc_res["collected_fields"])
-                    user_data["handoff_collected_fields"] = collected
-                if disc_res.get("handoff_message"):
-                    reply = disc_res["handoff_message"]
-                    user_data["handoff_status"] = "pending_operator_review"
-                save_user_state(user_number, user_data, channel=channel)
-            except Exception as disc_err:
-                logger.error(f"Discovery continuation error for {user_number}: {disc_err}")
-
-    except Exception as e:
-        logger.error(f"Error processing inbound message for {user_number}: {e}")
-        reply = "Sorry, I encountered an issue processing your request. Please try again."
-
-    return {"status": "ok", "channel": channel, "to": user_number, "reply": reply}, 200
 
 
 def is_placeholder_secret(val: Optional[str]) -> bool:
@@ -629,12 +538,26 @@ def webhook_stripe():
         if contractor_id:
             result = apply_payment_credit(contractor_id=contractor_id, credits=max(credits, 1), lead_id=lead_id)
             if result.get("error"):
-                logger.error(f"Payment credit failed for {contractor_id}: {result['error']}")
-            else:
-                logger.info(
-                    f"Payment credited: contractor={contractor_id} +{credits} credits "
-                    f"(balance={result.get('balance')}), lead_unlocked={result.get('unlocked')}"
+                # REL-01: the event was recorded as processed at the top of this
+                # handler, BEFORE the credit write. If the write failed and we
+                # still returned 200, that idempotency row would close the only
+                # recovery path — Stripe would believe the event was handled and
+                # never retry, silently losing the paid money. Release the row
+                # and return 5xx so Stripe retries the delivery.
+                logger.error(
+                    f"Payment credit failed for {contractor_id}: {result['error']} "
+                    f"— releasing event {event_id} so Stripe retries"
                 )
+                state_store.release_processed_event(event_id, "stripe")
+                return jsonify({
+                    "status": "failed",
+                    "event_id": event_id,
+                    "error": "payment credit failed; event released for retry",
+                }), 500
+            logger.info(
+                f"Payment credited: contractor={contractor_id} +{credits} credits "
+                f"(balance={result.get('balance')}), lead_unlocked={result.get('unlocked')}"
+            )
 
             # Record payment_received into audit_log
             conn = state_store._get_conn()
@@ -653,6 +576,157 @@ def webhook_stripe():
             logger.info(f"Payment confirmed for customer {data_obj.get('customer', '')} — no contractor binding in metadata")
 
     return jsonify({"status": "success", "event_id": event_id}), 200
+
+
+# --- Consumer lead intake (front door for frontend/consumer.html) -------------
+# Public and unauthenticated BY DESIGN: the consumer form is how a homeowner
+# enters the system, and a homeowner has no account. It therefore trusts
+# nothing the client sends:
+#   - no tenant_id is accepted — the lead is written UNASSIGNED, so a caller
+#     cannot plant a lead into another tenant's pipeline;
+#   - consent must be explicitly true, and the exact checkbox copy the client
+#     rendered is hashed into consent_record (same artifact /api/consent writes);
+#   - the phone is parsed and normalized with phonenumbers exactly as
+#     /api/consent does, so the lead row and its consent_record key on the
+#     identical E.164 value.
+# Status codes are honest: 201 created, 409 duplicate, 429 rate limited, 400
+# invalid, 500 on write failure. A failure never returns 2xx, because the client
+# renders its success screen only on 2xx (frontend/assets/js/consumer.js).
+INTAKE_CAPACITY = 5
+INTAKE_FILL_RATE = 5.0 / 3600.0
+_intake_limiters: dict = {}
+_intake_limiters_lock = __import__("threading").Lock()
+
+
+def _get_intake_limiter(ip: str) -> TokenBucketRateLimiter:
+    with _intake_limiters_lock:
+        if ip not in _intake_limiters:
+            _intake_limiters[ip] = TokenBucketRateLimiter(capacity=INTAKE_CAPACITY, fill_rate=INTAKE_FILL_RATE)
+        return _intake_limiters[ip]
+
+
+def _clean_intake_field(value, limit: int) -> str:
+    """Strip control chars, HTML-escape and truncate one free-text intake field."""
+    import html as _html
+    if not isinstance(value, str):
+        return ""
+    return _html.escape(re.sub(r"[\r\n\t\x00-\x1f]", " ", value).strip()[:limit])
+
+
+@app.route("/api/leads/intake", methods=["POST"])
+def consumer_lead_intake():
+    """Create an unassigned lead plus its TCPA consent record from the consumer form."""
+    import json as _json
+    import secrets as _secrets
+    import uuid as _uuid
+    import phonenumbers
+    from phonenumbers import PhoneNumberFormat
+    from api.consent import DEFAULT_CONSENT_COPY
+    from state_store import is_opted_out
+
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Invalid JSON request body"}), 400
+
+    ip = request.remote_addr or "127.0.0.1"
+    if not _get_intake_limiter(ip).consume(1):
+        logger.warning(f"Lead intake rate limit exceeded for IP: {ip}")
+        return jsonify({"error": "Too many requests. Please try again later."}), 429
+
+    # Consent is the legal precondition for every message downstream — check it first.
+    if data.get("consent") is not True:
+        return jsonify({
+            "error": "Consent checkbox must be checked to receive SMS messages",
+            "missing_element": "consent",
+        }), 400
+
+    phone_val = data.get("phone")
+    if not isinstance(phone_val, str) or not phone_val.strip():
+        return jsonify({"error": "Phone number is required", "missing_element": "phone"}), 400
+    try:
+        parsed = phonenumbers.parse(phone_val.strip(), "US")
+        if not phonenumbers.is_valid_number(parsed):
+            return jsonify({"error": "Invalid phone number format", "missing_element": "phone_format"}), 400
+        e164_phone = phonenumbers.format_number(parsed, PhoneNumberFormat.E164)
+    except Exception:
+        return jsonify({"error": "Invalid phone number format", "missing_element": "phone_format"}), 400
+
+    if is_opted_out(e164_phone):
+        return jsonify({
+            "error": "Phone number is opted out; recipient must text UNSTOP to re-opt in",
+            "status": "opted_out",
+        }), 400
+
+    name = _clean_intake_field(data.get("name"), 100)
+    if not name:
+        return jsonify({"error": "Name is required", "missing_element": "name"}), 400
+
+    raw_copy = data.get("copy")
+    if raw_copy is not None and not isinstance(raw_copy, str):
+        return jsonify({"error": "copy must be a string"}), 400
+
+    conn = state_store._get_conn()
+    existing = conn.execute(
+        "SELECT lead_id FROM lead WHERE phone_e164 = ? LIMIT 1", (e164_phone,)
+    ).fetchone()
+    if existing:
+        # lead.phone_e164 carries a UNIQUE index, so a second row is impossible;
+        # report that honestly instead of surfacing an integrity error.
+        return jsonify({
+            "error": "A request for this phone number was already received",
+            "status": "already_received",
+            "lead_id": existing[0],
+        }), 409
+
+    lead_id = f"lead_{_uuid.uuid4().hex[:12]}"
+    consent_id = f"cns_{_secrets.token_hex(6)}"
+    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    copy_hash = hashlib.sha256((raw_copy or DEFAULT_CONSENT_COPY).strip()[:1000].encode()).hexdigest()
+    user_agent = (request.headers.get("User-Agent", "unknown"))[:200]
+
+    lead_data = {
+        "name": name,
+        "contact": name,
+        "phone": e164_phone,
+        "zip": _clean_intake_field(data.get("zip"), 10),
+        "issue": _clean_intake_field(data.get("issue"), 120),
+        "roof_size": _clean_intake_field(data.get("roof_size"), 60),
+        "roof_age": _clean_intake_field(data.get("roof_age"), 60),
+        "source": "consumer_web_form",
+        "consent_source": "web_form",
+    }
+
+    try:
+        with conn:
+            # tenant_id is deliberately NULL: the lead is UNASSIGNED until a
+            # contractor unlocks it. Never a client-supplied tenant.
+            conn.execute(
+                "INSERT INTO lead (lead_id, tenant_id, vertical, lead_data, quality_score, "
+                "status, price_tier, phone_e164, consent_at, consent_source) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (lead_id, None, "roofing", _json.dumps(lead_data), 0.0, "new",
+                 "standard", e164_phone, now, "web_form"),
+            )
+            conn.execute(
+                "INSERT INTO consent_record (consent_id, phone, checkbox_copy_hash, consent_at, ip, user_agent) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (consent_id, e164_phone, copy_hash, now, ip, user_agent),
+            )
+    except Exception as e:
+        logger.error(f"Consumer intake write failed for {lead_id}: {e}")
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        return jsonify({"error": "Could not record your request. Please try again."}), 500
+
+    logger.info(f"Consumer lead intake: {lead_id} ({e164_phone}) from {ip}")
+    return jsonify({
+        "status": "created",
+        "lead_id": lead_id,
+        "consent_id": consent_id,
+        "received_at": now,
+    }), 201
 
 
 # --- Static frontend serving (README "Option A": one process serves the whole app) ---

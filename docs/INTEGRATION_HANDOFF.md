@@ -12,7 +12,7 @@ All 11 batches (B0 through B10) of the T2B Engine Upgrade & Backend-Frontend Int
 
 - **B0 Baseline**: Clean test harness, `user_state.db` isolation, 49 baseline tests.
 - **B1 Frontend Finish**: 10 production pages, zero CDN dependencies, self-hosted WOFF2 fonts, API client CSRF injection.
-- **B2 Money & Billing**: Locked 3-tier pricing ($5/3cr, $15/10cr, $50/40cr), 7-day trial, dispute flow, atomic credit transactions.
+- **B2 Money & Billing**: Locked 3-tier pricing ($5/3cr, $15/10cr, $30/25cr), 7-day trial, dispute flow, atomic credit transactions.
 - **B3 Security**: Signed double-submit CSRF, Argon2id auth, rate limiting (auth, webhook, escalation), 10DLC OTP dedicated sender.
 - **B4 TCPA Compliance**: Consent gating for outbound SMS, STOP opt-out revocation, 8am-9pm quiet hour enforcement.
 - **B5 Latency**: Asynchronous reply pipeline (<250ms webhook ack), 2-door routing (DeepSeek + Gemini), passive WAL checkpoints.

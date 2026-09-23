@@ -82,8 +82,10 @@ document.addEventListener('DOMContentLoaded', () => {
             body: JSON.stringify({ email, password })
           });
 
-          if (res && res.error) {
-            showError(res.error);
+          // CONV-01: require an EXPLICIT success signal. 'Not res.error' is not
+          // success — a 401 used to fall through to mock data and advance the flow.
+          if (!res || res.success !== true) {
+            showError((res && res.error) || 'Authentication failed');
             return;
           }
 

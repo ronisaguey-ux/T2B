@@ -1,30 +1,27 @@
 /**
- * repro_auth_mock_fallback.js — CONV-01
+ * repro_auth_mock_fallback.js — CONV-01 (regression test)
  *
- * Proves that a REJECTED login is presented to the user as a backend outage,
- * and that the UI advances to the OTP step as though authentication succeeded.
+ * Asserts the FIXED behaviour for a wrong password:
+ *   1. the user sees the real error ("Invalid email or password"), never
+ *      "live database unavailable" / "BACKEND ERROR (MOCK FALLBACK)";
+ *   2. the OTP step is NOT reached — the flow must not advance on a 401.
  *
- * The mechanism, from frontend/assets/api.js:
- *   :126  if (!isMock) { try { fetch } catch { showMockBanner(fallback) } }
- *   :132  if (!response.ok) throw new Error(`HTTP ${response.status}`)   <- 401 lands here
- *   :222  return MOCK_DATA[path] || { ok: true };   <- /api/auth/login is NOT a mock key
- * and frontend/assets/js/auth_index.js:
- *   :85   if (res && res.error) { showError; return; }   <- {ok:true} has no .error
- *   :90+  advances to the OTP view
+ * Pre-fix, api.js fell back to mock data on any non-2xx and returned
+ * `{ok:true}` for the unmapped /api/auth/login path, so auth_index.js read
+ * `res.error === undefined` and advanced to the OTP view. This script exits 1
+ * against that code and 0 against the fix.
  *
- * A wrong password therefore shows "Live database unavailable" and moves the user
- * forward, when the truth is "invalid credentials".
+ * Requires: the app running on $T2B_BASE (default http://127.0.0.1:5001),
+ * playwright available at the NODE_PATH below, and a headless chromium.
  */
 const { chromium } = require('/home/roni/Roni_workspace/helpotron/web/node_modules/playwright');
 
 const BASE = process.env.T2B_BASE || 'http://127.0.0.1:5001';
-const WRONG_PASSWORD = 'definitely-not-the-right-password-xyz';
 
 (async () => {
   const browser = await chromium.launch({ channel: 'chromium' });
   const page = await browser.newPage();
 
-  const banner = [];
   const network = [];
   page.on('response', (r) => {
     const u = r.url();
@@ -34,72 +31,53 @@ const WRONG_PASSWORD = 'definitely-not-the-right-password-xyz';
   await page.goto(`${BASE}/auth/`, { waitUntil: 'domcontentloaded' });
   await page.waitForTimeout(800);
 
-  // Identify the login form's fields.
-  const email = page.locator('#email').first();
-  const password = page.locator('#password').first();
-  await email.fill(`nonexistent-${Date.now()}@example.invalid`);
-  await password.fill(WRONG_PASSWORD);
-
-  // Submit: prefer the form's own submit control.
+  await page.locator('#email').first().fill(`nonexistent-${Date.now()}@example.invalid`);
+  await page.locator('#password').first().fill('definitely-not-the-right-password-xyz');
   await page.locator('button[type="submit"], form button').first().click();
   await page.waitForTimeout(2500);
 
   const state = await page.evaluate(() => {
-    const b = document.getElementById('t2b-mock-banner');
     const vis = (el) => {
-      if (!el) return null;
+      if (!el) return false;
       const s = window.getComputedStyle(el);
       return s.display !== 'none' && s.visibility !== 'hidden' && s.opacity !== '0';
     };
-    const otp = document.querySelector('#otp-view, [id*="otp" i], [class*="otp" i]');
+    const banner = document.getElementById('t2b-mock-banner');
+    const errorBox = document.getElementById('auth-error-msg');
+    const otp = document.getElementById('view-otp');
+    const identify = document.getElementById('view-identify');
     return {
-      bannerText: b ? b.innerText.replace(/\s+/g, ' ').trim() : null,
-      bannerVisible: vis(b),
+      bannerText: banner ? banner.innerText.replace(/\s+/g, ' ').trim() : null,
+      bannerVisible: vis(banner),
+      errorText: errorBox ? errorBox.innerText.replace(/\s+/g, ' ').trim() : null,
+      errorVisible: vis(errorBox),
       otpVisible: vis(otp),
-      otpId: otp ? otp.id || otp.className : null,
-      errorText: (() => {
-        const e = document.querySelector('[class*="error" i], #error, #authError');
-        return e && vis(e) ? e.innerText.replace(/\s+/g, ' ').trim() : null;
-      })(),
-      // What the user is looking at right now.
-      visibleHeadings: [...document.querySelectorAll('h1,h2,h3')]
-        .filter(vis).map((h) => h.innerText.trim()).slice(0, 4),
+      identifyVisible: vis(identify),
     };
   });
 
   console.log('\n─── network (auth calls) ───');
   console.log(network.length ? network.map((n) => '  ' + n).join('\n') : '  (none)');
   console.log('\n─── what the user sees after a WRONG password ───');
-  console.log('  banner visible :', state.bannerVisible);
-  console.log('  banner text    :', state.bannerText);
-  console.log('  error shown    :', state.errorText);
-  console.log('  OTP step shown :', state.otpVisible, state.otpId ? `(${state.otpId})` : '');
-  console.log('  headings       :', JSON.stringify(state.visibleHeadings));
+  console.log('  banner (mock fallback) :', state.bannerVisible, state.bannerText || '');
+  console.log('  error shown            :', state.errorVisible, state.errorText || '');
+  console.log('  OTP step shown         :', state.otpVisible);
+  console.log('  identify still shown   :', state.identifyVisible);
 
-  const verdicts = [];
-  verdicts.push([
-    'banner reports a BACKEND OUTAGE rather than invalid credentials',
-    !!state.bannerText && /backend error|mock fallback|live database unavailable/i.test(state.bannerText),
-  ]);
-  verdicts.push([
-    'the real cause (401) is misreported to the user',
-    network.some((n) => n.startsWith('401')),
-  ]);
-  verdicts.push([
-    'the UI ADVANCES to OTP as if login succeeded',
-    state.otpVisible === true,
-  ]);
+  const verdicts = [
+    ['the user is NOT told "live database unavailable"', !/live database unavailable|backend error|mock fallback/i.test(state.bannerText || '')],
+    ['the real error is shown (invalid credentials)', state.errorVisible && /invalid email or password|incorrect|credentials/i.test(state.errorText || '')],
+    ['the flow does NOT advance to the OTP step', state.otpVisible === false],
+  ];
 
   console.log('\n─── verdicts ───');
   let failed = 0;
   for (const [label, ok] of verdicts) {
-    console.log(`  ${ok ? 'CONFIRMED' : 'not seen '}  ${label}`);
-    if (ok) failed++;
+    console.log(`  ${ok ? 'PASS' : 'FAIL'}  ${label}`);
+    if (!ok) failed++;
   }
-  console.log(`\n${failed >= 2
-    ? 'RESULT: DEFECT CONFIRMED — a wrong password is shown as a backend outage and advances the flow.'
-    : 'RESULT: defect not reproduced in this run (check form selectors / server port).'}`);
+  console.log(`\nRESULT: ${failed === 0 ? 'FIXED — a 401 shows the real error and does not advance.' : `DEFECT still present (${failed} of ${verdicts.length} assertions failed).`}`);
 
   await browser.close();
-  process.exit(failed >= 2 ? 0 : 1);
+  process.exit(failed === 0 ? 0 : 1);
 })().catch((e) => { console.error('harness error:', e.message); process.exit(2); });

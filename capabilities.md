@@ -82,8 +82,9 @@ T2B Engine. Written for a review swarm that diffs *supposed* vs *actual* and fix
 
 ### A.6 LLM tiering
 - **SUPPOSED:** Tiered router `src/llm/router.py`: conversational tier `deepseek/deepseek-chat`,
-  fallback + vision `deepseek/deepseek-v4-flash-vision-exp` (owner rule: T2B runs flash-vision
-  ONLY — 2026-09-04 purge), token clamps (350 conversational/fallback, 500 vision).
+  fallback + vision `deepseek/deepseek-v4.1-flash` (owner rule: T2B runs DeepSeek
+  ONLY — 2026-09-04 purge; the retired flash-vision alias is gone),
+  token clamps (350 conversational/fallback, 500 vision).
 - **WHERE:** `src/llm/router.py`, `src/core/orchestrator.py:57` (comment), `tests/test_router_tiers.py`.
 - **TAGS:** known-known-gap — dead code: no live path imports the router; live path calls
   ai_conversation.py directly (R-07)
@@ -122,14 +123,14 @@ T2B Engine. Written for a review swarm that diffs *supposed* vs *actual* and fix
 | # | Item | Supposed | Actual / finding (2026-09-04 sweep + remediations) |
 |---|------|----------|------|
 | R-01 | `/api/subscription` | Current subscription state | 500s at runtime — calls `SubscriptionManager.get_subscription`, which doesn't exist. |
-| R-02 | Plans + doc packs | Single pack config | Docs (back-end inventory, `plans/`, profitability model) describe $149 packs / 5 credits; shipped/mock config = $5/3, $15/10, $50/40 (api.js MOCK_DATA `/api/config`). |
+| R-02 | Plans + doc packs | Single pack config | Docs (back-end inventory, `plans/`, profitability model) describe $149 packs / 5 credits; shipped/mock config = $5/3, $15/10, $30/25 (api.js MOCK_DATA `/api/config`). |
 | R-03 | Worker pipeline | Live path runs enrich + start_sequence | Worker live path never calls enrich / start_sequence — docs describe staged S0–S5 + enrichment as the shipped pipeline. |
 | R-04 | Audit/ledger actions | `lead_unlock` written | Worker emits `unlock_lead` (and other mismatch) — M11 audit action mismatch vs written contract. |
 | R-05 | Inbound handling | One live path | `handle_inbound_message` remains as legacy dead path alongside the queue pipeline. |
 | R-06 | Trial credits | Docs: 5 free unlock credits ("$150 theoretical value") | Shipped: 7-day trial, 3 credits, no card (api.js + free_tier). |
 | R-07 | LLM router | Featured tiered router | Dead code — live path skips router entirely (ai_conversation.py direct). Keep DeepSeek-only if resurrected (owner rule). |
 | R-08 | Frontend API mode | Real backend always | `api.js` mocks by default (`?mock=1`); real mode only with `?mock=0`; any fetch error falls back to mock → fake data silently. |
-| R-09 | Pricing story | One pricing model | Three coexist: per-lead price ($10/$30/$80), plan packs ($5/$15/$50 → 3/10/40 credits), LTV model ($20/$50/$150 subs). |
+| R-09 | Pricing story | One pricing model | Three coexist: per-lead price ($10/$30/$80), plan packs ($5/$15/$30 → 3/10/25 credits), LTV model ($20/$50/$150 subs). |
 | R-10 | Closing links | Calendly fetch | `get_calendly_booking_link` never fetches URLs — SSRF-safe; fine as-is. |
 | R-11 | CSRF/config secrets | Production-grade secrets | Previously hardcoded fallback, then per-boot random key; production still runs without SESSION_SECRET env visible (pid 521797) — verify `.env` presence. |
 | R-12 | Security sweep 09-04 | Security posture | Auth 5 / authz 2 fixed (f3d2173); injection/XSS safe; SSRF re-assessed safe; residual findings classified acceptable. |
@@ -242,7 +243,7 @@ T2B Engine. Written for a review swarm that diffs *supposed* vs *actual* and fix
 1. **Attack priority:** R-01 (`/api/subscription` 500), R-08 (mock-first masks real failures),
    R-02/R-09/D-04 (three pricing stories), D-01/D-02 (dead buttons + theater OTP), R-03 (worker
    path vs pipeline docs), R-04 (audit action naming).
-2. **Owner rules for T2B:** DeepSeek `deepseek-v4-flash-vision-exp` ONLY (never Claude/other
+2. **Owner rules for T2B:** DeepSeek `deepseek-chat` / `deepseek-v4.1-flash` ONLY (never Claude/other
    models unless explicitly authorized per task); all math via bash/python sandbox with run
    artifacts; prod `.env` (SESSION_SECRET/CSRF_SECRET/API keys) must exist in `roofing-lead-bot/`.
 3. **Remediation history:** security fixes (auth/authz) shipped f3d2173; shannon branch merged

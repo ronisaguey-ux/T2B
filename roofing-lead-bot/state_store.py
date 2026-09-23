@@ -611,6 +611,37 @@ def check_and_record_event(event_id: str, source: str, conn: sqlite3.Connection 
         raise
 
 
+def release_processed_event(event_id: str, source: str, conn: sqlite3.Connection = None) -> bool:
+    """Undo an idempotency record so the event can be retried.
+
+    REL-01: the Stripe webhook records the event as processed BEFORE the credit
+    write. If that write fails and we still return 200, the idempotency row
+    closes the only recovery path — Stripe believes the event was handled and
+    never retries, so the paid event is silently lost. Callers that fail their
+    side effect must release the row and return a non-2xx so the upstream
+    (Stripe) retries. Returns True if a row was removed.
+    """
+    if not event_id:
+        return False
+    if conn is None:
+        conn = _get_conn()
+    try:
+        cursor = conn.execute(
+            "DELETE FROM processed_events WHERE event_id = ? AND source = ?",
+            (event_id, source)
+        )
+        conn.commit()
+        return cursor.rowcount > 0
+    except Exception as e:
+        logger.error(f"Error releasing event {event_id}: {e}")
+        if conn:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+        raise
+
+
 def apply_payment_credit(contractor_id: str, credits: int = 1, lead_id: str = "", conn: sqlite3.Connection = None) -> dict:
     """Apply a confirmed payment: credit the contractor account and optionally unlock a lead.
 

@@ -124,16 +124,34 @@ async function api(path, options = {}) {
   const isMock = API_CONFIG.mock;
   
   if (!isMock) {
+    let response;
     try {
-      const response = await fetch(path, {
+      response = await fetch(path, {
         ...options,
         credentials: 'same-origin'
       });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      return await response.json();
     } catch (err) {
-      console.warn(`API: Fallback to mock for ${path}`, err);
+      // CONV-01: a GENUINE transport failure (network down, aborted, CORS) is the
+      // only case where mock fallback is acceptable. An HTTP error is NOT a
+      // transport failure — it is a real answer, handled below.
+      console.warn(`API: transport failure for ${path}`, err);
       showMockBanner({ type: 'fallback', path, error: err });
+      // fall through to the mock section (response stays undefined)
+    }
+    if (response) {
+      // CONV-01: a 4xx/5xx is a REAL answer — wrong password, expired session,
+      // validation error. Re-throw it so the caller shows the server's actual
+      // error instead of demo data pretending everything worked.
+      if (!response.ok) {
+        let detail = `HTTP ${response.status}`;
+        try {
+          const body = await response.json();
+          if (body && typeof body.error === 'string' && body.error) detail = body.error;
+          else if (body && typeof body.message === 'string' && body.message) detail = body.message;
+        } catch { /* non-JSON error body */ }
+        throw new Error(detail);
+      }
+      return await response.json();
     }
   } else {
     showMockBanner({ type: 'explicit', path });
@@ -219,7 +237,10 @@ async function api(path, options = {}) {
     '/api/experiments': { key: 'pricing-v2', variant: 'A', enrolled: true }
   };
 
-  return MOCK_DATA[path] || { ok: true };
+  // CONV-01: an unmapped path is NOT "ok". Returning {ok:true} for a path the
+  // backend does not know fabricates success — the caller must see an error.
+  if (!(path in MOCK_DATA)) throw new Error(`No mock data for ${path}`);
+  return MOCK_DATA[path];
 }
 
 api.applyExperiment = (key, el) => {

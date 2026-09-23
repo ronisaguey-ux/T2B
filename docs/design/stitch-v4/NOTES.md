@@ -3,7 +3,7 @@
 Round 3 got the direction right. Two of your pages are what the whole product must be:
 - **`t2b_engine_landing_v2_2`** — clean stack: no Tailwind CDN, no Material Symbols font, pure CSS, nav links to the final file names (`index.html` / `pricing.html` / `how-it-works.html` / `consumer.html` / `contact.html` / `privacy.html` / `sms-optin.html` / `auth/index.html`).
 - **`t2b_portal_dashboard_v2_2`** — clean stack, real funnel data, credits + unlock + trial states.
-- **`assets_api.js`** — the shared API layer with the CORRECT new pricing model in mock (`plans[]` starter $5/3, growth $15/10 popular, pro $50/40, `per_lead` 1.67/1.50/1.25, `trial {days:7, credits:3, card_required:false}`), plus `/api/billing` (trial variant), `/api/metrics` (funnel with count + %) and `/api/leads`.
+- **`assets_api.js`** — the shared API layer with the CORRECT new pricing model in mock (`plans[]` starter $5/3, growth $15/10 popular, pro $30/25, `per_lead` 1.67/1.50/1.20, `trial {days:7, credits:3, card_required:false}`), plus `/api/billing` (trial variant), `/api/metrics` (funnel with count + %) and `/api/leads`.
 
 Keep those three as the canon. Everything else below is what's still missing — one pass, then it's done.
 

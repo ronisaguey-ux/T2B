@@ -21,6 +21,18 @@ consent_bp = Blueprint("consent", __name__)
 CAPACITY = 10
 FILL_RATE = 10.0 / 3600.0
 
+# The TCPA consent language a caller is assumed to have displayed when the
+# request does not carry the exact copy it rendered. Single source of truth:
+# /api/leads/intake hashes the same default, so the consent_record hash means
+# the same thing whichever form captured it. 10DLC requires the disclosures
+# below (recurring/automated, frequency, rates, HELP/STOP, not-a-condition).
+DEFAULT_CONSENT_COPY = (
+    "I agree to receive recurring automated promotional and personalized "
+    "marketing text messages (e.g. estimate follow-ups) from T2B Engine. "
+    "Consent is not a condition of any purchase. Reply HELP for help and "
+    "STOP to cancel. Msg frequency varies. Msg & data rates may apply."
+)
+
 _limiters = {}
 _limiters_lock = threading.Lock()
 
@@ -77,7 +89,7 @@ def capture_consent():
     if copy_val is not None and not isinstance(copy_val, str):
         return jsonify({"error": "Copy must be a string"}), 400
 
-    raw_copy = copy_val or "I agree to receive recurring automated promotional and personalized marketing text messages (e.g. estimate follow-ups) from T2B Engine. Consent is not a condition of any purchase. Reply HELP for help and STOP to cancel. Msg frequency varies. Msg & data rates may apply."
+    raw_copy = copy_val or DEFAULT_CONSENT_COPY
     # M-05: Sanitize markup from stored copy
     sanitized_copy = html.escape(raw_copy[:1000])
     copy_hash = hashlib.sha256(sanitized_copy.strip().encode()).hexdigest()

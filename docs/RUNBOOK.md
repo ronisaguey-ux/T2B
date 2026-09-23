@@ -56,8 +56,6 @@ python3 main.py serve --host 0.0.0.0 --port 5000 --threads 24
 | `T2B_MODEL` | `deepseek-flash` | Model ID for text/vision turns. |
 | `T2B_GEMINI_MODEL` | `gemini-3.1-flash-lite` | Model ID for audio/video media turns. |
 | `T2B_ROUTER_KEYS` | JSON map (optional) | Router configuration for multi-provider failover. |
-| `T2B_DAILY_LLM_BUDGET`| `25.00` | Daily spend ceiling in USD before circuit throttling. |
-| `COST_MODEL` | `{"input": 0.00014, ...}` | Token pricing override mapping. |
 
 ### Channels & Compliance (TCPA & SMS)
 | Variable | Default / Example | Description |
@@ -70,16 +68,15 @@ python3 main.py serve --host 0.0.0.0 --port 5000 --threads 24
 | `TELEGRAM_BOT_TOKEN` | `...` | Telegram Bot API token. |
 | `TELEGRAM_WEBHOOK_SECRET`| `...` | Secret token verified on incoming Telegram webhooks. |
 | `ALLOW_MOCK_WEBHOOKS` | `0` | Set `1` only during test suites to allow test webhook posts without signature. |
-| `T2B_ESCALATION_RATE_LIMIT`| `10` | Max escalation transfers allowed per 60 minutes. |
 
 ### Billing (Stripe)
 | Variable | Default / Example | Description |
 |---|---|---|
 | `STRIPE_SECRET_KEY` | `sk_live_...` | Stripe secret API key. |
 | `STRIPE_WEBHOOK_SECRET`| `whsec_...` | Stripe webhook signing secret. |
-| `STRIPE_STARTER_PRICE_ID`| `price_...` | Price ID for Starter ($5 / 3 credits). |
-| `STRIPE_GROWTH_PRICE_ID` | `price_...` | Price ID for Growth ($15 / 10 credits). |
-| `STRIPE_PRO_PRICE_ID` | `price_...` | Price ID for Pro ($50 / 40 credits). |
+
+Plan pricing is defined in code (`pricing.PRICING_TIERS`), not Stripe price IDs:
+Starter $5 / 3 credits, Growth $15 / 10 credits, Pro $30 / 25 credits.
 
 ---
 
