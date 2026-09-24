@@ -77,7 +77,9 @@ T2B Engine is a high-margin autonomous qualification and sales engagement engine
 │   ├── ai_filter.py           # Lead qualification filter and its report dict
 │   ├── closing.py             # Booking-link generation & idempotency keys
 │   ├── channels.py            # Re-export layer over src/channels adapters
-│   ├── api/                   # Modular REST Blueprints (/auth, /leads, /plans, /usage)
+│   ├── api/                   # Modular REST Blueprints:
+│   │                          #   /auth /leads /usage /plans  (documented below)
+│   │                          #   /subscription /settings /billing /contact /consent
 │   ├── security/              # Argon2id, signed sessions, OTP, CSRF middleware
 │   ├── src/
 │   │   ├── channels/          # Channel adapters (SMS + Telegram)
