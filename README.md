@@ -80,6 +80,9 @@ T2B Engine is a high-margin autonomous qualification and sales engagement engine
 │   ├── api/                   # Modular REST Blueprints:
 │   │                          #   /auth /leads /usage /plans  (documented below)
 │   │                          #   /subscription /settings /billing /contact /consent
+│   │                          #   GET /billing/config also accepts ?variant= (default
+│   │                          #   'A'); it is echoed back for A/B plumbing but does
+│   │                          #   not currently change the response.
 │   ├── security/              # Argon2id, signed sessions, OTP, CSRF middleware
 │   ├── src/
 │   │   ├── channels/          # Channel adapters (SMS + Telegram)
