@@ -50,6 +50,7 @@ import httpx
 from pydantic import BaseModel
 
 from ai_filter import _sanitize_for_llm, _lead_signature, _filter_cache, _filter_cache_lock
+from free_tier import TenantBudgetManager
 
 logger = logging.getLogger("judge")
 
@@ -316,6 +317,25 @@ async def judge_leads(
         return None
     if not leads:
         return {"kept": [], "rejected": [], "review": [], "failed": []}
+
+    # Budget gate. Jev is a paid LLM surface, and while it is disabled by default
+    # nothing else in this module bounds its spend: the call is a batch, so one
+    # invocation can be arbitrarily expensive. Charged up front against the
+    # platform ceiling and refused before any HTTP call, so a runaway or a
+    # provider that starts billing unexpectedly hits this wall instead of the
+    # owner's card. A refusal returns None — the module's own "caller must fall
+    # back" signal — never an empty result, which would read as "everything was
+    # rejected".
+    estimated_tokens = 1000 * len(leads)
+    ok_budget, retry_after = TenantBudgetManager.check_and_consume_platform_budget(
+        estimated_tokens=estimated_tokens
+    )
+    if not ok_budget:
+        logger.warning(
+            "Jev judge refused: platform LLM budget exhausted (%d leads, ~%d tokens, retry in %ss)",
+            len(leads), estimated_tokens, retry_after,
+        )
+        return None
 
     sem = asyncio.Semaphore(max_concurrency)
     kept: List[Dict] = []

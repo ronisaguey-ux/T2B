@@ -75,8 +75,9 @@ def capture_consent():
         if not phonenumbers.is_valid_number(parsed):
             return jsonify({"error": "Invalid phone number format", "missing_element": "phone_format"}), 400
         e164_phone = phonenumbers.format_number(parsed, PhoneNumberFormat.E164)
-    except Exception as e:
-        return jsonify({"error": "Invalid phone number format", "details": str(e)}), 400
+    except Exception:
+        # Never leak a raw exception string to the browser (same contract as the intake route).
+        return jsonify({"error": "Invalid phone number format", "missing_element": "phone_format"}), 400
 
     # H-03 guard: Do not allow re-consenting a number that has opted out
     if is_opted_out(e164_phone):

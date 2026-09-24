@@ -73,3 +73,18 @@ def test_no_shipped_ui_sends_consent_without_checkbox():
         "shipped UI posts to /api/consent without a checkbox field (consent would be "
         f"discarded): {offenders}"
     )
+
+
+def test_invalid_phone_400_leaks_no_raw_exception(client):
+    """LENS-2 fix: the parse-failure branch must not return `details: str(e)`.
+
+    A raw exception string from `phonenumbers` used to reach the browser here,
+    the only backend payload of that shape in the app. The sibling intake route
+    wraps the same parse cleanly, so this asserts parity.
+    """
+    for junk in ("not-a-phone", "123", "+0"):
+        res = client.post('/api/consent', json={"phone": junk, "checkbox": True})
+        assert res.status_code == 400, (junk, res.status_code, res.get_json())
+        body = res.get_json()
+        assert "details" not in body, (junk, body)
+        assert body.get("missing_element") == "phone_format", (junk, body)

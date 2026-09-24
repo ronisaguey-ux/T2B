@@ -6,6 +6,7 @@ from typing import Optional, Dict, Any, List
 from state_store import _get_conn
 from src.channels.sms import is_quiet_hours
 from src.channels import get_channel
+from free_tier import TenantBudgetManager
 
 logger = logging.getLogger("core.sequences")
 
@@ -151,7 +152,7 @@ def execute_sequence_step(run_id: str, step_name: str, channel: str = "sms") -> 
     """
     conn = _get_conn()
     row = conn.execute(
-        """SELECT r.lead_id, r.status, l.optout_at, l.phone_e164, l.lead_data, l.last_contact_at, r.started_at
+        """SELECT r.lead_id, r.status, l.optout_at, l.phone_e164, l.lead_data, l.last_contact_at, r.started_at, l.tenant_id
            FROM sequence_run r
            JOIN lead l ON r.lead_id = l.lead_id
            WHERE r.run_id = ?""",
@@ -161,7 +162,7 @@ def execute_sequence_step(run_id: str, step_name: str, channel: str = "sms") -> 
     if not row:
         return False
 
-    lead_id, status, optout_at, phone, lead_data_str, last_contact, started_at = row
+    lead_id, status, optout_at, phone, lead_data_str, last_contact, started_at, lead_tenant = row
 
     if status != "active" or optout_at:
         return False
@@ -204,6 +205,39 @@ def execute_sequence_step(run_id: str, step_name: str, channel: str = "sms") -> 
             )
     except sqlite3.IntegrityError:
         logger.info(f"Sequence step {step_name} already executed for run {run_id} — skipping double send")
+        return False
+
+    # Outbound-spend gate. The scheduler sends sequence SMS on a background
+    # loop with no HTTP request in front of it, so the per-request limiter and
+    # the webhook's TenantBudgetManager checks never run for this path. Without
+    # this, a sequence is an unbounded Twilio bill. Same three-layer shape as
+    # the inbound webhook: per-tenant LLM, per-tenant channel, platform ceiling.
+    tenant_key = lead_tenant or f"anon:{phone}"
+    ok_tok, _retry_tok = TenantBudgetManager.check_and_consume_llm_tokens(
+        tenant_key, estimated_tokens=1000
+    )
+    ok_ch, _retry_ch = TenantBudgetManager.check_and_consume_channel_budget(
+        tenant_key, channel
+    )
+    ok_plat = True
+    if ok_tok and ok_ch:
+        ok_plat, _retry_plat = TenantBudgetManager.check_and_consume_platform_budget(
+            estimated_tokens=1000
+        )
+    if not (ok_tok and ok_ch and ok_plat):
+        logger.warning(
+            "Sequence step %s refused for %s: tenant_llm=%s tenant_channel=%s platform=%s",
+            step_name, tenant_key, ok_tok, ok_ch, ok_plat,
+        )
+        # Undo the crash-safe marker: the row above already claims status='sent',
+        # and UNIQUE(run_id, step) would otherwise block this step for the rest
+        # of the run even though nothing left the building. A budget refusal
+        # must be retryable, not a permanent hole in the sequence.
+        try:
+            with conn:
+                conn.execute("DELETE FROM sequence_event WHERE event_id = ?", (event_id,))
+        except sqlite3.Error:
+            logger.warning("Could not roll back sequence_event %s after budget refusal", event_id)
         return False
 
     # Dispatch outbound message via channel adapter

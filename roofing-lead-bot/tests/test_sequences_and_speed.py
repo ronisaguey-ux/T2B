@@ -236,3 +236,70 @@ def test_api_steps_funnel_endpoint(monkeypatch):
         assert "S0" in data["steps"]
         assert "funnel" in data
         assert len(data["funnel"]) == 7
+
+
+
+def test_sequence_send_is_budget_gated(monkeypatch):
+    """LENS-1 fix: the sequence scheduler is an outbound-spend path with no HTTP
+    request in front of it, so the per-request limiter and the webhook budget
+    checks never run. Without a gate here, a sequence is an unbounded Twilio bill.
+
+    Asserts: (a) over MAX_DAILY_SMS the send is refused and nothing is dispatched;
+    (b) the refusal leaves no permanent hole — the step is retryable after the
+    budget frees up (the crash-safe marker is rolled back).
+    """
+    from free_tier import TenantBudgetManager
+    from state_store import _get_conn, get_user_state, save_user_state
+    from datetime import datetime
+
+    tenant = "tenant_seq_budget"
+    lead_id = "lead_seq_budget_1"
+    phone = "+19545559977"
+
+    conn = _get_conn()
+    with conn:
+        conn.execute("DELETE FROM sequence_event")
+        conn.execute("DELETE FROM sequence_run")
+        conn.execute(
+            "INSERT OR REPLACE INTO lead (lead_id, tenant_id, vertical, lead_data, status, consent_at, phone_e164) "
+            "VALUES (?, ?, 'roofing', ?, 'new', datetime('now'), ?)",
+            (lead_id, tenant, '{"phone": "%s"}' % phone, phone),
+        )
+
+    run_id = start_sequence(lead_id)
+    assert run_id is not None
+
+    sent = []
+
+    class FakeAdapter:
+        def send_text(self, to, body):
+            sent.append((to, body))
+            return {"sid": "SM_test_budget"}
+
+    import src.core.sequences as seq_mod
+    monkeypatch.setattr(seq_mod, "get_channel", lambda ch: FakeAdapter())
+    # Quiet hours are a different gate. Without this stub the second half of the test
+    # only passes during the local send window, so it fails all evening for a reason
+    # that has nothing to do with the budget.
+    monkeypatch.setattr(seq_mod, "is_quiet_hours", lambda phone: False)
+
+    # Exhaust the tenant's SMS budget for today.
+    today = datetime.now().strftime("%Y-%m-%d")
+    save_user_state("budget:" + tenant, {today: {"sms_sends": TenantBudgetManager.MAX_DAILY_SMS}})
+
+    before = len(sent)
+    ok = execute_sequence_step(run_id, "S0")
+    assert ok is False, "a send over MAX_DAILY_SMS must be refused"
+    assert len(sent) == before, "nothing may be dispatched when the budget refuses"
+
+    # The refusal must NOT have left a status='sent' marker that blocks retry.
+    row = conn.execute(
+        "SELECT COUNT(*) FROM sequence_event WHERE run_id = ?", (run_id,)
+    ).fetchone()
+    assert row[0] == 0, "a refused step must roll back its crash-safe marker so it can retry"
+
+    # Free the budget: the SAME step must now go through.
+    save_user_state("budget:" + tenant, {today: {"sms_sends": 0}})
+    ok2 = execute_sequence_step(run_id, "S0")
+    assert ok2 is True, "with budget available the step must dispatch"
+    assert len(sent) == before + 1
