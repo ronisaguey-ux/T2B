@@ -72,6 +72,11 @@ T2B Engine is a high-margin autonomous qualification and sales engagement engine
 │   ├── pricing.py             # Subscription tiers, lead quality & dispute refund logic
 │   ├── rate_limiter.py        # Token-bucket rate limiter per tenant/channel
 │   ├── free_tier.py           # Tenant budget manager (daily token & SMS limits)
+│   ├── delivery.py            # Lead export: CSV, XLSX and Markdown (export_leads)
+│   ├── ai_conversation.py     # SMS/chat conversation handling & thread state
+│   ├── ai_filter.py           # Lead qualification filter and its report dict
+│   ├── closing.py             # Booking-link generation & idempotency keys
+│   ├── channels.py            # Re-export layer over src/channels adapters
 │   ├── api/                   # Modular REST Blueprints (/auth, /leads, /plans, /usage)
 │   ├── security/              # Argon2id, signed sessions, OTP, CSRF middleware
 │   ├── src/
