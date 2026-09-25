@@ -180,17 +180,20 @@ def export_leads_file():
     fmt = (request.args.get("format") or "csv").lower()
 
     conn = _get_conn()
+    # Filter in SQL, not in Python: the previous version selected EVERY lead for the tenant and
+    # discarded the locked ones in a loop, so the cost of the download grew with the full lead
+    # table rather than with the rows actually exported. `is_unlocked` is exactly what this
+    # endpoint exports, so it belongs in the WHERE clause.
     rows = conn.execute(
         """SELECT lead_data, is_unlocked
            FROM lead WHERE (tenant_id = ? OR contractor_id = ?)
+             AND is_unlocked = 1
            ORDER BY created_at DESC""",
         (contractor_id, contractor_id),
     ).fetchall()
 
     leads = []
     for raw_data, unlocked in rows:
-        if not bool(unlocked):
-            continue
         try:
             data = json.loads(raw_data) if isinstance(raw_data, str) else (raw_data or {})
         except Exception:

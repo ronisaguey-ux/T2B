@@ -75,6 +75,9 @@ T2B Engine is a high-margin autonomous qualification and sales engagement engine
 │   ├── delivery.py            # Lead export: CSV, XLSX and Markdown (export_leads)
 │   ├── ai_conversation.py     # SMS/chat conversation handling & thread state
 │   ├── ai_filter.py           # Lead qualification filter and its report dict
+│   ├── judge.py               # Typed lead judgement (keep/reject/review) over a
+│   │                          #   local typed-decision model; FAILS OPEN to the LLM
+│   │                          #   path on any error. Flag: T2B_JUDGE_ENABLED (off).
 │   ├── closing.py             # Booking-link generation & idempotency keys
 │   ├── channels.py            # Re-export layer over src/channels adapters
 │   ├── api/                   # Modular REST Blueprints:
@@ -98,6 +101,10 @@ T2B Engine is a high-margin autonomous qualification and sales engagement engine
 │   ├── app/index.html         # Contractor Dashboard (pipeline, paywall modal, meters)
 │   ├── auth/index.html        # Authentication portal (login, register, SMS OTP)
 │   └── assets/                # CSS custom properties, API client (?mock=1 support), SVG logo
+│   │   ├── js/consumer.js     # Public consumer intake wizard: issue selection, progress,
+│   │   │                      #   consent capture; posts to /api/leads/intake and picks the
+│   │   │                      #   panel from the HTTP status (201 success / 409 duplicate).
+│   │   └── js/                # remaining page scripts, one per entry page
 ├── docs/                      # Architectural & Financial Documentation
 │   ├── RUNBOOK.md             # Operating procedures
 │   ├── PROFITABILITY_MODEL.md # Unit economics, CAC/LTV, margins per tier
