@@ -26,7 +26,16 @@ def _get_twilio_client(account_sid: str, auth_token: str) -> Any:
             client = _twilio_clients.get(key)
             if client is None:
                 from twilio.rest import Client
-                client = Client(account_sid, auth_token)
+                from twilio.http.http_client import TwilioHttpClient
+                # A provider that accepts the connection and then stalls would block this
+                # thread indefinitely; Twilio's client has NO default request timeout. 10s
+                # connect/read is generous for an SMS API and keeps a provider outage from
+                # becoming a request-thread outage. max_retries=0 because delivery is retried
+                # by the caller's own queue, and a silent client-level retry would double-send.
+                client = Client(
+                    account_sid, auth_token,
+                    http_client=TwilioHttpClient(timeout=10, max_retries=0),
+                )
                 _twilio_clients[key] = client
     return client
 
