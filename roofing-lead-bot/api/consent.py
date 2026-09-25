@@ -36,10 +36,25 @@ DEFAULT_CONSENT_COPY = (
 _limiters = {}
 _limiters_lock = threading.Lock()
 
+# A public form creates one bucket per client IP and NOTHING ever removed a key, so the map
+# grew with the number of distinct visitors for the life of the process. The per-IP bucket
+# itself is tiny, but on a public endpoint that is still unbounded memory an anonymous
+# caller controls. Same class as the auth limiter in helpotron; fixed the same way.
+_LIMITER_MAX_KEYS = 5_000
+
 
 def _get_limiter(ip: str) -> TokenBucketRateLimiter:
     with _limiters_lock:
         if ip not in _limiters:
+            # Bound the map: a bucket that has refilled to capacity is indistinguishable
+            # from one that was never used, so it is safe to drop. A bucket that is still
+            # draining its window is kept, so an active client never loses its limit.
+            if len(_limiters) >= _LIMITER_MAX_KEYS:
+                for k in [k for k, v in _limiters.items()
+                          if getattr(v, "tokens", 0) >= CAPACITY]:
+                    del _limiters[k]
+                    if len(_limiters) < _LIMITER_MAX_KEYS:
+                        break
             _limiters[ip] = TokenBucketRateLimiter(capacity=CAPACITY, fill_rate=FILL_RATE)
         return _limiters[ip]
 
