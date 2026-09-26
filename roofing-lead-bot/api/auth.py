@@ -137,6 +137,10 @@ def login():
         return jsonify({"error": "Email and password are required"}), 400
 
     ip = request.remote_addr or "127.0.0.1"
+    allowed_ip, retry_ip = check_sliding_rate_limit(f"login_ip:{ip}", 30, 300)
+    if not allowed_ip:
+        return jsonify({"error": "Too many failed login attempts", "retry_after": retry_ip}), 429, {"Retry-After": str(retry_ip)}
+
     allowed, retry = check_sliding_rate_limit(f"login:{ip}:{email}", 5, 300)
     if not allowed:
         return jsonify({"error": "Too many failed login attempts", "retry_after": retry}), 429, {"Retry-After": str(retry)}

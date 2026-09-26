@@ -74,6 +74,17 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def validate_production_keys(self) -> "Settings":
         """Strict fail-fast validation: raise RuntimeError if production keys are missing or insecure."""
+        base_dir = os.path.dirname(os.path.abspath(__file__))
+        local_env = os.path.join(base_dir, ".env")
+        parent_env = os.path.join(os.path.dirname(base_dir), ".env")
+        if (os.path.exists(local_env) and os.path.exists(parent_env)) or (
+            os.path.exists(".env") and os.path.exists("../.env") and os.path.abspath(".env") != os.path.abspath("../.env")
+        ):
+            logger.warning(
+                "Both local .env and parent ../.env exist. "
+                "Local roofing-lead-bot/.env won and takes precedence over ../.env."
+            )
+
         if self.environment.lower() == "production":
             missing = []
             for attr, env_name in REQUIRED_PROD_KEYS:

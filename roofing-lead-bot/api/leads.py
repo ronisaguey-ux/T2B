@@ -336,15 +336,31 @@ def lead_action(lead_id: str):
     conn = _get_conn()
     with conn:
         if action == "delete":
-            conn.execute("DELETE FROM lead WHERE lead_id = ? AND (tenant_id = ? OR contractor_id = ?)", (lead_id, contractor_id, contractor_id))
+            cur = conn.execute("DELETE FROM lead WHERE lead_id = ? AND (tenant_id = ? OR contractor_id = ?)", (lead_id, contractor_id, contractor_id))
+            if cur.rowcount == 0:
+                return jsonify({"error": "Lead not found"}), 404
             return jsonify({"success": True, "action": "deleted", "lead_id": lead_id}), 200
         elif action == "hot":
-            conn.execute("UPDATE lead SET status = 'hot' WHERE lead_id = ? AND (tenant_id = ? OR contractor_id = ?)", (lead_id, contractor_id, contractor_id))
+            cur = conn.execute("UPDATE lead SET status = 'hot' WHERE lead_id = ? AND (tenant_id = ? OR contractor_id = ?)", (lead_id, contractor_id, contractor_id))
+            if cur.rowcount == 0:
+                return jsonify({"error": "Lead not found"}), 404
             return jsonify({"success": True, "action": "marked_hot", "lead_id": lead_id}), 200
         elif action == "export":
-            return jsonify({"success": True, "action": "exported", "lead_id": lead_id}), 200
+            row = conn.execute(
+                "SELECT lead_data FROM lead WHERE lead_id = ? AND (tenant_id = ? OR contractor_id = ?)",
+                (lead_id, contractor_id, contractor_id),
+            ).fetchone()
+            if not row:
+                return jsonify({"error": "Lead not found"}), 404
+            try:
+                data = json.loads(row[0]) if isinstance(row[0], str) else (row[0] or {})
+            except Exception:
+                data = {}
+            return jsonify({"success": True, "action": "exported", "lead_id": lead_id, "export": _lead_data_to_export(data)}), 200
         else:
-            conn.execute("UPDATE lead SET status = 'archived' WHERE lead_id = ? AND (tenant_id = ? OR contractor_id = ?)", (lead_id, contractor_id, contractor_id))
+            cur = conn.execute("UPDATE lead SET status = 'archived' WHERE lead_id = ? AND (tenant_id = ? OR contractor_id = ?)", (lead_id, contractor_id, contractor_id))
+            if cur.rowcount == 0:
+                return jsonify({"error": "Lead not found"}), 404
             return jsonify({"success": True, "action": "archived", "lead_id": lead_id}), 200
 
 
