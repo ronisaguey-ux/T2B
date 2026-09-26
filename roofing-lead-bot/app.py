@@ -339,9 +339,14 @@ def webhook_telegram():
     if not chat_id:
         return jsonify({"status": "ignored"}), 200
 
-    # Idempotency check
+    # Idempotency check.
+    #
+    # The key MUST be scoped by chat. A bare Telegram `message_id` is a per-chat sequential
+    # integer, so two different conversations both sending their 5th message produced the SAME
+    # key — and the second was silently dropped as a duplicate of the first. Measured:
+    # chat -100111 and chat -100222 with message_id 5 both derived the key "5".
     text_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
-    msg_id = str(extra.get("message_id") or f"tg_{chat_id}_{text_hash}")
+    msg_id = f"tg_{chat_id}_{extra.get('message_id') or text_hash}"
     if not check_and_record_event(msg_id, "telegram"):
         logger.info(f"Duplicate Telegram update {msg_id} ignored.")
         return jsonify({"status": "duplicate"}), 200
