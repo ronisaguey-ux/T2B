@@ -540,8 +540,41 @@ def webhook_stripe():
                 )
 
         lead_id = meta.get("lead_id", "")
-        if contractor_id:
-            result = apply_payment_credit(contractor_id=contractor_id, credits=max(credits, 1), lead_id=lead_id)
+
+        # ── A renewal is owned by simulate_renewal, which implements the documented
+        #    NO-ROLLOVER policy by SETTING the balance to the plan's credits.
+        #    This block used to run AFTER apply_payment_credit, so on every renewal
+        #    the credits were ADDED and then immediately overwritten: the balance
+        #    moved once, but audit_log recorded TWO grants (payment_received with
+        #    +credits, then subscription_renewed with +plan.credits), over-reporting
+        #    what the customer was actually given. Run the renewal first and let it
+        #    own the credit movement. Fall back to a direct credit when there is no
+        #    active subscription for it to renew — the customer paid either way, so
+        #    a failed renewal must never leave them uncredited.
+        renewal_owns_credit = False
+        if event_type == "invoice.payment_succeeded" and plan_id and contractor_id:
+            from subscriptions import SubscriptionManager
+            _renewal = SubscriptionManager.simulate_renewal(contractor_id)
+            renewal_owns_credit = not _renewal.get("error")
+            if renewal_owns_credit:
+                logger.info(
+                    f"Renewal applied: contractor={contractor_id} tier={_renewal.get('tier')} "
+                    f"{_renewal.get('credits')} credits (no rollover, balance reset by renewal)"
+                )
+            else:
+                logger.warning(
+                    f"Renewal event {event_id} for {contractor_id} but simulate_renewal said "
+                    f"{_renewal.get('error')!r} — falling back to a direct payment credit"
+                )
+
+        # Credits are applied directly only when the renewal did not already set the
+        # balance. A named lead is still unlocked either way.
+        if contractor_id and (not renewal_owns_credit or lead_id):
+            result = apply_payment_credit(
+                contractor_id=contractor_id,
+                credits=0 if renewal_owns_credit else max(credits, 1),
+                lead_id=lead_id,
+            )
             if result.get("error"):
                 # REL-01: the event was recorded as processed at the top of this
                 # handler, BEFORE the credit write. If the write failed and we
@@ -559,24 +592,23 @@ def webhook_stripe():
                     "event_id": event_id,
                     "error": "payment credit failed; event released for retry",
                 }), 500
+            granted = 0 if renewal_owns_credit else max(credits, 1)
             logger.info(
-                f"Payment credited: contractor={contractor_id} +{credits} credits "
+                f"Payment credited: contractor={contractor_id} +{granted} credits "
                 f"(balance={result.get('balance')}), lead_unlocked={result.get('unlocked')}"
             )
 
-            # Record payment_received into audit_log
+            # Record payment_received into audit_log. delta_credits is 0 when the
+            # renewal already moved the balance — the renewal writes its own
+            # 'subscription_renewed' row, and recording the same credits here too is
+            # what made the ledger over-report what the customer received.
             conn = state_store._get_conn()
             conn.execute(
                 "INSERT INTO audit_log (log_id, tenant_id, action, amount_cents, delta_credits, notes, created_at) "
                 "VALUES (?, ?, 'payment_received', ?, ?, ?, datetime('now'))",
-                (str(uuid.uuid4()), contractor_id, amount_total, credits, f"Stripe event {event_id}")
+                (str(uuid.uuid4()), contractor_id, amount_total, granted, f"Stripe event {event_id}")
             )
             conn.commit()
-
-            # Handle subscription auto-renewal / upgrade path if invoice.payment_succeeded
-            if event_type == "invoice.payment_succeeded" and plan_id:
-                from subscriptions import SubscriptionManager
-                SubscriptionManager.simulate_renewal(contractor_id)
         else:
             logger.info(f"Payment confirmed for customer {data_obj.get('customer', '')} — no contractor binding in metadata")
 
