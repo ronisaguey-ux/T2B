@@ -40,7 +40,14 @@ async def process_incoming_message(
         history = []
 
     history.append({"role": "user", "content": message_text})
-    history = history[-12:]  # keep last 12 turns (6 exchanges)
+    # ★ COMPACT AT 30% OF THE MODEL'S OWN WINDOW (owner 2026-09-28), not at a flat 12 turns.
+    # A fixed count is unrelated to what the model holds: twelve one-line texts is a few hundred
+    # tokens, twelve pasted transcripts is tens of thousands — so the same number is wastefully
+    # small on the fallback model and overflowing on nothing at all. The window is resolved from
+    # the router's own model table so the two cannot drift.
+    from context_budget import compact_history as _compact
+    from src.llm.router import TIER_MODELS as _TIER_MODELS
+    history = _compact(history, model=_TIER_MODELS.get("conversational"))
 
     # --- 2. Generate response via tiered LLM router ---
     lower_text = message_text.lower()
