@@ -64,8 +64,16 @@ def noul_reply(prob, model="jev-1.13.0"):
 
 @pytest.fixture
 def enabled(monkeypatch):
-    """A configured judge using the native backend."""
+    """A configured judge using the native backend.
+
+    ★ CLEARS THE LAYA OP-IN. `t2b/.env` sets T2B_JUDGE_USE_LAYA=1 + T2B_JUDGE_LAYA_URL, and
+    Laya is checked FIRST by design — so a test asserting the native backend without clearing
+    them is asserting against whatever the developer's .env happens to say today. It passed
+    before the Laya backend existed and would fail for every future contributor.
+    """
     monkeypatch.setenv("T2B_JUDGE_ENABLED", "1")
+    monkeypatch.delenv("T2B_JUDGE_USE_LAYA", raising=False)
+    monkeypatch.delenv("T2B_JUDGE_LAYA_URL", raising=False)
     monkeypatch.setenv("TYPESAFE_API_KEY", "ts_test_key")
     monkeypatch.delenv("T2B_JUDGE_KEEP_ABOVE", raising=False)
     monkeypatch.delenv("T2B_JUDGE_REJECT_BELOW", raising=False)
@@ -86,8 +94,52 @@ def test_disabled_by_default_and_returns_none(monkeypatch):
     assert asyncio.run(judge.judge_leads([{"company": "Acme"}])) is None
 
 
+def test_laya_backend_needs_no_paid_key(monkeypatch):
+    """★ The whole reason the judge path was dead: it is gated on a paid key.
+
+    With neither TYPESAFE_API_KEY nor OPENROUTER_API_KEY the original code produced
+    backend="" and `available` False, so every lead fell through to the LLM filter. Laya
+    speaks the same wire protocol, runs locally and costs nothing, so it must resolve as a
+    usable backend with NO credential present.
+    """
+    monkeypatch.setenv("T2B_JUDGE_ENABLED", "1")
+    monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    monkeypatch.setenv("T2B_JUDGE_USE_LAYA", "1")
+    cfg = load_config()
+    assert cfg.backend == "laya"
+    assert cfg.available is True, "a local backend must not require a key to be usable"
+    assert cfg.base_url.startswith("http://127.0.0.1")
+
+
+def test_laya_url_env_alone_enables_it(monkeypatch):
+    """Pointing at a Laya URL is itself the opt-in, without also needing the boolean."""
+    monkeypatch.setenv("T2B_JUDGE_ENABLED", "1")
+    monkeypatch.delenv("T2B_JUDGE_USE_LAYA", raising=False)
+    monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    monkeypatch.setenv("T2B_JUDGE_LAYA_URL", "http://127.0.0.1:8000")
+    cfg = load_config()
+    assert cfg.backend == "laya" and cfg.base_url == "http://127.0.0.1:8000"
+
+
+def test_paid_backend_still_wins_when_laya_is_not_configured(monkeypatch):
+    """★ THE OTHER DIRECTION. Adding a local default must not hijack an existing paid setup.
+
+    A guard here that is only ever tested by turning it ON passes even if it is stuck on.
+    """
+    monkeypatch.setenv("T2B_JUDGE_ENABLED", "1")
+    monkeypatch.delenv("T2B_JUDGE_USE_LAYA", raising=False)
+    monkeypatch.delenv("T2B_JUDGE_LAYA_URL", raising=False)
+    monkeypatch.setenv("TYPESAFE_API_KEY", "ts_key")
+    cfg = load_config()
+    assert cfg.backend == "typesafe", "an unconfigured Laya must not shadow a paid backend"
+
+
 def test_native_backend_preferred_when_both_keys_present(monkeypatch):
     monkeypatch.setenv("T2B_JUDGE_ENABLED", "1")
+    monkeypatch.delenv("T2B_JUDGE_USE_LAYA", raising=False)
+    monkeypatch.delenv("T2B_JUDGE_LAYA_URL", raising=False)
     monkeypatch.setenv("TYPESAFE_API_KEY", "ts_key")
     monkeypatch.setenv("OPENROUTER_API_KEY", "or_key")
     cfg = load_config()
@@ -98,6 +150,8 @@ def test_native_backend_preferred_when_both_keys_present(monkeypatch):
 
 def test_openrouter_mirror_used_when_only_that_key_exists(monkeypatch):
     monkeypatch.setenv("T2B_JUDGE_ENABLED", "1")
+    monkeypatch.delenv("T2B_JUDGE_USE_LAYA", raising=False)
+    monkeypatch.delenv("T2B_JUDGE_LAYA_URL", raising=False)
     monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
     monkeypatch.setenv("OPENROUTER_API_KEY", "or_key")
     cfg = load_config()

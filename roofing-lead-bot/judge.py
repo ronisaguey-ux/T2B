@@ -137,7 +137,20 @@ def load_config() -> JudgeConfig:
     or_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
     model_override = os.environ.get("T2B_JUDGE_MODEL", "").strip()
 
-    if ts_key:
+    # ★ LAYA FIRST. It is the same wire protocol as Jev, runs locally, and needs NO KEY —
+    # which is the whole reason this path was dead: it is gated on TYPESAFE_API_KEY, and
+    # with no paid key `available` is False and every lead falls through to the LLM filter.
+    # Laya serves the identical `POST /v1/systemone` contract, so the only difference is
+    # where to point it. Checked before the paid backends because a local, free, private
+    # call beats a billed one when both answer the same shape.
+    laya_url = os.environ.get("T2B_JUDGE_LAYA_URL", "http://127.0.0.1:8000").strip()
+    if _env_bool("T2B_JUDGE_USE_LAYA") or os.environ.get("T2B_JUDGE_LAYA_URL", "").strip():
+        # A local service needs no credential, but `available` requires one — so the key is
+        # a placeholder marker, not a secret. Kept non-empty ON PURPOSE: making `available`
+        # loosen for the no-key case would also let a typo'd paid config through.
+        backend, base, key = "laya", laya_url.rstrip("/"), "local"
+        model = model_override or "laya"
+    elif ts_key:
         backend, base, key = "typesafe", NATIVE_BASE, ts_key
         model = model_override or "jev-latest"
     elif or_key:
