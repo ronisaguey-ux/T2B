@@ -161,10 +161,18 @@ def source_leads_from_overture(
 
     con = duckdb.connect()
     try:
-        con.execute("INSTALL httpfs; LOAD httpfs;")
-        con.execute("INSTALL spatial; LOAD spatial;")
-        rows = con.execute(_build_query(terms, bbox, limit)).fetchall()
-        columns = [d[0] for d in con.description]
+        # ★ ADMISSION CONTROL. This is the heaviest thing t2b does — a streaming Parquet scan
+        # over S3 holding roughly a gigabyte of RSS — and it is pure discovery, so nothing
+        # breaks if it waits. It therefore sits at the BOTTOM of the priority registry (150)
+        # and is admitted only when the machine has room and no conversation is waiting.
+        # Without this it competed with inbound texts for RAM on a box whose whole purpose is
+        # answering those texts.
+        from resource_guard import budgeted as _budgeted
+        with _budgeted("overture_query"):
+            con.execute("INSTALL httpfs; LOAD httpfs;")
+            con.execute("INSTALL spatial; LOAD spatial;")
+            rows = con.execute(_build_query(terms, bbox, limit)).fetchall()
+            columns = [d[0] for d in con.description]
     except Exception as exc:
         raise RuntimeError(f"Overture query failed: {exc}") from exc
     finally:

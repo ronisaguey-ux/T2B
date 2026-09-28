@@ -114,7 +114,15 @@ def process_one_turn(row: tuple) -> bool:
         import json
 
         user_data = get_user_state(user_number, channel=channel)
-        pipeline_res = run_inbound(incoming_msg, lead_state=user_data)
+        # ★ MACHINE ADMISSION CONTROL (owner 2026-09-28). The worker is where the real cost
+        # lands — an LLM turn plus its judge — so this is the layer that must respect the
+        # 80%/85% budget. "inbound_message" is the HIGHEST priority in the registry: someone
+        # texted the business and is watching for the reply, so it is admitted ahead of every
+        # batch job. The DB queue above decides ORDER of arrival; this decides whether the
+        # machine can take the work at all.
+        from resource_guard import budgeted as _budgeted
+        with _budgeted("inbound_message"):
+            pipeline_res = run_inbound(incoming_msg, lead_state=user_data)
         reply_text = pipeline_res.reply or FALLBACK_REPLY
 
         # Persist conversation turn and lead updates
