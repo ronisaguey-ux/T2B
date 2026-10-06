@@ -2,70 +2,35 @@
    SELF-HOSTED FONTS: Space Grotesk, Inter, JetBrains Mono
    ========================================================================== */
 
+/* One file per family, declared as a weight RANGE. Space Grotesk, Inter and
+   JetBrains Mono are variable fonts, so the nine fixed-weight blocks that used to
+   sit here pointed three, four and two times respectively at identical bytes. A
+   fixed-weight declaration on a variable file is what let the browser resolve the
+   wrong instance — measured: `document.fonts.check('400 16px "Space Grotesk"')`
+   was false while 700 was true, and the loaded face measured identical to the
+   serif fallback. Declare the range once. */
 @font-face {
   font-family: 'Space Grotesk';
   font-style: normal;
-  font-weight: 400;
+  font-weight: 300 700;
   font-display: swap;
   src: url('/assets/fonts/space-grotesk-400.woff2') format('woff2');
 }
-@font-face {
-  font-family: 'Space Grotesk';
-  font-style: normal;
-  font-weight: 500;
-  font-display: swap;
-  src: url('/assets/fonts/space-grotesk-500.woff2') format('woff2');
-}
-@font-face {
-  font-family: 'Space Grotesk';
-  font-style: normal;
-  font-weight: 700;
-  font-display: swap;
-  src: url('/assets/fonts/space-grotesk-700.woff2') format('woff2');
-}
 
 @font-face {
   font-family: 'Inter';
   font-style: normal;
-  font-weight: 400;
+  font-weight: 100 900;
   font-display: swap;
   src: url('/assets/fonts/inter-400.woff2') format('woff2');
 }
-@font-face {
-  font-family: 'Inter';
-  font-style: normal;
-  font-weight: 500;
-  font-display: swap;
-  src: url('/assets/fonts/inter-500.woff2') format('woff2');
-}
-@font-face {
-  font-family: 'Inter';
-  font-style: normal;
-  font-weight: 600;
-  font-display: swap;
-  src: url('/assets/fonts/inter-600.woff2') format('woff2');
-}
-@font-face {
-  font-family: 'Inter';
-  font-style: normal;
-  font-weight: 700;
-  font-display: swap;
-  src: url('/assets/fonts/inter-700.woff2') format('woff2');
-}
 
 @font-face {
   font-family: 'JetBrains Mono';
   font-style: normal;
-  font-weight: 400;
+  font-weight: 100 800;
   font-display: swap;
   src: url('/assets/fonts/jetbrains-mono-400.woff2') format('woff2');
-}
-@font-face {
-  font-family: 'JetBrains Mono';
-  font-style: normal;
-  font-weight: 600;
-  font-display: swap;
-  src: url('/assets/fonts/jetbrains-mono-600.woff2') format('woff2');
 }
 
 /* ==========================================================================
