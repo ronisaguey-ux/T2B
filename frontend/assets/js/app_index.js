@@ -226,3 +226,35 @@ async function loadData() {
 }
 
 document.addEventListener('DOMContentLoaded', loadData);
+
+// ── Upgrade / checkout ───────────────────────────────────────────────────────
+// The UPGRADE NOW control used to be inert: no handler, and no endpoint for it to
+// call. POST /api/billing/checkout now exists, so wire the two together and let
+// the button report what actually happened rather than silently doing nothing.
+async function startCheckout(button) {
+    const original = button.textContent;
+    button.disabled = true;
+    button.textContent = 'OPENING…';
+    try {
+        const res = await api('/api/billing/checkout', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ plan_id: 'growth' }),
+        });
+        if (res && res.url) {
+            window.location.href = res.url;
+            return;
+        }
+        button.textContent = (res && res.error) ? 'PAYMENT UNAVAILABLE' : 'TRY AGAIN';
+        setTimeout(() => { button.textContent = original; button.disabled = false; }, 4000);
+    } catch (err) {
+        console.warn('Checkout failed:', err);
+        button.textContent = 'UNREACHABLE';
+        setTimeout(() => { button.textContent = original; button.disabled = false; }, 4000);
+    }
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+    const btn = document.getElementById('upgrade-now');
+    if (btn) btn.addEventListener('click', () => startCheckout(btn));
+});

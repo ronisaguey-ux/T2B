@@ -119,3 +119,33 @@ def get_billing():
         "plan": plan_info,
         "transactions": transactions
     }), 200
+
+
+@billing_bp.route("/billing/checkout", methods=["POST"])
+@auth_required
+def create_checkout():
+    """Start a Stripe checkout for a plan and return the URL.
+
+    The portal's "UPGRADE NOW" control had no handler and no endpoint to call —
+    `create_stripe_payment_link` existed in closing.py and was imported into app.py
+    with zero callers — so there was no way for a contractor to pay. The Stripe
+    webhook at /webhooks/stripe was reachable and would credit a completed
+    checkout, but nothing could create one. This is that missing entry point.
+    """
+    data = request.get_json(silent=True) or {}
+    plan_id = (data.get("plan_id") or "").strip().lower()
+
+    if plan_id not in ("starter", "growth", "pro"):
+        return jsonify({"error": "Unknown plan. Expected starter, growth or pro."}), 400
+
+    from closing import create_stripe_payment_link
+    url = create_stripe_payment_link(plan_id=plan_id, contractor_id=g.contractor_id)
+
+    if not url:
+        # Honest failure: say the payment system is down rather than return a
+        # success shape with a null URL the UI would have to guess at.
+        return jsonify({
+            "error": "The payment system is temporarily unavailable. Please try again shortly."
+        }), 503
+
+    return jsonify({"url": url, "plan_id": plan_id}), 200

@@ -1,5 +1,6 @@
 import logging
 import os
+import re
 import secrets
 import threading
 import time
@@ -94,6 +95,66 @@ def enqueue_inbound_turn(
     return turn_id
 
 
+# ── Contractor billing intents ──────────────────────────────────────────────
+# `docs/integration-plan.json` specifies that a contractor texting a renewal
+# ("buy") gets a Stripe payment link, and a scheduling request gets a booking
+# link. That handling used to live in app.py's Twilio webhook; when the inbound
+# path moved to this worker it was dropped, leaving `create_stripe_payment_link`
+# and `get_calendly_booking_link` imported into app.py with zero callers — so a
+# contractor could not start a payment at all, even though the Stripe webhook
+# would happily credit one. verify/verify_8_9.py asserts this behaviour and was
+# failing on it (and CI red on main).
+#
+# It lives here, not in the webhook, because the webhook's whole job now is a
+# sub-second ack and the reply is produced asynchronously. Same contract as the
+# removed block: an existing plan gets its renewal link, a number with no plan
+# falls through untouched, and a failure to create the session says so rather
+# than sending a broken message.
+_BILLING_BUY_RE = re.compile(r"\b(renew|renewal|buy|purchase|upgrade|pay|payment|subscribe|credits?)\b", re.I)
+_BILLING_SCHEDULE_RE = re.compile(r"\b(schedule|book|booking|call|appointment|calendly|demo)\b", re.I)
+
+
+def _contractor_billing_reply(user_number: str, incoming_msg: str):
+    """Reply for a contractor's billing intent, or None to fall through to the lead pipeline.
+
+    Only fires for a number that already has a contractor subscription row, so a
+    homeowner mid-qualification is never answered with a payment link.
+    """
+    try:
+        from state_store import get_contractor_subscription_cached
+        row = get_contractor_subscription_cached(user_number)
+    except Exception as e:
+        logger.warning(f"Billing intent check failed for {user_number}: {e}")
+        return None
+
+    if not row or not row[1]:
+        return None
+
+    contractor_id, plan_id = row[0], row[1]
+
+    if _BILLING_BUY_RE.search(incoming_msg):
+        from closing import create_stripe_payment_link
+        payment_url = create_stripe_payment_link(plan_id=plan_id, contractor_id=contractor_id)
+        if payment_url:
+            return f"Here is your plan renewal link: {payment_url}"
+        return (
+            "I'm sorry, our payment system is temporarily unavailable. "
+            "Please visit https://t2b.ai/pricing.html or contact support."
+        )
+
+    if _BILLING_SCHEDULE_RE.search(incoming_msg):
+        from closing import get_calendly_booking_link
+        email = ""
+        try:
+            from state_store import get_user_state
+            email = (get_user_state(user_number, channel="sms") or {}).get("email", "")
+        except Exception:
+            pass
+        return f"Perfect! Book a time here: {get_calendly_booking_link(user_number, email)}"
+
+    return None
+
+
 def process_one_turn(row: tuple) -> bool:
     """Process a single turn row from outbound_messages."""
     msg_id, turn_id, channel, user_number, incoming_msg, retry_count = row
@@ -114,6 +175,23 @@ def process_one_turn(row: tuple) -> bool:
         import json
 
         user_data = get_user_state(user_number, channel=channel)
+
+        # A contractor's billing request is answered directly and never reaches the
+        # lead pipeline: "renew" is not a roofing intent, so the classifier would
+        # otherwise score it and reply as though a homeowner had texted. See
+        # _contractor_billing_reply for why this exists at all.
+        billing_reply = _contractor_billing_reply(user_number, incoming_msg)
+        if billing_reply is not None:
+            adapter = get_channel(channel)
+            adapter.send_text(user_number, billing_reply)
+            with conn:
+                conn.execute(
+                    "UPDATE outbound_messages SET status = 'sent', sent_at = datetime('now'), body = ? WHERE id = ?",
+                    (billing_reply, msg_id)
+                )
+            logger.info(f"Worker delivered billing reply for turn {turn_id} to {user_number}")
+            return True
+
         # ★ MACHINE ADMISSION CONTROL (owner 2026-09-28). The worker is where the real cost
         # lands — an LLM turn plus its judge — so this is the layer that must respect the
         # 80%/85% budget. "inbound_message" is the HIGHEST priority in the registry: someone
@@ -165,7 +243,19 @@ def process_one_turn(row: tuple) -> bool:
             reply_text = res.get("response") or FALLBACK_REPLY
 
             new_context = f"{context}\nUser: {incoming_msg}\nAssistant: {reply_text}".strip()
-            save_user_state(user_number, {"name": lead_name, "context": new_context[-2000:]}, channel=channel)
+            # A persist failure here is NOT fatal to the reply, but it is fatal to
+            # the conversation: the user gets a sensible answer while the next
+            # webhook sees stale context. Say so explicitly rather than letting a
+            # generic handler swallow it — the original block warned for exactly
+            # this reason and the warning was lost in the move to the worker.
+            try:
+                save_user_state(user_number, {"name": lead_name, "context": new_context[-2000:]}, channel=channel)
+            except Exception as state_err:
+                logger.error(
+                    f"CRITICAL: Failed to persist state for {user_number}: {state_err}. "
+                    "User received a valid reply but conversation context is NOT persisted. "
+                    "Next webhook call will see stale state."
+                )
 
             adapter = get_channel(channel)
             adapter.send_text(user_number, reply_text)
