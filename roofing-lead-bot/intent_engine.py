@@ -70,6 +70,38 @@ NCEI_DIR = "https://www.ncei.noaa.gov/pub/data/swdi/stormevents/csvfiles/"
 # reroofing and are deliberately excluded.
 STORM_EVENT_TYPES = ("Hail", "Thunderstorm Wind", "High Wind")
 
+# NCEI stores STATE as the full name ("TEXAS"), not the two-letter code, so a caller
+# passing ["TX"] would silently match nothing. Both forms are accepted and normalised.
+STATE_NAMES: Dict[str, str] = {
+    "AL": "ALABAMA", "AK": "ALASKA", "AZ": "ARIZONA", "AR": "ARKANSAS", "CA": "CALIFORNIA",
+    "CO": "COLORADO", "CT": "CONNECTICUT", "DE": "DELAWARE", "DC": "DISTRICT OF COLUMBIA",
+    "FL": "FLORIDA", "GA": "GEORGIA", "HI": "HAWAII", "ID": "IDAHO", "IL": "ILLINOIS",
+    "IN": "INDIANA", "IA": "IOWA", "KS": "KANSAS", "KY": "KENTUCKY", "LA": "LOUISIANA",
+    "ME": "MAINE", "MD": "MARYLAND", "MA": "MASSACHUSETTS", "MI": "MICHIGAN",
+    "MN": "MINNESOTA", "MS": "MISSISSIPPI", "MO": "MISSOURI", "MT": "MONTANA",
+    "NE": "NEBRASKA", "NV": "NEVADA", "NH": "NEW HAMPSHIRE", "NJ": "NEW JERSEY",
+    "NM": "NEW MEXICO", "NY": "NEW YORK", "NC": "NORTH CAROLINA", "ND": "NORTH DAKOTA",
+    "OH": "OHIO", "OK": "OKLAHOMA", "OR": "OREGON", "PA": "PENNSYLVANIA",
+    "RI": "RHODE ISLAND", "SC": "SOUTH CAROLINA", "SD": "SOUTH DAKOTA", "TN": "TENNESSEE",
+    "TX": "TEXAS", "UT": "UTAH", "VT": "VERMONT", "VA": "VIRGINIA", "WA": "WASHINGTON",
+    "WV": "WEST VIRGINIA", "WI": "WISCONSIN", "WY": "WYOMING",
+    "PR": "PUERTO RICO", "VI": "VIRGIN ISLANDS", "GU": "GUAM", "AS": "AMERICAN SAMOA",
+    "MP": "NORTHERN MARIANA ISLANDS",
+}
+
+
+def _normalize_states(states: Optional[Iterable[str]]) -> Optional[set]:
+    """Accept two-letter codes or full names; return a set of full names."""
+    if not states:
+        return None
+    out = set()
+    for s in states:
+        key = str(s).strip().upper()
+        if not key:
+            continue
+        out.add(STATE_NAMES.get(key, key))
+    return out or None
+
 # Severe thresholds. SPC already filters its own reports; these are the bars a caller
 # can tighten to (insurance-claim-grade hail is >= 1.0", golf-ball grade >= 1.75").
 MIN_HAIL_INCHES = 1.0
@@ -371,6 +403,18 @@ def fetch_spc_range(
 
 # ── 2. NCEI Storm Events bulk (historical) ──────────────────────────────────────
 
+def _gunzip(raw: bytes) -> bytes:
+    """Decompress gzip bytes, falling back to zlib for a truncated/gzip-wrapped stream."""
+    import gzip
+    import zlib
+    try:
+        return gzip.decompress(raw)
+    except OSError:
+        # A multi-member or partially-wrapped gzip stream: decompress what we can.
+        d = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        return d.decompress(raw) + d.flush()
+
+
 def discover_storm_events_file(year: int, session: Optional[requests.Session] = None) -> Optional[str]:
     """Latest NCEI detail-CSV URL for a year.
 
@@ -409,14 +453,19 @@ def fetch_storm_events(
         raise RuntimeError(f"no NCEI storm-events detail file published for {year}")
 
     want_types = {t.strip().lower() for t in event_types}
-    want_states = {s.strip().upper() for s in states} if states else None
+    want_states = _normalize_states(states)
 
     out: List[Dict] = []
-    resp = sess.get(url, timeout=300, stream=True)
+    resp = sess.get(url, timeout=300)
     resp.raise_for_status()
-    resp.raw.decode_content = True  # transparent gunzip
-    text = io.TextIOWrapper(resp.raw, encoding="utf-8", errors="replace")
-    for row in csv.DictReader(text):
+    # NCEI serves a .gz WITHOUT a content-encoding header, so requests never decompresses
+    # it — the body is literal gzip bytes. Detect the magic and gunzip explicitly; parsing
+    # the gzip bytes as text silently yields zero rows.
+    raw = resp.content
+    if raw[:2] == b"\x1f\x8b":
+        raw = _gunzip(raw)
+    text = raw.decode("utf-8", errors="replace")
+    for row in csv.DictReader(io.StringIO(text, newline="")):
         if (row.get("EVENT_TYPE") or "").strip().lower() not in want_types:
             continue
         if want_states:

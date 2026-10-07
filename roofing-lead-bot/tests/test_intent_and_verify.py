@@ -25,13 +25,19 @@ import intent_engine as ie
 # ── fakes ───────────────────────────────────────────────────────────────────────
 
 class _Resp:
-    def __init__(self, text="", status=200, payload=None):
+    def __init__(self, text="", status=200, payload=None, content=None):
         self.text = text
         self.status_code = status
         self._payload = payload
+        self.content = content if content is not None else text.encode("utf-8")
+        self.headers = {}
 
     def json(self):
         return self._payload
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise RuntimeError(f"HTTP {self.status_code}")
 
 
 class _Session:
@@ -232,3 +238,102 @@ def test_event_export_keeps_the_payload_columns():
     assert row["event_date"] == "2026-06-01"
     with pytest.raises(ValueError):
         delivery.export_events(events, "pdf")
+
+
+# ── NCEI historical storm events ────────────────────────────────────────────────
+
+NCEI_CSV = (
+    "BEGIN_YEARMONTH,BEGIN_DAY,BEGIN_TIME,END_YEARMONTH,END_DAY,END_TIME,EPISODE_ID,EVENT_ID,"
+    "STATE,STATE_FIPS,YEAR,CZ_TYPE,CZ_NAME,BEGIN_LAT,BEGIN_LON,EVENT_TYPE,SOURCE,"
+    "MAGNITUDE,MAGNITUDE_TYPE,BEGIN_DATE_TIME,EVENT_NARRATIVE\n"
+    "202506,05,1400,202506,05,1430,100,9001,TEXAS,48,2025,C,ZONE,33.60,-101.80,Hail,"
+    "Trained Spotter,5.00,,05-JUN-25 14:00:00,\"Golf ball to baseball hail\"\n"
+    "202506,06,1600,202506,06,1615,101,9002,TEXAS,48,2025,C,ZONE,35.10,-100.20,"
+    "\"Thunderstorm Wind\",Mesonet,65,,06-JUN-25 16:00:00,\"Measured gust\"\n"
+    "202503,10,1200,202503,10,1210,102,9003,GEORGIA,13,2025,C,ZONE,33.00,-84.00,Hail,"
+    "Public,1.00,,10-MAR-25 12:00:00,\"Nickel\"\n"
+)
+
+
+def _gzip_bytes(text: str) -> bytes:
+    import gzip
+    return gzip.compress(text.encode("utf-8"))
+
+
+class _NceiSession:
+    """A fake session: the directory listing, then a gzip body with NO content-encoding
+    (which is exactly how NCEI serves it)."""
+
+    def __init__(self, year=2025):
+        self.year = year
+
+    def get(self, url, timeout=None, **kw):
+        if url.endswith("/csvfiles/"):
+            name = f"StormEvents_details-ftp_v1.0_d{self.year}_c20260819.csv.gz"
+            return _Resp(f'<a href="{name}">x</a>')
+        return _Resp(payload=None, raw=_gzip_bytes(NCEI_CSV))
+
+def _ncei_resp(content):
+    return _Resp("", 200, content=content)
+
+
+def test_ncei_gzip_body_is_decompressed(monkeypatch):
+    """NCEI sends gzip with no content-encoding; parsing it raw yields zero rows."""
+    import intent_engine as ie
+
+    class S:
+        def get(self, url, timeout=None, **kw):
+            if url.endswith("/csvfiles/"):
+                return _Resp('<a href="StormEvents_details-ftp_v1.0_d2025_c20260819.csv.gz">x</a>')
+            return _ncei_resp(_gzip_bytes(NCEI_CSV))
+
+    events = ie.fetch_storm_events(2025, session=S())
+    assert len(events) == 3, "all three rows must survive the gzip decode + parse"
+
+
+def test_ncei_two_letter_state_selects_the_full_name():
+    """STATE is the full name; ['TX'] must match TEXAS, and GA must be excluded."""
+    import intent_engine as ie
+
+    class S:
+        def get(self, url, timeout=None, **kw):
+            if url.endswith("/csvfiles/"):
+                return _Resp('<a href="StormEvents_details-ftp_v1.0_d2025_c20260819.csv.gz">x</a>')
+            return _ncei_resp(_gzip_bytes(NCEI_CSV))
+
+    events = ie.fetch_storm_events(2025, states=["TX"], session=S())
+    assert len(events) == 2, "the Georgia row must be filtered out"
+    assert all(e["state"] == "TEXAS" for e in events)
+
+
+def test_ncei_month_filter():
+    import intent_engine as ie
+
+    class S:
+        def get(self, url, timeout=None, **kw):
+            if url.endswith("/csvfiles/"):
+                return _Resp('<a href="StormEvents_details-ftp_v1.0_d2025_c20260819.csv.gz">x</a>')
+            return _ncei_resp(_gzip_bytes(NCEI_CSV))
+
+    events = ie.fetch_storm_events(2025, month=3, session=S())
+    assert len(events) == 1
+    assert events[0]["state"] == "GEORGIA"
+
+
+def test_ncei_missing_file_for_a_year_raises():
+    import intent_engine as ie
+
+    class S:
+        def get(self, url, timeout=None, **kw):
+            return _Resp("<html>no files</html>")
+
+    with pytest.raises(RuntimeError):
+        ie.fetch_storm_events(1999, session=S())
+
+
+def test_state_normalizer_accepts_code_and_name():
+    assert ie._normalize_states(["TX"]) == {"TEXAS"}
+    assert ie._normalize_states(["texas"]) == {"TEXAS"}
+    assert ie._normalize_states(["TX", "Georgia"]) == {"TEXAS", "GEORGIA"}
+    assert ie._normalize_states([]) is None
+    assert ie._normalize_states(None) is None
