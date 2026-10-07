@@ -233,6 +233,55 @@ def get_lead(lead_id: str):
     return jsonify(format_lead_payload(row, is_unlocked)), 200
 
 
+@leads_bp.route("/leads/available", methods=["GET"])
+@auth_required
+def available_leads():
+    """Unassigned leads any contractor may claim — first to unlock wins.
+
+    Website leads are written with `tenant_id` NULL because no contractor owns them
+    yet, and every other lead endpoint filters on `tenant_id = ? OR contractor_id = ?`.
+    So a submitted lead was invisible to everyone: it could not be listed, opened or
+    unlocked. This is the listing half of the marketplace.
+
+    Contact details are deliberately withheld until the lead is unlocked — that is
+    what the credit buys. Contractors see enough to judge the job (vertical, score,
+    size, issue, area) without the phone number.
+    """
+    conn = _get_conn()
+    rows = conn.execute(
+        """SELECT lead_id, vertical, lead_data, COALESCE(quality_score, score, 0.0),
+                  status, price_tier, created_at
+           FROM lead
+           WHERE is_unlocked = 0
+             AND tenant_id IS NULL
+             AND (contractor_id IS NULL OR contractor_id = '')
+             AND status NOT IN ('disputed', 'archived')
+           ORDER BY COALESCE(quality_score, score, 0.0) DESC, created_at DESC
+           LIMIT 100"""
+    ).fetchall()
+
+    out = []
+    for r in rows:
+        try:
+            data = json.loads(r[2]) if isinstance(r[2], str) else (r[2] or {})
+        except Exception:
+            data = {}
+        out.append({
+            "lead_id": r[0],
+            "vertical": r[1],
+            "score": r[3],
+            "status": r[4],
+            "price_tier": r[5],
+            "created_at": r[6],
+            # Preview only: never the phone number or exact address pre-purchase.
+            "issue": data.get("issue") or data.get("damage_type") or "",
+            "roof_size": data.get("roof_size") or "",
+            "roof_age": data.get("roof_age") or "",
+            "zip": data.get("zip") or "",
+        })
+    return jsonify({"leads": out, "count": len(out)}), 200
+
+
 @leads_bp.route("/leads/<lead_id>/unlock", methods=["POST"])
 @auth_required
 @csrf_protect
@@ -245,16 +294,35 @@ def unlock_lead(lead_id: str):
     try:
         conn.execute("BEGIN IMMEDIATE")
 
-        # 1. Verify lead exists and belongs to tenant
+        # 1. The lead must exist and either already belong to this contractor, or be
+        #    unassigned and therefore claimable. Unassigned is the marketplace case:
+        #    a website lead nobody owns yet. `BEGIN IMMEDIATE` holds the write lock for
+        #    the whole check-then-claim, so two contractors racing for the same lead
+        #    cannot both pass this test.
         row = conn.execute(
-            """SELECT lead_id, tenant_id, vertical, lead_data, quality_score, status, price_tier, created_at, is_unlocked 
-               FROM lead WHERE lead_id = ? AND (tenant_id = ? OR contractor_id = ?)""",
+            """SELECT lead_id, tenant_id, vertical, lead_data, quality_score, status, price_tier, created_at, is_unlocked, contractor_id
+               FROM lead
+               WHERE lead_id = ?
+                 AND (tenant_id = ? OR contractor_id = ? OR (tenant_id IS NULL AND (contractor_id IS NULL OR contractor_id = '')))""",
             (lead_id, contractor_id, contractor_id)
         ).fetchone()
 
         if not row:
+            # Distinguish "no such lead" from "someone else already took it". Both are
+            # a 404 to the caller's query, but the second is not an error the contractor
+            # made and should not read like one.
+            exists = conn.execute(
+                "SELECT 1 FROM lead WHERE lead_id = ?", (lead_id,)
+            ).fetchone()
             conn.rollback()
+            if exists:
+                return jsonify({
+                    "error": "This lead has already been claimed by another contractor",
+                    "code": "LEAD_ALREADY_CLAIMED",
+                }), 409
             return jsonify({"error": "Lead not found"}), 404
+
+        is_unassigned = row[1] is None and not row[9]
 
         if row[5] == "disputed":
             conn.rollback()
@@ -282,17 +350,30 @@ def unlock_lead(lead_id: str):
                 "code": "PAYWALL_CREDITS_EXHAUSTED"
             }), 402
 
-        # 3. Flip is_unlocked in the SAME transaction (atomic CAS guard)
-        lead_cur = conn.execute(
-            "UPDATE lead SET is_unlocked = 1, status = 'unlocked' WHERE lead_id = ? AND is_unlocked = 0",
-            (lead_id,)
-        )
+        # 3. Flip is_unlocked in the SAME transaction (atomic CAS guard).
+        #    For an unassigned lead this also CLAIMS it: the tenant_id predicate means
+        #    a second contractor racing for the same lead matches zero rows and is told
+        #    it is gone, having been charged nothing (the credit deduction below is
+        #    rolled back with the rest of the transaction).
+        if is_unassigned:
+            lead_cur = conn.execute(
+                "UPDATE lead SET is_unlocked = 1, status = 'unlocked', "
+                "tenant_id = ?, contractor_id = ? "
+                "WHERE lead_id = ? AND is_unlocked = 0 "
+                "AND tenant_id IS NULL AND (contractor_id IS NULL OR contractor_id = '')",
+                (contractor_id, contractor_id, lead_id)
+            )
+        else:
+            lead_cur = conn.execute(
+                "UPDATE lead SET is_unlocked = 1, status = 'unlocked' WHERE lead_id = ? AND is_unlocked = 0",
+                (lead_id,)
+            )
         if lead_cur.rowcount == 0:
             conn.rollback()
             return jsonify({
-                "message": "Lead already unlocked",
-                "lead": format_lead_payload(row, True)
-            }), 200
+                "error": "This lead has already been claimed by another contractor",
+                "code": "LEAD_ALREADY_CLAIMED",
+            }), 409
 
         # 4. Write audit log
         conn.execute(

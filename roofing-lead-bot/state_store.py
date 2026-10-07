@@ -790,6 +790,10 @@ def _ensure_outbound_table(conn: sqlite3.Connection = None) -> None:
         conn.execute("ALTER TABLE outbound_messages ADD COLUMN started_at REAL")
     if "worker_pid" not in cols:
         conn.execute("ALTER TABLE outbound_messages ADD COLUMN worker_pid INTEGER")
+    if "next_attempt_at" not in cols:
+        # When a send is deferred (TCPA quiet hours) or fails, the message must come
+        # back later rather than be dropped. This is the time it becomes eligible again.
+        conn.execute("ALTER TABLE outbound_messages ADD COLUMN next_attempt_at REAL")
 
     # ── Migrate the legacy `body NOT NULL` constraint ────────────────────────────
     # An earlier revision declared `body TEXT NOT NULL` with no default. The CREATE
@@ -823,7 +827,8 @@ def _ensure_outbound_table(conn: sqlite3.Connection = None) -> None:
             "  status TEXT DEFAULT 'pending',"
             "  retry_count INTEGER DEFAULT 0,"
             "  error_message TEXT,"
-            "  worker_pid INTEGER"
+            "  worker_pid INTEGER,"
+            "  next_attempt_at REAL"
             ")"
         )
         carry = [c for c in cols_info if c != "id"]

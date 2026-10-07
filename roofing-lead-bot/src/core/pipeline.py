@@ -304,14 +304,16 @@ def run_inbound(
     )
 
     # === TEMPLATE REPLY CONSTRUCTION ===
-    if intent == Intent.EMERGENCY or (extraction.leak_now and extraction.leak_now.value in (True, "true", "yes")):
-        reply = "We understand this is an emergency. Our emergency roofing team is on standby.\n\nWould you like:\n1. Buy now\n2. Schedule a call"
-    elif follow_up:
-        reply = f"Thanks for reaching out! We can certainly help with your roofing needs. {follow_up}"
-    elif score_result["band"] == "hot":
-        reply = "Thanks for the details! Your project qualifies for an immediate priority inspection.\n\nWould you like:\n1. Buy now\n2. Schedule a call"
-    else:
-        reply = "Thanks for providing those roofing details. An estimator will review your project and follow up shortly."
+    # The reply now comes from the sales funnel, which asks only for what is still
+    # missing and goes straight to the close when the job is known. The old version
+    # asked a fixed next question even when the homeowner had already answered it, so
+    # someone who sent everything in one message still got interrogated.
+    from sales_funnel import build_funnel_reply, funnel_state
+    reply = build_funnel_reply(extraction, intent=intent.value, score_band=score_result["band"])
+    if follow_up is None:
+        # Keep follow_up_question consistent with what was actually asked.
+        from sales_funnel import next_question
+        follow_up = next_question(extraction)
 
     # Enforce price sanitization
     reply = _sanitize_reply_pricing(reply)

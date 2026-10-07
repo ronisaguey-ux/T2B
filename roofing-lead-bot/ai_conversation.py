@@ -199,7 +199,16 @@ def get_deepseek_key() -> str:
 
 
 def _build_system_prompt(vertical: str = "roofing", location: str = "Miami") -> str:
+    # The funnel script is the authority on WHAT to say; this prompt only supplies the
+    # house voice and the output format. Keeping the structure in one reviewed place
+    # means the assistant asks the same questions in the same order every time.
+    try:
+        from sales_funnel import FUNNEL_SCRIPT
+        funnel = FUNNEL_SCRIPT
+    except Exception:
+        funnel = ""
     return (
+        f"{funnel}\n\n"
         f"You are a friendly sales assistant for a {vertical} service in {location}. "
         "Classify the lead's intent and respond helpfully. Output strictly JSON: "
         '{"response": "...", "intent": "question|interest|schedule|buy|ignore"}. '

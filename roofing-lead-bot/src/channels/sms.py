@@ -1,7 +1,7 @@
 import logging
 import os
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Dict, Any, Optional, Tuple
 from twilio.request_validator import RequestValidator
 from state_store import is_opted_out
@@ -70,6 +70,50 @@ def is_quiet_hours(recipient: str, current_dt: Optional[datetime] = None) -> boo
     except Exception as e:
         logger.debug(f"Error checking quiet hours for {redact(recipient)}: {e}")
         return False
+
+
+def next_send_window(recipient: str, current_dt: Optional[datetime] = None) -> float:
+    """Unix timestamp of the next moment `recipient` may legally be texted.
+
+    A deferred message has to know WHEN to come back. Without this, quiet hours
+    silently dropped the reply: the send returned 'deferred', the worker marked the
+    row 'sent', and nothing was ever attempted again.
+
+    Windows mirror is_quiet_hours exactly: Mon-Sat 09:00-20:00, Sun 12:00-21:00, in
+    the RECIPIENT's timezone (the area code decides it, not the server's clock).
+    """
+    import zoneinfo
+    from datetime import time as _time
+    try:
+        import phonenumbers
+        from phonenumbers.timezone import time_zones_for_number
+        parsed = phonenumbers.parse(recipient, "US")
+        tz_names = time_zones_for_number(parsed)
+        tz_str = tz_names[0] if tz_names else "America/New_York"
+        if tz_str == "Etc/Unknown":
+            tz_str = "America/New_York"
+        tz = zoneinfo.ZoneInfo(tz_str)
+    except Exception as e:
+        logger.debug(f"Could not resolve a timezone for {redact(recipient)}: {e}; using New York")
+        tz = zoneinfo.ZoneInfo("America/New_York")
+
+    now = current_dt.astimezone(tz) if current_dt else datetime.now(tz)
+
+    # Walk forward day by day and take the first opening that is still ahead of us.
+    # Written as a scan rather than arithmetic because the weekday/hour rules differ
+    # (Sunday opens at 12, closes at 21) and an off-by-one there silently texts someone
+    # outside the legal window.
+    for offset in range(0, 8):
+        day = (now + timedelta(days=offset)).date()
+        is_sunday = day.weekday() == 6
+        opens = datetime.combine(day, _time(12 if is_sunday else 9, 0), tz)
+        closes = datetime.combine(day, _time(21 if is_sunday else 20, 0), tz)
+        if now < opens:
+            return opens.timestamp()
+        if opens <= now < closes:
+            return now.timestamp()  # a window is open right now
+    # Unreachable for any real calendar, but never silently return a bad time.
+    return (now + timedelta(days=1)).timestamp()
 
 
 class SmsAdapter:

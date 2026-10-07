@@ -4,6 +4,7 @@ import re
 import secrets
 import threading
 import time
+from datetime import datetime
 from typing import Optional, Dict, Any
 from state_store import _get_conn, check_and_record_event
 from src.channels import get_channel
@@ -238,6 +239,39 @@ def process_one_turn(row: tuple) -> bool:
         send_res = adapter.send_text(user_number, reply_text)
         logger.info(f"Worker delivered reply for turn {turn_id} to {user_number}: {send_res}")
 
+        # A send can come back without having sent anything: quiet hours DEFERS it, an
+        # opt-out REFUSES it, a failed session returns 'failed'. Marking all of those
+        # 'sent' discarded the reply permanently — the lead was told a roofer would be
+        # in touch and then nothing was ever attempted again. Only a real delivery
+        # closes the row; everything else is rescheduled or closed honestly.
+        outcome = (send_res or {}).get("status", "")
+        if outcome == "deferred_quiet_hours":
+            from src.channels.sms import next_send_window
+            retry_at = next_send_window(user_number)
+            with conn:
+                conn.execute(
+                    "UPDATE outbound_messages SET status = 'pending', next_attempt_at = ?, "
+                    "error_message = ? WHERE id = ?",
+                    (retry_at, "deferred: outside TCPA quiet hours", msg_id)
+                )
+            logger.info(f"Reply for turn {turn_id} deferred to {datetime.fromtimestamp(retry_at):%Y-%m-%d %H:%M} local")
+            return True
+        if outcome in ("refused_optout",):
+            with conn:
+                conn.execute(
+                    "UPDATE outbound_messages SET status = 'failed', error_message = ? WHERE id = ?",
+                    (f"not sent: {outcome}", msg_id)
+                )
+            return True
+        if outcome == "failed":
+            with conn:
+                conn.execute(
+                    "UPDATE outbound_messages SET status = 'failed', error_message = ?, "
+                    "retry_count = retry_count + 1 WHERE id = ?",
+                    ((send_res or {}).get("error", "send failed")[:500], msg_id)
+                )
+            return True
+
         with conn:
             conn.execute(
                 "UPDATE outbound_messages SET status = 'sent', sent_at = datetime('now'), body = ? WHERE id = ?",
@@ -318,10 +352,13 @@ def drain_queue(limit: int = 20) -> int:
             (stale_ts,)
         )
 
+    # Only pick up rows that are due. A message deferred for quiet hours carries a
+    # next_attempt_at in the future and must wait, not be retried in a hot loop.
     rows = conn.execute(
         "SELECT id, turn_id, channel, user_number, incoming_msg, retry_count "
-        "FROM outbound_messages WHERE status = 'pending' ORDER BY id ASC LIMIT ?",
-        (limit,)
+        "FROM outbound_messages WHERE status = 'pending' "
+        "AND (next_attempt_at IS NULL OR next_attempt_at <= ?) ORDER BY id ASC LIMIT ?",
+        (now_ts, limit)
     ).fetchall()
 
     processed = 0
