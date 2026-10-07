@@ -40,10 +40,19 @@ def cmd_generate_leads(args):
     the product could only RECEIVE leads someone else sent it. This command is the
     missing caller.
 
+    Optional stages, each off by default because each costs something:
+      --enrich   read a contact email from each business's own website
+      --intent   annotate and rank by nearby storm damage / active roof permits
+      --verify   validate phone line type and email deliverability
+
     Writes a CSV (default) or JSON to --out, and prints the campaign report so a run
     that found nothing is visibly empty rather than silently so.
     """
     import json as _json
+    from datetime import date, timedelta
+
+    from geocode import bbox_for_place
+    from delivery import export_leads
     from pipeline import run_lead_campaign
 
     place = args.place
@@ -52,6 +61,10 @@ def cmd_generate_leads(args):
         categories = ["roofing contractor"]
 
     logger.info(f"Generating leads: place={place!r} categories={categories} limit={args.limit}")
+
+    # Resolve the box once here so the intent join can reuse the exact same geometry
+    # the source stage used — a second resolution could disagree and silently no-match.
+    bbox = bbox_for_place(place)
 
     result = run_lead_campaign(
         place=place,
@@ -89,15 +102,61 @@ def cmd_generate_leads(args):
                 leads = enrich_emails_from_websites(leads, max_workers=args.enrich_workers)
             after = sum(1 for l in leads if (l.get("email") or "").strip())
             logger.info(f"Enrichment added {after - before} email(s); {after}/{len(leads)} now have one")
-            from delivery import export_leads
-            result["deliverable"] = export_leads(leads, args.format)
         except Exception as e:
-            logger.error(f"Enrichment failed, writing the unenriched list: {e}")
+            logger.error(f"Enrichment failed, keeping the unenriched list: {e}")
+
+    intent_event_count = 0
+    if getattr(args, "intent", False) and leads:
+        # Annotate each business with the nearest storm damage / active permit, then
+        # rank by intent. This is the whole point of the engine: a directory lead is
+        # one of thousands, a lead that appeared because hail crossed its street is the
+        # first call a contractor makes. Discovery failure is non-fatal — the list is
+        # still a list, just unranked — but it is logged loudly and reflected in the
+        # report so nobody mistakes an outage for "no storms".
+        try:
+            from intent_engine import (
+                annotate_leads_with_intent,
+                flatten_events,
+                intent_events_for_bbox,
+            )
+            by_source = intent_events_for_bbox(
+                bbox,
+                days=args.storm_days,
+                storm_year=args.storm_year,
+                permit_since=(None if not args.permit_days else
+                              date.today() - timedelta(days=args.permit_days)),
+            )
+            events = flatten_events(by_source)
+            intent_event_count = len(events)
+            logger.info(
+                "Intent: %d events (spc=%d ncei=%d permits=%d) within the box",
+                intent_event_count, len(by_source["spc"]), len(by_source["ncei"]), len(by_source["permits"]),
+            )
+            leads = annotate_leads_with_intent(leads, events, radius_km=args.intent_radius)
+            leads.sort(key=lambda l: (l.get("intent_score") or 0), reverse=True)
+        except Exception as e:
+            logger.error(f"Intent overlay failed, leaving the list unranked: {e}")
+
+    verified = False
+    if getattr(args, "verify", False) and leads:
+        try:
+            from contact_verify import verify_leads
+            leads = verify_leads(leads, check_email=args.verify_email)
+            verified = True
+            sms = sum(1 for l in leads if l.get("phone_can_sms"))
+            logger.info("Verified contacts: %d/%d phones can receive SMS", sms, len(leads))
+        except Exception as e:
+            logger.error(f"Contact verification failed, shipping unverified contacts: {e}")
+
+    # Re-export once, after every stage, so the file always reflects the final list.
+    result["deliverable"] = export_leads(leads, args.format)
 
     with open(out, "wb") as fh:
         fh.write(result["deliverable"])
 
     report = result["report"]
+    report["intent_events"] = intent_event_count
+    report["verified"] = verified
     logger.info(
         f"Campaign complete: sourced={report.get('sourced')} kept={report.get('kept')} "
         f"rejected={report.get('rejected')} -> {out}"
@@ -112,6 +171,101 @@ def cmd_generate_leads(args):
         return 2
     print(_json.dumps({"out": out, "count": len(result["leads"]), "report": report}, indent=2))
     return 0
+
+
+def cmd_intent_report(args):
+    """Report the intent signals themselves for a place — storm damage and roof permits.
+
+    This answers a different question from generate-leads. That command lists roofing
+    BUSINESSES (who could do the work); this one lists the DEMAND (properties and areas
+    that need it). A contractor canvasses by storm swath and works a permit list; a
+    supplier uses the business list. Both come from the same free sources.
+
+    Emits normalized events as CSV/JSON/MD. Sources are reported per-origin so a
+    missing one is visible, not averaged away.
+    """
+    import json as _json
+    from datetime import date, timedelta
+
+    from delivery import export_events
+    from geocode import bbox_for_place
+    from intent_engine import (
+        available_permit_cities,
+        fetch_spc_range,
+        fetch_storm_events,
+        harvest_permits,
+        in_bbox,
+        permit_cities_for_bbox,
+    )
+
+    place = args.place
+    bbox = bbox_for_place(place)
+    logger.info(f"Intent report for {place!r} bbox={bbox}")
+
+    events = []
+    counts = {}
+
+    # SPC (same-day-ish point reports)
+    if not args.no_spc:
+        raw = fetch_spc_range(days=args.storm_days)
+        spc = [e for e in raw if in_bbox(e["lat"], e["lon"], bbox)]
+        counts["spc"] = len(spc)
+        events.extend(spc)
+
+    # NCEI historical (whole year), only when asked — it is a large download.
+    if args.storm_year:
+        raw = fetch_storm_events(args.storm_year)
+        ncei = [e for e in raw if in_bbox(e["lat"], e["lon"], bbox)]
+        counts[f"ncei_{args.storm_year}"] = len(ncei)
+        events.extend(ncei)
+
+    # Permits: explicit cities, else whichever mapped city overlaps the box.
+    if not args.no_permits:
+        cities = [c for c in (args.permit_city or "").split(",") if c.strip()]
+        if not cities:
+            cities = permit_cities_for_bbox(bbox)
+        if not cities:
+            logger.info(
+                "No mapped permit portal covers this place. Mapped cities: %s",
+                ", ".join(available_permit_cities()),
+            )
+        since = None if not args.permit_days else date.today() - timedelta(days=args.permit_days)
+        for city in cities:
+            try:
+                permits = harvest_permits(city, since=since, limit=args.permit_limit)
+            except ValueError as exc:
+                logger.error(str(exc))
+                continue
+            except RuntimeError as exc:
+                logger.error("permit harvest failed for %s: %s", city, exc)
+                continue
+            # Coordinates are optional: an address-only permit still ships.
+            kept = [p for p in permits if p["lat"] is None or in_bbox(p["lat"], p["lon"], bbox)]
+            counts[f"permits_{city}"] = len(kept)
+            events.extend(kept)
+
+    events.sort(key=lambda e: (e.get("intent_score") or 0, e.get("event_date") or ""), reverse=True)
+
+    out = args.out
+    if not out:
+        safe = "".join(ch if ch.isalnum() else "-" for ch in place.lower()).strip("-")
+        out = f"intent-{safe}.{args.format}"
+
+    with open(out, "wb") as fh:
+        fh.write(export_events(events, args.format))
+
+    report = {"place": place, "bbox": bbox, "total_events": len(events), "by_source": counts, "out": out}
+    logger.info(f"Intent report: {len(events)} events -> {out} ({counts})")
+    print(_json.dumps(report, indent=2))
+    if not events:
+        logger.error(
+            "No intent events found. A quiet weather window and an uncovered city are "
+            "both normal — check the by_source counts, and try --storm-days 30 or a "
+            "city with a mapped portal."
+        )
+        return 2
+    return 0
+
 
 
 def cmd_migrate(args):
@@ -254,14 +408,39 @@ def main():
                        help="Industry terms, comma separated. Default: 'roofing contractor'")
     p_gen.add_argument("--limit", type=int, default=200, help="Max businesses to source (default 200)")
     p_gen.add_argument("--criteria", default=None, help="Optional relevance criteria for the AI filter")
-    p_gen.add_argument("--format", default="csv", choices=["csv", "json"], help="Output format")
+    p_gen.add_argument("--format", default="csv", choices=["csv", "json", "xlsx", "md"], help="Output format")
     p_gen.add_argument("--out", default=None, help="Output path (default leads-<place>.<format>)")
     p_gen.add_argument("--enrich", action="store_true", help="Look up a contact email on each business's website")
     p_gen.add_argument("--enrich-workers", type=int, default=5, help="Parallel workers for enrichment (default 5)")
+    p_gen.add_argument("--intent", action="store_true",
+                       help="Annotate and rank leads by nearby storm damage / active roof permits")
+    p_gen.add_argument("--intent-radius", type=float, default=5.0, help="Intent match radius in km (default 5)")
+    p_gen.add_argument("--storm-days", type=int, default=30, help="Days of SPC storm reports to consider (default 30)")
+    p_gen.add_argument("--storm-year", type=int, default=None, help="Also include NCEI historical storms for this year")
+    p_gen.add_argument("--permit-days", type=int, default=90, help="Days of building permits to consider (default 90)")
+    p_gen.add_argument("--verify", action="store_true",
+                       help="Validate phone line type (SMS-capable?) and email deliverability")
+    p_gen.add_argument("--verify-email", action="store_true",
+                       help="With --verify, also attempt an SMTP handshake (port 25 must be open)")
+    p_gen.set_defaults(func=cmd_generate_leads)
+
+    p_intent = subparsers.add_parser("intent-report",
+                                     help="Report storm-damage and roof-permit intent signals for a place")
+    p_intent.add_argument("place", help="Place to report on, e.g. 'Miami, FL'")
+    p_intent.add_argument("--format", default="csv", choices=["csv", "json", "xlsx", "md"], help="Output format")
+    p_intent.add_argument("--out", default=None, help="Output path (default intent-<place>.<format>)")
+    p_intent.add_argument("--storm-days", type=int, default=30, help="Days of SPC storm reports to include (default 30)")
+    p_intent.add_argument("--storm-year", type=int, default=None, help="Include NCEI storms for this year (large download)")
+    p_intent.add_argument("--no-spc", action="store_true", help="Skip the SPC real-time point reports")
+    p_intent.add_argument("--no-permits", action="store_true", help="Skip municipal building permits")
+    p_intent.add_argument("--permit-city", default=None,
+                          help="Comma-separated portal keys (chicago,seattle,austin,san_francisco); default: any covering the place")
+    p_intent.add_argument("--permit-days", type=int, default=90, help="Days of permits to fetch (default 90)")
+    p_intent.add_argument("--permit-limit", type=int, default=500, help="Max permits per city (default 500)")
+    p_intent.set_defaults(func=cmd_intent_report)
 
     p_import = subparsers.add_parser("import-csv", help="Import leads from CSV")
     p_import.add_argument("file", help="Path to leads CSV file")
-    p_gen.set_defaults(func=cmd_generate_leads)
     p_import.set_defaults(func=cmd_import_csv)
 
     # dry-run

@@ -93,6 +93,15 @@ def _parse_record(row: tuple, columns: List[str]) -> Optional[Dict]:
     if not name and not phone:
         return None
 
+    # bbox.* comes back as duckdb numerics; keep them as floats so the intent join can
+    # measure a real distance. A place with no usable coordinate keeps the lead but
+    # cannot take part in a spatial match.
+    def _f(v):
+        try:
+            return float(v)
+        except (TypeError, ValueError):
+            return None
+
     return {
         "company": name or "Unknown",
         "company_domain": domain,
@@ -104,6 +113,8 @@ def _parse_record(row: tuple, columns: List[str]) -> Optional[Dict]:
         "state": (rec.get("state") or "").strip(),
         "zip": (rec.get("zip") or "").strip(),
         "category": category,
+        "lat": _f(rec.get("lat")),
+        "lon": _f(rec.get("lon")),
         "source": "overture",
         "source_id": rec.get("source_id") or "",
     }
@@ -119,6 +130,8 @@ SELECT
   addresses[1].region AS state,
   addresses[1].postcode AS zip,
   categories.primary AS category,
+  bbox.xmin AS lon,
+  bbox.ymin AS lat,
   id AS source_id
 """
 

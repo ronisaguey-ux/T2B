@@ -32,10 +32,14 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import re
 from typing import Dict, List, Sequence
 
-# Order matters: it is the column order of every export.
+# Order matters: it is the column order of every export. The first block is identity
+# and contact; the second is verification (contact_verify); the third is intent
+# (intent_engine). Verification and intent columns are appended, never interleaved, so a
+# spreadsheet stays readable when they are empty.
 _COLUMNS: List[str] = [
     "company",
     "first_name",
@@ -51,16 +55,33 @@ _COLUMNS: List[str] = [
     "zip",
     "category",
     "source",
+    # verification (contact_verify.verify_leads)
+    "phone_e164",
+    "phone_valid",
+    "phone_type",
+    "phone_can_sms",
+    "email_status",
+    # intent (intent_engine.annotate_leads_with_intent)
+    "intent_score",
+    "intent_events",
+    "nearest_intent_kind",
+    "nearest_intent_date",
+    "nearest_intent_km",
 ]
 
 _CSV_INJECTION_RE = re.compile(r'^\s*[=+\-@\uFF1D]')
+# Phone-like values start with + or a digit and are made only of dialling characters.
+# They must NOT be apostrophe-prefixed by the injection guard: a valid E.164 number
+# starts with '+', and neutralising it would corrupt the single most important field in
+# the file (and break re-parsing, since our own importer reads the apostrophe literally).
+_PHONE_LIKE_RE = re.compile(r"^\+?\d[\d\s().\-]{5,}$")
 
 
 def _cell(value) -> str:
     if value is None:
         return ""
     text = str(value).strip()
-    if _CSV_INJECTION_RE.match(text):
+    if _CSV_INJECTION_RE.match(text) and not _PHONE_LIKE_RE.match(text):
         text = "'" + text
     return text
 
@@ -70,15 +91,24 @@ def _rows(leads: Sequence[Dict]) -> List[List[str]]:
     return [[_cell(lead.get(col)) for col in _COLUMNS] for lead in leads]
 
 
-def to_csv(leads: Sequence[Dict]) -> bytes:
+def _csv_bytes(columns: Sequence[str], rows: Sequence[Sequence[str]]) -> bytes:
     buf = io.StringIO()
     writer = csv.writer(buf)
-    writer.writerow(_COLUMNS)
-    writer.writerows(_rows(leads))
+    writer.writerow(columns)
+    writer.writerows(rows)
     return ("\ufeff" + buf.getvalue()).encode("utf-8")
 
 
-def to_xlsx(leads: Sequence[Dict]) -> bytes:
+def _markdown_bytes(columns: Sequence[str], rows: Sequence[Sequence[str]]) -> bytes:
+    lines = ["| " + " | ".join(columns) + " |",
+             "| " + " | ".join("---" for _ in columns) + " |"]
+    for row in rows:
+        lines.append("| " + " | ".join(_cell(c) for c in row) + " |")
+    return ("\n".join(lines) + "\n").encode("utf-8")
+
+
+def _xlsx_bytes(columns: Sequence[str], rows: Sequence[Sequence[str]],
+                wide: Sequence[str] = ()) -> bytes:
     import xlsxwriter
 
     out = io.BytesIO()
@@ -91,30 +121,89 @@ def to_xlsx(leads: Sequence[Dict]) -> bytes:
     })
     cell_fmt = workbook.add_format({"border": 1})
 
-    worksheet.write_row(0, 0, _COLUMNS, header_fmt)
-    for r, row in enumerate(_rows(leads), start=1):
-        worksheet.write_row(r, 0, row, cell_fmt)
+    worksheet.write_row(0, 0, list(columns), header_fmt)
+    for r, row in enumerate(rows, start=1):
+        worksheet.write_row(r, 0, list(row), cell_fmt)
 
     # Freeze the header and autofilter the whole table.
     worksheet.freeze_panes(1, 0)
-    worksheet.autofilter(0, 0, max(len(leads), 1), len(_COLUMNS) - 1)
+    worksheet.autofilter(0, 0, max(len(rows), 1), len(columns) - 1)
 
-    # Column widths: fixed generous widths for long fields, modest for the rest.
-    wide = {"company", "company_domain", "website", "address", "email"}
-    for i, col in enumerate(_COLUMNS):
-        worksheet.set_column(i, i, 28 if col in wide else 16)
+    wide_set = set(wide)
+    for i, col in enumerate(columns):
+        worksheet.set_column(i, i, 28 if col in wide_set else 16)
 
     workbook.close()
     return out.getvalue()
 
 
+def _json_bytes(records: Sequence[Dict]) -> bytes:
+    return json.dumps(list(records), indent=2, default=str).encode("utf-8")
+
+
+def to_csv(leads: Sequence[Dict]) -> bytes:
+    return _csv_bytes(_COLUMNS, _rows(leads))
+
+
+def to_xlsx(leads: Sequence[Dict]) -> bytes:
+    # Column widths: fixed generous widths for long fields, modest for the rest.
+    wide = {"company", "company_domain", "website", "address", "email",
+            "phone_e164", "email_status", "nearest_intent_kind"}
+    return _xlsx_bytes(_COLUMNS, _rows(leads), wide)
+
+
 def to_markdown(leads: Sequence[Dict]) -> bytes:
-    rows = _rows(leads)
-    lines = ["| " + " | ".join(_COLUMNS) + " |",
-             "| " + " | ".join("---" for _ in _COLUMNS) + " |"]
-    for row in rows:
-        lines.append("| " + " | ".join(_cell(c) for c in row) + " |")
-    return ("\n".join(lines) + "\n").encode("utf-8")
+    return _markdown_bytes(_COLUMNS, _rows(leads))
+
+
+def to_json(leads: Sequence[Dict]) -> bytes:
+    return _json_bytes(leads)
+
+
+# ── Intent events ───────────────────────────────────────────────────────────────
+# Storm reports and permits are a different shape from a business lead — the permit's
+# work description and the event date are the payload, and the contact columns are
+# meaningless — so they get their own column set rather than being squeezed into the
+# lead columns and losing the detail that makes the event useful.
+_EVENT_COLUMNS: List[str] = [
+    "event_date",
+    "kind",
+    "intent_score",
+    "severity",
+    "severity_unit",
+    "address",
+    "city",
+    "state",
+    "zip",
+    "county",
+    "place",
+    "value",
+    "detail",
+    "source",
+    "event_id",
+    "url",
+]
+
+_EVENT_WIDE = {"address", "detail", "place", "url", "county"}
+
+
+def _event_rows(events: Sequence[Dict]) -> List[List[str]]:
+    return [[_cell(ev.get(col)) for col in _EVENT_COLUMNS] for ev in events]
+
+
+def export_events(events: Sequence[Dict], fmt: str = "csv") -> bytes:
+    """Serialize intent events. Same format set as export_leads; raises on unknown."""
+    key = (fmt or "csv").lower()
+    rows = _event_rows(events)
+    if key == "csv":
+        return _csv_bytes(_EVENT_COLUMNS, rows)
+    if key == "xlsx":
+        return _xlsx_bytes(_EVENT_COLUMNS, rows, _EVENT_WIDE)
+    if key in ("md", "markdown"):
+        return _markdown_bytes(_EVENT_COLUMNS, rows)
+    if key == "json":
+        return _json_bytes(events)
+    raise ValueError(f"unknown deliverable format: {fmt!r}")
 
 
 _FORMATS = {
@@ -122,12 +211,14 @@ _FORMATS = {
     "xlsx": to_xlsx,
     "md": to_markdown,
     "markdown": to_markdown,
+    "json": to_json,
 }
 
 _MIME = {
     "csv": "text/csv",
     "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     "md": "text/markdown",
+    "json": "application/json",
 }
 
 
