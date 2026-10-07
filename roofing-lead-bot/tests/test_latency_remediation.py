@@ -94,8 +94,17 @@ def test_crash_recovery_requeues_stale_turn():
 
 
 def test_two_door_model_routing_payload(monkeypatch):
-    """B5-T2: Text routed to DeepSeek model and clamp max_tokens to 350."""
+    """B5-T2: Text routed to DeepSeek model and clamp max_tokens to 350.
+
+    This asserts the CODE's defaults, so it must not inherit whatever the deployment
+    happens to point at. The .env is loaded by settings at import, so a box configured
+    to route through a local router (T2B_BASE_URL/T2B_MODEL/T2B_MAX_TOKENS) would fail
+    here for a correct reason. Pin the defaults explicitly.
+    """
     import ai_conversation
+    monkeypatch.delenv("T2B_MODEL", raising=False)
+    monkeypatch.delenv("T2B_MAX_TOKENS", raising=False)
+    monkeypatch.setattr(ai_conversation.settings, "t2b_model", "deepseek-flash", raising=False)
     captured_payload = None
 
     class CaptureClient:

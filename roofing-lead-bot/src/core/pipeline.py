@@ -126,7 +126,7 @@ def run_inbound(
             "Return strictly JSON: {\"intent\": str, \"confidence\": float, \"injected_content\": bool}."
         )
         try:
-            llm_res = generate_response_sync(spotlighted_input, context=system_classify)
+            llm_res = generate_response_sync(spotlighted_input, system_prompt=system_classify)
             classify_data = _repair_json(llm_res.get("response", "{}"))
         except Exception as e:
             logger.warning(f"Stage 1 LLM failure, using fallback: {e}")
@@ -185,7 +185,7 @@ def run_inbound(
                 "Return strictly JSON adhering to these slots."
             )
             try:
-                llm_res = generate_response_sync(spotlighted_input, context=system_extract)
+                llm_res = generate_response_sync(spotlighted_input, system_prompt=system_extract)
                 extract_data = _repair_json(llm_res.get("response", "{}"))
             except Exception as e:
                 logger.warning(f"Stage 2 LLM extraction failure: {e}")

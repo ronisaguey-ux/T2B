@@ -241,6 +241,7 @@ async def generate_response(
     vertical: str = "roofing",
     location: str = "Miami",
     media_type: str = "text",
+    system_prompt: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Generate a sales response with structured intent classification.
     Uses two-door model policy:
@@ -253,7 +254,12 @@ async def generate_response(
     if not safe_message:
         return {"response": "I couldn't process that message. Could you rephrase?", "intent": "unknown", "usage": {}}
 
-    messages = [{"role": "system", "content": _build_system_prompt(vertical, location)}]
+    # A caller with its own task (classification, slot extraction) supplies the system
+    # prompt. Without this, the conversation prompt below won — it names a DIFFERENT
+    # JSON schema ("response"/"intent") than the task asked for, so a weaker model
+    # answered conversationally and the parse failed, silently filing an urgent leak as
+    # "other". Strong models tolerated the contradiction; this one does not.
+    messages = [{"role": "system", "content": system_prompt or _build_system_prompt(vertical, location)}]
     messages.extend(history[-6:])  # rolling 6-turn window
     messages.append({"role": "user", "content": defuse_user_input(safe_message)})
 
@@ -274,7 +280,11 @@ async def generate_response(
         "messages": messages,
         "response_format": {"type": "json_object"},
         "temperature": 0,
-        "max_tokens": 350,
+        # 350 is right for a direct chat model, but a REASONING model spends part of the
+        # budget on hidden thinking and can return an EMPTY message with finish_reason
+        # "length" — which reads as a model failure rather than a truncation. Raise it
+        # per deployment (e.g. a local router) without touching the code.
+        "max_tokens": int(os.getenv("T2B_MAX_TOKENS", "350")),
     }
 
     # Fast path if openrouter_breaker is explicitly tested or open
@@ -318,7 +328,15 @@ async def generate_response(
         usage = res_data.get("usage", {})
         content = res_data["choices"][0]["message"]["content"]
         parsed = json.loads(content)
-        resp_text = parsed.get("response", "")
+        # A TASK call (intent classification, slot extraction) supplies its own system
+        # prompt and its own JSON schema, which has no "response" key. Defaulting to ""
+        # in that case threw away a perfectly valid classification and the pipeline
+        # parsed the empty string, reported "Stage 1 LLM failure", and filed every lead
+        # as "other" — an urgent leak scored 13 and landed in nurture. Hand the raw JSON
+        # back when the schema has no "response", so the caller can parse what it asked for.
+        resp_text = parsed.get("response")
+        if resp_text is None:
+            resp_text = content
         intent = parsed.get("intent", "unknown")
         if intent in ("buy", "promo", "discount"):
             resp_text += marketing_disclosure()
@@ -358,6 +376,7 @@ def generate_response_sync(
     vertical: str = "roofing",
     location: str = "Miami",
     media_type: str = "text",
+    system_prompt: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Synchronous wrapper. Returns FULL dict {"response": ..., "intent": ..., "usage": ...}.
     Dispatches onto a bounded POOL of dedicated event loops (round-robin) so
@@ -371,7 +390,8 @@ def generate_response_sync(
         worker = _dispatch_worker()
         future = asyncio.run_coroutine_threadsafe(
             _bounded(
-                generate_response(user_message, history, vertical, location, media_type=media_type),
+                generate_response(user_message, history, vertical, location, media_type=media_type,
+                                  system_prompt=system_prompt),
                 worker.sem,
             ),
             worker.loop,
