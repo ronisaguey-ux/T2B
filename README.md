@@ -57,6 +57,13 @@ T2B Engine is a high-margin autonomous qualification and sales engagement engine
   - Locked leads return masked teasers (`+1•••1234`, `D. Miller`, `•••@•••.com`).
   - `/api/leads/<id>/unlock` executes atomic credit deduction (`UPDATE ... credit_balance - 1 WHERE credit_balance >= 1`) in a single database transaction.
   - `/api/leads/<id>/dispute` auto-refunds credits upon valid dispute flags (wrong number, disconnected, out of service area).
+- **Lead Engine (free, keyless, intent-ranked):** the generator sources real businesses from Overture Maps' global Parquet dataset, then overlays **intent signals** — NOAA storm-damage reports and municipal building permits — so a list is ranked by who actually needs a roof, not merely who exists.
+  - `python main.py generate-leads "<place>" --limit N [--enrich] [--intent] [--verify]` — sources, optionally reads a contact email off each business's own site, ranks by nearby storm/permit intent, and validates phone line type and email deliverability.
+  - `python main.py intent-report "<place>"` — reports the demand signals themselves (storm swaths, roof permits) for canvassing or territory planning.
+  - `intent_engine.py` — NOAA SPC daily hail/wind point reports (same-day), NCEI historical storm events, and Socrata municipal roof permits across four mapped portals; one normalized event shape and a deterministic 0–100 intent score.
+  - `contact_verify.py` — libphonenumber line-type validation (can the number receive an SMS?) plus DNS MX and an optional SMTP handshake.
+  - `dedupe.py` — merges near-duplicate businesses (shared phone/domain, or same ZIP and ≥90% name similarity) so the same company never ships twice.
+  - Every source is keyless and free; the only paid dependencies remain Stripe and Twilio.
 
 ---
 
@@ -66,7 +73,7 @@ T2B Engine is a high-margin autonomous qualification and sales engagement engine
 .
 ├── roofing-lead-bot/          # Backend Application
 │   ├── app.py                 # Flask server, security headers & webhook handlers
-│   ├── main.py                # Production CLI (serve, migrate, seed, import-csv)
+│   ├── main.py                # Production CLI (serve, migrate, seed, generate-leads, intent-report, import-csv)
 │   ├── config.py              # Pydantic Settings with fail-fast environment validation
 │   ├── state_store.py         # Multi-tenant SQLite WAL database engine
 │   ├── pricing.py             # Subscription tiers, lead quality & dispute refund logic
