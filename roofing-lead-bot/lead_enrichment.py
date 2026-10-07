@@ -323,3 +323,92 @@ async def enrich_emails_async(leads: List[Dict], max_concurrency: int = 10) -> L
 
     tasks = [_enrich_one(lead) for lead in leads]
     return await asyncio.gather(*tasks)
+
+
+# ── Free email discovery from the business's own website ──────────────────────
+# Findymail is a paid API. Without a key every enrichment call fails DNS and the
+# generated list ships with zero emails, which makes it far less useful for cold
+# outreach. A business's contact address is usually published on its own site, so try
+# that first when no paid key is configured. Nothing is guessed and nothing is
+# invented: only addresses that literally appear in the page are returned.
+
+_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
+# Obvious non-contact addresses that clutter a list.
+_EMAIL_DENY = ("example.com", "sentry.io", "wixpress.com", ".png", ".jpg", ".jpeg", ".gif", ".webp")
+
+
+def find_email_on_website(domain: str, timeout: int = 8) -> str:
+    """Return a contact email published on a business's site, or "".
+
+    Prefers mailto: links (an explicit contact affordance) then falls back to any
+    address in the HTML. Only the homepage and a /contact page are fetched.
+    """
+    if not domain:
+        return ""
+    import re as _re
+    import requests
+    for path in ("", "/contact", "/contact-us"):
+        url = f"https://{domain}{path}"
+        try:
+            resp = requests.get(url, timeout=timeout, headers={"User-Agent": "Mozilla/5.0 (compatible; T2B/1.0)"})
+            if resp.status_code != 200 or not resp.text:
+                continue
+        except Exception:
+            continue
+        html = resp.text
+        mailtos = _re.findall(r'mailto:([^"\'?>\s]+)', html, _re.I)
+        candidates = mailtos + _EMAIL_RE.findall(html)
+        for addr in candidates:
+            a = addr.strip().strip(".").lower()
+            if any(bad in a for bad in _EMAIL_DENY):
+                continue
+            if a.endswith((".png", ".jpg", ".jpeg", ".gif", ".webp")):
+                continue
+            # The address must belong to the business, not a widget or an agency.
+            base = domain.lower().replace("www.", "")
+            if base.split(".")[0] in a or a.endswith("@" + base):
+                return a
+        # If nothing on-domain is found, return the first plausible address.
+        for addr in candidates:
+            a = addr.strip().strip(".").lower()
+            if not any(bad in a for bad in _EMAIL_DENY):
+                return a
+    return ""
+
+
+def enrich_emails_from_websites(leads: List[Dict], max_workers: int = 5) -> List[Dict]:
+    """Fill `email` from each business's own website. Free, no API key."""
+    if not leads:
+        return leads
+
+    def _one(lead: Dict) -> Dict:
+        if (lead.get("email") or "").strip():
+            return lead
+        domain = lead.get("company_domain") or ""
+        if not domain and lead.get("website"):
+            domain = str(lead["website"]).replace("https://", "").replace("http://", "").split("/")[0]
+            lead["company_domain"] = domain
+        if not domain:
+            return lead
+        try:
+            found = find_email_on_website(domain)
+        except Exception as e:
+            logger.debug(f"Website email lookup failed for {domain}: {e}")
+            found = ""
+        if found:
+            lead["email"] = found
+            lead["enrichment_status"] = "found_on_website"
+        else:
+            lead.setdefault("enrichment_status", "not_found")
+        return lead
+
+    out = [None] * len(leads)
+    with ThreadPoolExecutor(max_workers=max_workers) as ex:
+        futs = {ex.submit(_one, l): i for i, l in enumerate(leads)}
+        for f in as_completed(futs):
+            i = futs[f]
+            try:
+                out[i] = f.result()
+            except Exception:
+                out[i] = leads[i]
+    return out

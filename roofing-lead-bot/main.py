@@ -32,6 +32,88 @@ def cmd_serve(args):
     serve(app, host=host, port=port, threads=threads, channel_timeout=120)
 
 
+def cmd_generate_leads(args):
+    """Generate a real lead list: source businesses for a place + industry, enrich, export.
+
+    This is the generator the engine was built around, and until now nothing called it:
+    `run_lead_campaign` existed with zero callers — no route, no CLI, no schedule — so
+    the product could only RECEIVE leads someone else sent it. This command is the
+    missing caller.
+
+    Writes a CSV (default) or JSON to --out, and prints the campaign report so a run
+    that found nothing is visibly empty rather than silently so.
+    """
+    import json as _json
+    from pipeline import run_lead_campaign
+
+    place = args.place
+    categories = [c.strip() for c in args.category.split(",") if c.strip()]
+    if not categories:
+        categories = ["roofing contractor"]
+
+    logger.info(f"Generating leads: place={place!r} categories={categories} limit={args.limit}")
+
+    result = run_lead_campaign(
+        place=place,
+        category_terms=categories,
+        limit=args.limit,
+        criteria=args.criteria,
+        fmt=args.format,
+    )
+
+    out = args.out
+    if not out:
+        safe = "".join(ch if ch.isalnum() else "-" for ch in place.lower()).strip("-")
+        out = f"leads-{safe}.{args.format}"
+
+    leads = result["leads"]
+
+    if getattr(args, "enrich", False) and leads:
+        # Fill in emails by finding a contact address on each business's own website.
+        # Overture supplies phone and site but never an email, and for cold outreach an
+        # address is often the only route that is not a phone call. Non-fatal: a lead
+        # without an email is still a lead.
+        try:
+            before = sum(1 for l in leads if (l.get("email") or "").strip())
+            logger.info(f"Enriching {len(leads)} leads for emails (found {before} so far)...")
+            # Prefer the paid provider when a key is configured; otherwise read the
+            # address off each business's own website, which costs nothing and is the
+            # difference between a usable contact list and a list of phone numbers.
+            from config import KEYS
+            if (getattr(KEYS, "findymail", "") or "").strip():
+                from lead_enrichment import enrich_emails
+                leads = enrich_emails(leads, max_workers=args.enrich_workers)
+            else:
+                from lead_enrichment import enrich_emails_from_websites
+                logger.info("No Findymail key; reading contact emails from each website instead")
+                leads = enrich_emails_from_websites(leads, max_workers=args.enrich_workers)
+            after = sum(1 for l in leads if (l.get("email") or "").strip())
+            logger.info(f"Enrichment added {after - before} email(s); {after}/{len(leads)} now have one")
+            from delivery import export_leads
+            result["deliverable"] = export_leads(leads, args.format)
+        except Exception as e:
+            logger.error(f"Enrichment failed, writing the unenriched list: {e}")
+
+    with open(out, "wb") as fh:
+        fh.write(result["deliverable"])
+
+    report = result["report"]
+    logger.info(
+        f"Campaign complete: sourced={report.get('sourced')} kept={report.get('kept')} "
+        f"rejected={report.get('rejected')} -> {out}"
+    )
+    if not result["leads"]:
+        # Never let an empty list look like success. Exit non-zero so a scheduler or a
+        # human notices, and say which knob to turn.
+        logger.error(
+            "No leads produced. Check the place resolves, and try a broader category "
+            "(e.g. 'roofing' rather than a phrase), or raise --limit."
+        )
+        return 2
+    print(_json.dumps({"out": out, "count": len(result["leads"]), "report": report}, indent=2))
+    return 0
+
+
 def cmd_migrate(args):
     """Run database migration runner."""
     from migrate_state import migrate
@@ -166,8 +248,20 @@ def main():
     p_seed.set_defaults(func=cmd_seed)
 
     # import-csv
+    p_gen = subparsers.add_parser("generate-leads", help="Generate a lead list for a place and industry (sources real businesses)")
+    p_gen.add_argument("place", help="Place to source, e.g. 'Miami, FL'")
+    p_gen.add_argument("--category", default="roofing contractor",
+                       help="Industry terms, comma separated. Default: 'roofing contractor'")
+    p_gen.add_argument("--limit", type=int, default=200, help="Max businesses to source (default 200)")
+    p_gen.add_argument("--criteria", default=None, help="Optional relevance criteria for the AI filter")
+    p_gen.add_argument("--format", default="csv", choices=["csv", "json"], help="Output format")
+    p_gen.add_argument("--out", default=None, help="Output path (default leads-<place>.<format>)")
+    p_gen.add_argument("--enrich", action="store_true", help="Look up a contact email on each business's website")
+    p_gen.add_argument("--enrich-workers", type=int, default=5, help="Parallel workers for enrichment (default 5)")
+
     p_import = subparsers.add_parser("import-csv", help="Import leads from CSV")
     p_import.add_argument("file", help="Path to leads CSV file")
+    p_gen.set_defaults(func=cmd_generate_leads)
     p_import.set_defaults(func=cmd_import_csv)
 
     # dry-run
@@ -175,8 +269,8 @@ def main():
     p_dry.set_defaults(func=cmd_dry_run)
 
     args = parser.parse_args()
-    args.func(args)
+    return args.func(args)
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main() or 0)
