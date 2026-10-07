@@ -35,6 +35,13 @@ class _CaptureClient:
 
 
 def _run(monkeypatch, content, **kwargs):
+    # The circuit breaker is module-level and SHARED. Earlier tests in a full-suite run
+    # trip it open, and once open the call is short-circuited to a canned fallback before
+    # our fake client is ever reached — so these tests passed alone and failed in the
+    # suite. That is real behaviour worth knowing, but it must not decide this assertion.
+    from circuit_breaker import CircuitState
+    monkeypatch.setattr(ai_conversation.deepseek_breaker, "state", CircuitState.CLOSED, raising=False)
+    monkeypatch.setattr(ai_conversation.openrouter_breaker, "state", CircuitState.CLOSED, raising=False)
     monkeypatch.setattr(ai_conversation, "_client", _CaptureClient(content))
     return ai_conversation.generate_response_sync("message", **kwargs)
 
@@ -77,6 +84,11 @@ def test_the_system_prompt_override_is_actually_sent(monkeypatch):
             })()
 
     monkeypatch.setattr(ai_conversation, "_client", Capture())
+    # Same shared-breaker reset as _run(): left OPEN by earlier suite tests, the call
+    # short-circuits before Capture.post and `seen` stays empty.
+    from circuit_breaker import CircuitState
+    monkeypatch.setattr(ai_conversation.deepseek_breaker, "state", CircuitState.CLOSED, raising=False)
+    monkeypatch.setattr(ai_conversation.openrouter_breaker, "state", CircuitState.CLOSED, raising=False)
     ai_conversation.generate_response_sync("roof leaking", system_prompt="CLASSIFIER ONLY")
     system_msgs = [m for m in seen["messages"] if m["role"] == "system"]
     assert len(system_msgs) == 1
