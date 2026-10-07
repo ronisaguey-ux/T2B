@@ -123,9 +123,48 @@ SELECT
 """
 
 
+# Words that carry no category signal. Overture stores a place's category as a short
+# label ('roofing', 'plumber'), so a user asking for "roofing contractor" must not be
+# matched literally against the whole phrase — measured: ILIKE '%roofing contractor%'
+# returns 0 in a Miami bbox where '%roofing%' returns 116.
+_CATEGORY_FILLER = {
+    "contractor", "contractors", "company", "companies", "service", "services",
+    "inc", "llc", "co", "corp", "business", "businesses", "shop", "store",
+    "specialist", "specialists", "expert", "experts", "professional", "professionals",
+    "local", "best", "near", "me", "and", "the", "of", "for",
+}
+
+
+def _category_patterns(category_terms: Sequence[str]) -> List[str]:
+    """Turn user-facing terms into patterns that match Overture's short category labels.
+
+    'roofing contractor' -> ['roofing']   (the meaningful token, filler dropped)
+    'plumber'            -> ['plumber']
+    A term that is ALL filler is kept as-is rather than dropped, so an unusual but
+    deliberate query still runs instead of silently matching everything.
+    """
+    patterns: List[str] = []
+    for term in category_terms or []:
+        words = [w for w in re.split(r"\s+", str(term).strip().lower()) if w]
+        significant = [w for w in words if w not in _CATEGORY_FILLER]
+        # Single word is specific already; for a phrase, keep the meaningful tokens.
+        chosen = significant or words
+        if not chosen:
+            continue
+        # A multi-word significant phrase (e.g. "water damage") keeps its words joined
+        # so the pattern stays specific; a single significant word is used alone.
+        pattern = " ".join(chosen) if len(chosen) > 1 else chosen[0]
+        if pattern and pattern not in patterns:
+            patterns.append(pattern)
+    return patterns
+
+
 def _build_query(category_terms: Sequence[str], bbox: BBox, limit: int) -> str:
     west, south, east, north = bbox
-    cats = " OR ".join(f"categories.primary ILIKE '%{c}%'" for c in category_terms)
+    patterns = _category_patterns(category_terms)
+    if not patterns:
+        raise ValueError("category_terms must name at least one industry term")
+    cats = " OR ".join(f"categories.primary ILIKE '%{c}%'" for c in patterns)
     return f"""{_SELECT}
 FROM read_parquet(
   '{OVERTURE_PREFIX}/{DEFAULT_RELEASE}/theme=places/type=place/*',
