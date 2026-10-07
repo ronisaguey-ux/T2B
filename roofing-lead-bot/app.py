@@ -758,6 +758,27 @@ def consumer_lead_intake():
         return jsonify({"error": "Could not record your request. Please try again."}), 500
 
     logger.info(f"Consumer lead intake: {lead_id} ({e164_phone}) from {ip}")
+
+    # Kick off the conversation. The success panel on the consumer page says
+    # "Sent. A roofer will text you within 5 minutes.", but nothing on this path
+    # ever produced a message: the handler wrote the lead and the consent record
+    # and returned, so a homeowner who filled in the form was told a text was
+    # coming and then heard nothing. The inbound-SMS webhook already enqueues a
+    # turn; do the same here so the web form and a text open the same way.
+    #
+    # Consent was verified above, so this is the one place the two paths may share.
+    # Non-fatal by design: a queue failure must not lose the lead that was just
+    # written, so it is logged and the caller still gets its 201.
+    try:
+        from worker import enqueue_inbound_turn
+        opening = data.get("issue") or "roofing quote"
+        size = _clean_intake_field(data.get("roof_size"), 60)
+        age = _clean_intake_field(data.get("roof_age"), 60)
+        detail = ", ".join(p for p in (opening, f"~{size} sq ft" if size else "", f"{age} years old" if age else "") if p)
+        enqueue_inbound_turn("sms", e164_phone, f"Roofing request: {detail}")
+    except Exception as enqueue_err:
+        logger.error(f"Lead {lead_id} recorded but could not open a conversation: {enqueue_err}")
+
     return jsonify({
         "status": "created",
         "lead_id": lead_id,

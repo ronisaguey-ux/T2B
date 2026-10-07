@@ -84,13 +84,29 @@ def enqueue_inbound_turn(
     threading.Thread(target=_send_ack, daemon=True, name="Layer2AckThread").start()
 
     # 3. Enqueue Layer 3 turn for pipeline processing
+    #
+    # `body` is supplied explicitly and empty. The column allowed NULL in the
+    # original schema but an older revision made it NOT NULL with no default, and
+    # INSERT OR IGNORE turns that violation into a SILENT no-op — no exception, no
+    # row. Every deep-pipeline turn was therefore discarded and only the canned ack
+    # ever reached the lead. state_store._ensure_outbound_table now migrates that
+    # constraint away, and passing the column here means the enqueue works even
+    # against a database that has not been migrated yet.
     turn_id = turn_id or f"turn_{secrets.token_hex(8)}"
     with conn:
         conn.execute(
-            "INSERT OR IGNORE INTO outbound_messages (turn_id, channel, user_number, incoming_msg, status, created_at) "
-            "VALUES (?, ?, ?, ?, 'pending', datetime('now'))",
+            "INSERT OR IGNORE INTO outbound_messages (turn_id, channel, user_number, incoming_msg, body, status, created_at) "
+            "VALUES (?, ?, ?, ?, '', 'pending', datetime('now'))",
             (turn_id, channel, user_number, incoming_msg)
         )
+    created = conn.execute(
+        "SELECT 1 FROM outbound_messages WHERE turn_id = ?", (turn_id,)
+    ).fetchone()
+    if not created:
+        # Never report an enqueue that did not happen: the caller would go on to
+        # tell the lead a reply is coming. This is the failure the silent INSERT
+        # OR IGNORE used to hide.
+        raise RuntimeError(f"turn {turn_id} was not enqueued for {user_number}")
     logger.info(f"Enqueued inbound turn {turn_id} for {user_number} on {channel}")
     return turn_id
 

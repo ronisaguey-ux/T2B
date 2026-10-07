@@ -791,6 +791,50 @@ def _ensure_outbound_table(conn: sqlite3.Connection = None) -> None:
     if "worker_pid" not in cols:
         conn.execute("ALTER TABLE outbound_messages ADD COLUMN worker_pid INTEGER")
 
+    # ── Migrate the legacy `body NOT NULL` constraint ────────────────────────────
+    # An earlier revision declared `body TEXT NOT NULL` with no default. The CREATE
+    # above is correct, but `CREATE TABLE IF NOT EXISTS` cannot change a table that
+    # already exists — so every database created before that fix kept the old
+    # constraint, and because worker.enqueue_inbound_turn inserts the deep-pipeline
+    # turn with INSERT OR IGNORE and no body, the insert violated NOT NULL and was
+    # discarded WITHOUT an error. The Layer-2 ack still went out, so a lead got one
+    # canned message and never a reply: measured on a live database, 350/350 rows
+    # were acks and ZERO were turns.
+    #
+    # A fresh database never had the constraint, which is exactly why the whole
+    # suite passed while production was dead. SQLite cannot drop a NOT NULL, so
+    # rebuild the table and carry the rows across.
+    cols_info = {r[1]: r for r in conn.execute("PRAGMA table_info(outbound_messages)").fetchall()}
+    body_col = cols_info.get("body")
+    if body_col and body_col[3] == 1:  # notnull flag
+        logger.info("Migrating outbound_messages: dropping the legacy NOT NULL on body")
+        conn.execute("ALTER TABLE outbound_messages RENAME TO outbound_messages_legacy_notnull")
+        conn.execute(
+            "CREATE TABLE outbound_messages ("
+            "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
+            "  turn_id TEXT,"
+            "  channel TEXT DEFAULT 'sms',"
+            "  user_number TEXT NOT NULL,"
+            "  incoming_msg TEXT,"
+            "  body TEXT DEFAULT '',"
+            "  created_at TEXT DEFAULT (datetime('now')),"
+            "  started_at REAL,"
+            "  sent_at TEXT,"
+            "  status TEXT DEFAULT 'pending',"
+            "  retry_count INTEGER DEFAULT 0,"
+            "  error_message TEXT,"
+            "  worker_pid INTEGER"
+            ")"
+        )
+        carry = [c for c in cols_info if c != "id"]
+        col_list = ", ".join(carry)
+        conn.execute(
+            f"INSERT INTO outbound_messages ({col_list}) SELECT {col_list} FROM outbound_messages_legacy_notnull"
+        )
+        conn.execute("DROP TABLE outbound_messages_legacy_notnull")
+        migrated = conn.execute("SELECT COUNT(*) FROM outbound_messages").fetchone()[0]
+        logger.info(f"outbound_messages migrated; {migrated} rows carried across")
+
     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_outbound_turn_id ON outbound_messages(turn_id) WHERE turn_id IS NOT NULL")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_outbound_status ON outbound_messages(status)")
     conn.commit()
