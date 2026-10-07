@@ -18,6 +18,13 @@ class Intent(str, Enum):
 
 
 class ExtractionSlot(BaseModel):
+    # Free models routinely add keys the schema does not name ("rationale", "source",
+    # the quoted sentence again). Pydantic's default rejects those, so the WHOLE slot
+    # was discarded: the logs showed "Extra inputs are not permitted ... Attempting
+    # repair" and the repair dropped the value too. A slot's meaning is its value,
+    # confidence and evidence; anything else the model volunteers is noise, not error.
+    model_config = ConfigDict(extra="ignore")
+
     value: Any = None
     confidence: float = 1.0
     evidence: str = ""
