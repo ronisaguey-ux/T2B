@@ -148,6 +148,24 @@ def cmd_generate_leads(args):
         except Exception as e:
             logger.error(f"Contact verification failed, shipping unverified contacts: {e}")
 
+    screened = None
+    if getattr(args, "screen", False) and leads:
+        # Screen every lead for SMS eligibility: DNC suppression plus a landline gate.
+        # This does not drop rows — it marks them `contactable` with a reason, so the
+        # caller can filter or respect it, and the report carries the breakdown. Running
+        # it implies --verify, since the line type is what the landline gate reads.
+        try:
+            if not verified:
+                from contact_verify import verify_leads
+                leads = verify_leads(leads)
+                verified = True
+            from dnc import screen_leads, summarise
+            leads = screen_leads(leads)
+            screened = summarise(leads)
+            logger.info("DNC/send screening: %s", screened)
+        except Exception as e:
+            logger.error(f"Screening failed, leaving leads unscreened: {e}")
+
     # Re-export once, after every stage, so the file always reflects the final list.
     result["deliverable"] = export_leads(leads, args.format)
 
@@ -157,6 +175,8 @@ def cmd_generate_leads(args):
     report = result["report"]
     report["intent_events"] = intent_event_count
     report["verified"] = verified
+    if screened is not None:
+        report["screened"] = screened
     logger.info(
         f"Campaign complete: sourced={report.get('sourced')} kept={report.get('kept')} "
         f"rejected={report.get('rejected')} -> {out}"
@@ -422,6 +442,8 @@ def main():
                        help="Validate phone line type (SMS-capable?) and email deliverability")
     p_gen.add_argument("--verify-email", action="store_true",
                        help="With --verify, also attempt an SMTP handshake (port 25 must be open)")
+    p_gen.add_argument("--screen", action="store_true",
+                       help="Mark each lead contactable / not (DNC list + landline gate); implies --verify")
     p_gen.set_defaults(func=cmd_generate_leads)
 
     p_intent = subparsers.add_parser("intent-report",

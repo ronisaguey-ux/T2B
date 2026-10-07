@@ -61,6 +61,9 @@ _COLUMNS: List[str] = [
     "phone_type",
     "phone_can_sms",
     "email_status",
+    # compliance (dnc.screen_leads)
+    "contactable",
+    "contact_block_reason",
     # intent (intent_engine.annotate_leads_with_intent)
     "intent_score",
     "intent_events",
