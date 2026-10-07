@@ -29,6 +29,7 @@ import logging
 from typing import Any, Dict, List, Optional
 
 from delivery import export_leads, mime_for
+from dedupe import dedupe_leads
 from lead_sourcing import source_leads
 
 logger = logging.getLogger(__name__)
@@ -71,8 +72,16 @@ def run_lead_campaign(
     of shipping a 0-row file.
     """
     # 1. Acquire. Raises on a bad source/place — fail fast, no silent empty.
-    raw = source_leads(source, place=place, category_terms=category_terms, limit=limit)
-    report: Dict[str, Any] = {"sourced": len(raw), "rejected_reasons": []}
+    acquired = source_leads(source, place=place, category_terms=category_terms, limit=limit)
+    report: Dict[str, Any] = {"acquired": len(acquired), "rejected_reasons": []}
+
+    # 1b. Resolve near-duplicates before anything spends money on them. The source
+    # already drops exact repeats; this merges the same business listed twice with a
+    # slightly different name, filling blanks across the two rows instead of shipping
+    # both. Runs before the filter so an LLM call is never spent on a duplicate.
+    raw = dedupe_leads(acquired)
+    report["deduped"] = len(acquired) - len(raw)
+    report["sourced"] = len(raw)
 
     # 2. Filter (optional precision stage).
     kept = raw
