@@ -130,6 +130,27 @@ def _env_bool(name: str) -> bool:
     return str(os.environ.get(name, "")).strip().lower() in ("1", "true", "yes", "on")
 
 
+def _env_seconds(name: str, default: float, lo: float = 1.0, hi: float = 300.0) -> float:
+    """Parse a timeout in SECONDS.
+
+    `_env_float` enforces 0..1 because it exists to read probabilities, so reusing it
+    for T2B_JUDGE_TIMEOUT_S made the knob unusable: any real timeout (10, 30) logged
+    'outside 0..1' and silently fell back to the default. Kept separate on purpose.
+    """
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        val = float(raw)
+    except ValueError:
+        logger.warning("%s=%r is not a number — using %s", name, raw, default)
+        return default
+    if not lo <= val <= hi:
+        logger.warning("%s=%s is outside %s..%s — using %s", name, val, lo, hi, default)
+        return default
+    return val
+
+
 def load_config() -> JudgeConfig:
     """Resolve config from the environment, preferring the native API."""
     enabled = _env_bool("T2B_JUDGE_ENABLED")
@@ -168,7 +189,7 @@ def load_config() -> JudgeConfig:
         model=model,
         keep_above=_env_float("T2B_JUDGE_KEEP_ABOVE", 0.70),
         reject_below=_env_float("T2B_JUDGE_REJECT_BELOW", 0.30),
-        timeout_s=_env_float("T2B_JUDGE_TIMEOUT_S", 10.0) or 10.0,
+        timeout_s=_env_seconds("T2B_JUDGE_TIMEOUT_S", 30.0),
     )
 
 
