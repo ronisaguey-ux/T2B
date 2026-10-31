@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/ronisaguey-ux/T2B/actions/workflows/ci.yml/badge.svg)](https://github.com/ronisaguey-ux/T2B/actions)
 [![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![License: BSL 1.1](https://img.shields.io/badge/License-BSL%201.1-blue.svg)](LICENSE)
 
 T2B Engine is a high-margin autonomous qualification and sales engagement engine for commercial and residential trade contractors (Roofing, Solar PV, HVAC). It ingests raw property/permit leads, initiates multi-channel conversational qualification via Twilio SMS, seamlessly upgrades conversations to Telegram (zero per-message fees), and delivers verified, paywall-protected leads into a contractor portal.
 
@@ -199,3 +199,13 @@ cd .. && for f in verify/verify_*.py; do python3 "$f" || exit 1; done
 | `/webhooks/twilio-sms` | `POST` | Inbound Twilio SMS webhook with signature verification |
 | `/webhooks/telegram` | `POST` | Inbound Telegram webhook with secret token header |
 | `/webhooks/stripe` | `POST` | Inbound Stripe payment & subscription webhook |
+
+---
+
+## 7. License & Commercial Use
+
+T2B Engine is licensed under the **Business Source License 1.1** ([BSL 1.1](LICENSE)).
+
+- **Evaluation & Non-Production**: Free to use for personal, academic, research, and internal evaluation.
+- **Licensing Conversion**: Transitions automatically to the **Apache License, Version 2.0** on **January 1, 2030**.
+- **Commercial Inquiries**: Managed hosting or reselling lead generation infrastructure requires a separate agreement from the licensor.
