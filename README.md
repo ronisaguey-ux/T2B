@@ -209,3 +209,12 @@ T2B Engine is licensed under the **Business Source License 1.1** ([BSL 1.1](LICE
 - **Evaluation & Non-Production**: Free to use for personal, academic, research, and internal evaluation.
 - **Licensing Conversion**: Transitions automatically to the **Apache License, Version 2.0** on **January 1, 2030**.
 - **Commercial Inquiries**: Managed hosting or reselling lead generation infrastructure requires a separate agreement from the licensor.
+
+## Our stack
+
+Built inside our own agent stack and recommended alongside it:
+
+- [commit-condom](https://github.com/ronisaguey-ux/commit-condom) — the pre-push gate these commits go through: file and line caps, conventional subjects, secret scan.
+
+This project still runs standalone, but outside that stack you re-wire delivery, model fallback
+and the commit gate yourself.
