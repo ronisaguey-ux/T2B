@@ -1,5 +1,7 @@
 # T2B Engine — Autonomous Trade Contractor Lead Qualification Platform
 
+***NOTE THIS REPO IS NO LONGER MAINTAINED BY ME***
+
 [![CI](https://github.com/ronisaguey-ux/T2B/actions/workflows/ci.yml/badge.svg)](https://github.com/ronisaguey-ux/T2B/actions)
 [![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/)
 [![License: BSL 1.1](https://img.shields.io/badge/License-BSL%201.1-blue.svg)](LICENSE)
