@@ -3120,3 +3120,32 @@ video {
 .font-label-mono, .font-mono {
   font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
 }
+
+/* Audit fixes: utility gaps used by markup */
+.hide-scrollbar { scrollbar-width: none; -ms-overflow-style: none; }
+.hide-scrollbar::-webkit-scrollbar { display: none; }
+@media (min-width: 640px) { .sm\:inline-block { display: inline-block !important; } }
+@media (min-width: 768px) { .md\:hidden { display: none !important; } }
+.btn-lg { font-size: 16px; padding: 14px 28px; }
+
+.top-16 { top: 4rem; }
+.z-40 { z-index: 40; }
+.z-30 { z-index: 30; }
+
+@media (max-width: 767px) {
+  .portal-header-row { height: auto; flex-wrap: wrap; padding-left: 16px; padding-right: 16px; }
+  .portal-header-row > div:first-child { height: 48px; }
+  .portal-tabs { order: 3; width: 100%; height: 40px; gap: 0; border-top: 1px solid rgb(67 71 75); }
+  .portal-tabs .tab-btn { flex: 1; height: 40px; justify-content: center; padding: 0 4px; font-size: 13px; }
+  .portal-actions { gap: 8px; }
+  .portal-avatar { display: none; }
+  .portal-main { padding-top: 0; }
+}
+@media (max-width: 380px) {
+  .portal-header-row { padding-left: 12px; padding-right: 12px; column-gap: 8px; }
+  .portal-header-row > div:first-child { gap: 6px; }
+  .portal-header-row > div:first-child svg { height: 22px; }
+  .portal-header-row > div:first-child span { font-size: 16px; }
+  .portal-actions { gap: 6px; }
+  .portal-actions button, .portal-actions span { font-size: 11px; }
+}
