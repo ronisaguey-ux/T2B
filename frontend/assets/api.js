@@ -185,16 +185,16 @@ async function api(path, options = {}) {
       unlocked: { val: 8, delta: 5.4 },
       reply_p50: 272, // 4:32
       cost_per_unlock: 1.02,
-      credits: 4,
+      credits: 3,
       funnel: [
         { label: 'Sourcing', n: 100, pct: 100 },
         { label: 'Outreach', n: 92, pct: 92 },
-        { label: 'First reply', n: 74, pct: 80 },
-        { label: 'Qualified', n: 62, pct: 83 },
-        { label: 'TG upgrade', n: 45, pct: 72 },
-        { label: 'Buy intent', n: 21, pct: 46 },
-        { label: 'Payment', n: 12, pct: 57 },
-        { label: 'Unlocked', n: 8, pct: 66 }
+        { label: 'First reply', n: 74, pct: 74 },
+        { label: 'Qualified', n: 62, pct: 62 },
+        { label: 'TG upgrade', n: 45, pct: 45 },
+        { label: 'Buy intent', n: 21, pct: 21 },
+        { label: 'Payment', n: 12, pct: 12 },
+        { label: 'Unlocked', n: 8, pct: 8 }
       ]
     },
     '/api/leads': [
@@ -239,8 +239,17 @@ async function api(path, options = {}) {
 
   // CONV-01: an unmapped path is NOT "ok". Returning {ok:true} for a path the
   // backend does not know fabricates success — the caller must see an error.
-  if (!(path in MOCK_DATA)) throw new Error(`No mock data for ${path}`);
-  return MOCK_DATA[path];
+  const EXTRA = {
+    '/api/auth/login': { success: true, user: { email: 'demo@t2b.example', name: 'Demo Contractor' } },
+    '/api/auth/register': { success: true, user: { email: 'demo@t2b.example', name: 'Demo Contractor' } },
+    '/api/billing/checkout': { ok: false, error: 'Demo mode — payments are disabled in this preview.' },
+    '/api/contact': { ok: true, success: true },
+    '/api/leads/intake': { ok: true, id: 'L-DEMO' }
+  };
+  if (path in EXTRA) { await new Promise(r => setTimeout(r, 250)); return EXTRA[path]; }
+  const unlockMatch = /^\/api\/leads\/([^/]+)\/unlock$/.exec(path);
+  if (unlockMatch) { await new Promise(r => setTimeout(r, 250)); return { ok: true, id: unlockMatch[1], unlocked: true }; }
+  if (!(path in MOCK_DATA)) throw new Error(`No mock data for ${path}`);  return MOCK_DATA[path];
 }
 
 api.applyExperiment = (key, el) => {
